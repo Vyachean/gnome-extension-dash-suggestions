@@ -9,6 +9,8 @@ export function localTime(now: number): TimeContext {
   return { weekday: date.getDay(), hour: date.getHours() };
 }
 
+const monotonic = (): number => GLib.get_monotonic_time() / 1000;
+
 // One cancellable, one-shot dwell timer. No polling or raw activity log.
 export function observeFocus(
   model: UsageModel,
@@ -42,7 +44,6 @@ export function observeFocus(
     const app = tracker.focus_app;
     return app !== null && eligible(app) ? app.get_id() : null;
   };
-  const monotonic = (): number => GLib.get_monotonic_time() / 1000;
   const observe = (): void => {
     const id = current();
     // A focus notification starts a new qualification interval; interruptions never count.
