@@ -70,6 +70,8 @@ export async function run() {
     const originalQueue = Main.overview.dash._queueRedisplay;
     const originalPinned = global.settings.get_strv('favorite-apps');
     const originalPrivacy = privacy.get_boolean('remember-app-usage');
+    const settings = Main.extensionManager.lookup(UUID).stateObj.getSettings();
+    const originalCount = settings.get_uint('recommendation-count');
 
     // Fixture inputs only: real Shell.App, native Dash and lifecycle remain unmocked.
     // No AccountsService/usage history dependency in the disposable container.
@@ -77,6 +79,7 @@ export async function run() {
     parental.shouldShowApp = info => info.should_show();
 
     try {
+        settings.set_uint('recommendation-count', 3);
         privacy.set_boolean('remember-app-usage', true);
         global.settings.set_strv('favorite-apps', [pinned]);
         favorites.reload();
@@ -95,6 +98,15 @@ export async function run() {
                 'Real favorites list changed');
             assert(favorites.getFavoriteMap === originalMap && favorites.getFavorites === originalList,
                 'Favorite getters leaked outside redisplay');
+
+            settings.set_uint('recommendation-count', 0);
+            await until(() => equalIds(ids(), [pinned]), 'count zero');
+            settings.set_uint('recommendation-count', 1);
+            await until(() => equalIds(ids(), [pinned, id('alpha')]), 'count one');
+            settings.set_uint('recommendation-count', 4294967295);
+            await until(() => equalIds(ids(), [...expected, id('delta')]), 'large count');
+            settings.set_uint('recommendation-count', 3);
+            await until(() => equalIds(ids(), expected), 'restore count');
 
             privacy.set_boolean('remember-app-usage', false);
             await until(() => equalIds(ids(), [pinned]), 'privacy opt-out');
@@ -115,6 +127,7 @@ export async function run() {
         usage.get_most_used = originalUsage;
         parental.shouldShowApp = originalPolicy;
         global.settings.set_strv('favorite-apps', originalPinned);
+        settings.set_uint('recommendation-count', originalCount);
         privacy.set_boolean('remember-app-usage', originalPrivacy);
         favorites.reload();
         Main.overview.hide();
