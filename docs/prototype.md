@@ -1,6 +1,6 @@
 # Virtual launcher proof of concept
 
-Experimental native GNOME Dash only. This is not production support or a release.
+Experimental native GNOME Dash only. The initial automated smoke test passed on GNOME 51.1; see [shell-testing.md](shell-testing.md). This is not production support or a release.
 
 The shared pure projection temporarily supplements only AppFavorites.getFavoriteMap() with actual installed Shell.App objects during a synchronous redisplay, preserving the real favorites map and isFavorite. The original method is restored in finally, even if redisplay fails. No favorite settings writes, generated desktop files or additional icon widgets.
 

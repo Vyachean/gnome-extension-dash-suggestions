@@ -12,7 +12,7 @@ docker build -t dash-suggestions-shell-test tests/shell
 docker run --rm --network none -v "$PWD/dist:/input:ro" dash-suggestions-shell-test
 ```
 
-GNOME sources: [test tool](https://github.com/GNOME/gnome-shell/blob/51.0/src/gnome-shell-test-tool.in), [automation scripting](https://github.com/GNOME/gnome-shell/blob/51.0/js/ui/scripting.js). Fedora 45 packages GNOME 51. The Fedora image tag intentionally follows 51.x maintenance updates; the job records its actual version. Do not claim the harness or extension works until CI actually passes.
+GNOME sources: [test tool](https://github.com/GNOME/gnome-shell/blob/51.0/src/gnome-shell-test-tool.in), [automation scripting](https://github.com/GNOME/gnome-shell/blob/51.0/js/ui/scripting.js). Fedora 45 packages GNOME 51. The job records the actual Shell version. BuildKit caches the expensive Fedora package layer across runs; a change to the test scripts does not invalidate that layer. To explicitly refresh Fedora packages, invalidate the build cache or change the base image reference. The initial smoke test passed on GNOME 51.1 ([CI run 47695997587](https://github.com/Vyachean/gnome-extension-dash-suggestions/actions/runs/47695997587)).
 
 This initial smoke test does not yet exercise launch, drag/drop, menus, layout capacity, screenshots or performance; those are follow-up scenarios. Manual usability evaluation is optional during development, not a substitute for automated checks.
 
