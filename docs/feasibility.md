@@ -32,3 +32,24 @@ GNOME AppUsage is a candidate cold-start prior, not an event history. Verify She
 | Dash to Dock default-branch blob | yes | pending |
 | Dash to Panel default-branch blob | yes | pending |
 | Ubuntu Dock | no | pending |
+
+## Shared virtual-launcher approach (preferred over individual dock adapters)
+
+Source inspection establishes a common candidate integration point:
+
+- [GNOME Shell 51.0 AppFavorites](https://github.com/GNOME/gnome-shell/blob/51.0/js/ui/appFavorites.js) (blob d2f99f2a02ab1d1a64998fb76b2fdb6567235211): singleton `getAppFavorites()` (159), `getFavoriteMap()` (62), `getFavorites()` (66), `isFavorite()` (73). Both getters derive from the same stored map. Real add/remove operations derive IDs from the private map and persist to GSettings (77–124).
+- Native Dash consumes `getFavoriteMap()` during redisplay (678), as does Dash to Dock (783); Dash to Panel consumes `getFavorites()` when favorites are shown (986–987). Both custom implementations can hide favorites, so recommendations cannot be guaranteed in that mode.
+- Native Dash also consumes both getters during drag/drop (871, 955). Dash to Panel uses getFavorites() for drag position calculations (1364). The shared singleton is not a dedicated dock presentation API; globally changing its getters can affect other consumers and drag indexes.
+
+### Prototype priority
+
+Use actual installed, permitted Shell.App objects for dynamic virtual launcher slots. No synthetic desktop files, fake running applications, persistent favorites edits, separate dock UI, or per-dock adapter framework by default.
+
+1. Prototype a common, read-only presentation projection of real favorites plus recommendation IDs; preserve favorites order, deduplicate, exclude running apps for initial validation, and leave `isFavorite()`, private storage, parental filtering and all mutations intact.
+2. Evaluate narrowly scoped temporary getter injection only during synchronous dock list generation, always restoring in a finally block. A global getter patch is not assumed safe; do not ship it if it changes app-grid/menu/drag semantics. Use normal refresh signals only when necessary, and avoid recursion or refresh storms.
+3. Verify real favorite add/remove/reorder, dragging a recommendation, menu pin action, app-grid behavior, dock favorite visibility toggles, running app transitions, size and capacity, multiple monitors and teardown. Ensure no settings writes by the extension; explicit user pinning remains allowed. Enforce parental application filtering.
+4. If shared projection is safe for multiple docks, keep one manager and minimal discovery/refresh glue. Use dock-specific handling only for demonstrated incompatibilities; no speculative framework. If safe scope or capacity cannot be established, document the blocker and fall back to separate presentation integration for affected docks.
+
+A projected favorite can be treated as a launcher by the dock, even though it is not a real favorite. Dedicated visual separation, precise capacity and native drag behavior remain unproven. Runtime evidence is required before adopting this as the production integration.
+
+This supersedes the separate-container-first prototype in the Native Dash section above.
