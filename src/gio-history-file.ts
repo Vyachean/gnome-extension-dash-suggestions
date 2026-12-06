@@ -37,7 +37,7 @@ function closeStream(stream: Gio.InputStream): Promise<void> {
 }
 
 export class GioHistoryFile implements HistoryFile {
-  constructor(private readonly file: Gio.File) {}
+  constructor(private readonly file: Gio.File, private readonly prepare?: () => void) {}
 
   async read(): Promise<Uint8Array | null> {
     let stream: Gio.FileInputStream;
@@ -66,6 +66,7 @@ export class GioHistoryFile implements HistoryFile {
 
   replace(bytes: Uint8Array): Promise<void> {
     if (bytes.byteLength > MAX_HISTORY_BYTES) return Promise.reject(new Error("History is too large"));
+    try { this.prepare?.(); } catch (error) { return Promise.reject(error); }
     return new Promise((resolve, reject) => {
       this.file.replace_contents_bytes_async(
         new GLib.Bytes(bytes), null, false,

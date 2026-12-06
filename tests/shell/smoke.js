@@ -58,6 +58,7 @@ async function checkStorage() {
     const {UsageModel} = await import(moduleUrl('history'));
     const {encodeHistory, decodeHistory, MAX_HISTORY_BYTES} = await import(moduleUrl('history-format'));
     const {HistoryStorage} = await import(moduleUrl('history-storage'));
+    const {HistorySession} = await import(moduleUrl('history-session'));
     const {GioHistoryFile} = await import(moduleUrl('gio-history-file'));
     const directory = GLib.dir_make_tmp('dash-suggestions-history-XXXXXX');
     const file = Gio.File.new_for_path(directory).get_child('history.json');
@@ -81,6 +82,16 @@ async function checkStorage() {
         assert(await storage.restore() === null, 'reset did not delete file');
         await storage.reset();
         assert(!file.query_exists(null), 'history file resurrected');
+        const first = new HistorySession(storage, () => now, () => true);
+        await first.open(3);
+        first.record('dash-test-alpha.desktop', now, context);
+        const closing = first.close();
+        const second = new HistorySession(storage, () => now, () => true);
+        await second.open(3);
+        await closing;
+        assert(second.snapshot(now, context).has('dash-test-alpha.desktop'), 'session restore');
+        await second.reset(4, false);
+        assert(await storage.restore() === null, 'session reset');
         await new GioHistoryFile(file).replace(new Uint8Array(MAX_HISTORY_BYTES));
         assert((await storage.restore()).length === MAX_HISTORY_BYTES, 'bounded read failed');
     } finally {

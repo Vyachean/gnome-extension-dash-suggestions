@@ -2,7 +2,7 @@ import GLib from "gi://GLib";
 import Shell from "gi://Shell";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import { ActivationGate, MIN_DWELL_MS } from "./activation.js";
-import { type TimeContext, UsageModel } from "./history.js";
+import type { TimeContext } from "./history.js";
 
 export function localTime(now: number): TimeContext {
   const date = new Date(now);
@@ -13,7 +13,7 @@ const monotonic = (): number => GLib.get_monotonic_time() / 1000;
 
 // One cancellable, one-shot dwell timer. No polling or raw activity log.
 export function observeFocus(
-  model: UsageModel,
+  record: (id: string, now: number, context: TimeContext) => void,
   canLearn: () => boolean,
   eligible: (app: Shell.App) => boolean,
 ): { reset: () => void; reconcile: () => void; dispose: () => void } {
@@ -55,11 +55,7 @@ export function observeFocus(
       gate.pause();
       if (accepted !== null) {
         const now = Date.now();
-        if (!model.record(accepted, now, localTime(now))) {
-          // A backwards wall-clock correction invalidates the old timeline.
-          model.clear();
-          model.record(accepted, now, localTime(now));
-        }
+        record(accepted, now, localTime(now));
       }
       return GLib.SOURCE_REMOVE;
     });
@@ -67,7 +63,6 @@ export function observeFocus(
   const reset = (): void => {
     cancel();
     gate.reset();
-    model.clear();
   };
   const dispose = (): void => {
     active = false;

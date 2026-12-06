@@ -1,12 +1,16 @@
 import Gio from "gi://Gio";
+import GLib from "gi://GLib";
 import Shell from "gi://Shell";
 import * as AppFavorites from "resource:///org/gnome/shell/ui/appFavorites.js";
 import * as ParentalControls from "resource:///org/gnome/shell/misc/parentalControlsManager.js";
 import type { DashSource } from "./native-dash.js";
 import type { FavoriteReaders } from "./projection.js";
 import { type UsageHistory, rankRecommendations } from "./recommendations.js";
-import { UsageModel } from "./history.js";
+import { HistorySession } from "./history-session.js";
+import { stateHistory } from "./state-history.js";
 import { localTime, observeFocus } from "./focus-collector.js";
+
+declare function logError(error: unknown, message: string): void;
 
 interface ParentalFilterSignals {
   connect(signal: "app-filter-changed", callback: () => void): number;
@@ -24,14 +28,17 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
   const parentalSignals = parental as unknown as ParentalFilterSignals;
   const privacy = new Gio.Settings({ schema_id: "org.gnome.desktop.privacy" });
 
-  const model = new UsageModel();
   const permitted = (app: Shell.App): boolean => {
     const info = app.get_app_info();
     return info !== null && info.should_show() && parental.shouldShowApp(info);
   };
   const learningAllowed = (): boolean => settings.get_boolean("learn-usage") &&
     privacy.get_boolean("remember-app-usage");
-  const canLearn = (): boolean => learningAllowed() && settings.get_uint("recommendation-count") > 0;
+  const session = new HistorySession(stateHistory, Date.now, (id) => {
+    const app = appSystem.lookup_app(id);
+    return app !== null && permitted(app);
+  });
+  const canLearn = (): boolean => learningAllowed() && session.ready && settings.get_uint("recommendation-count") > 0;
 
   return {
     favorites,
@@ -49,7 +56,7 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
         if (permitted(app)) eligible.set(app.get_id(), app);
       }
       const now = Date.now();
-      const history = learningAllowed() ? model.snapshot(now, localTime(now)) : new Map<string, UsageHistory>();
+      const history = learningAllowed() ? session.snapshot(now, localTime(now)) : new Map<string, UsageHistory>();
       for (const id of history.keys()) {
         if (eligible.has(id)) continue;
         const app = appSystem.lookup_app(id);
@@ -70,33 +77,75 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
     },
     subscribe: (refresh) => {
       const disconnects: (() => void)[] = [];
+      let alive = true;
+      let saveTimer = 0;
+      const cancelSave = (): void => {
+        if (saveTimer !== 0) {
+          GLib.Source.remove(saveTimer);
+          saveTimer = 0;
+        }
+      };
+      const report = (error: unknown): void => {
+        // No application IDs or history contents in diagnostics.
+        logError(error, "Dash Suggestions history operation failed");
+      };
+      const generation = (): number => settings.get_uint("history-reset-generation");
       const disconnect = (): void => {
+        alive = false;
+        cancelSave();
         for (const remove of disconnects.splice(0)) remove();
+        if (learningAllowed()) session.close().catch(report);
+        else session.reset(generation(), false).catch(report);
       };
       try {
-        const collector = observeFocus(model, canLearn, permitted);
+        const collector = observeFocus((id, now, time) => {
+          if (!canLearn() || !session.record(id, now, time) || saveTimer !== 0) return;
+          // Coalesce activations into one write, at most once per 30 seconds.
+          saveTimer = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 30, () => {
+            saveTimer = 0;
+            if (learningAllowed()) session.flush().catch(report);
+            return GLib.SOURCE_REMOVE;
+          });
+        }, canLearn, permitted);
         disconnects.push(collector.dispose);
-        const changed = (): void => {
-          if (!learningAllowed()) collector.reset();
+        const reconcile = (): void => {
+          if (!alive) return;
           collector.reconcile();
           refresh();
         };
-        const count = settings.connect("changed::recommendation-count", changed);
+        const restore = (): void => {
+          session.open(generation()).then(reconcile, (error: unknown) => {
+            report(error);
+            reconcile();
+          });
+        };
+        const clear = (): void => {
+          cancelSave();
+          collector.reset();
+          session.reset(generation(), learningAllowed()).catch(report);
+          refresh();
+        };
+        const invalidate = (): void => {
+          const next = (generation() + 1) % 4294967296;
+          // The generation change also invalidates any file left by a crash.
+          if (!settings.set_uint("history-reset-generation", next)) clear();
+        };
+        const changedPolicy = (): void => {
+          if (!learningAllowed()) invalidate();
+          else restore();
+        };
+        const count = settings.connect("changed::recommendation-count", reconcile);
         disconnects.push(() => settings.disconnect(count));
-        const usage = privacy.connect("changed::remember-app-usage", changed);
+        const usage = privacy.connect("changed::remember-app-usage", changedPolicy);
         disconnects.push(() => privacy.disconnect(usage));
-        const learning = settings.connect("changed::learn-usage", changed);
+        const learning = settings.connect("changed::learn-usage", changedPolicy);
         disconnects.push(() => settings.disconnect(learning));
-        const reset = settings.connect("changed::history-reset-generation", () => {
-          collector.reset();
-          refresh();
-        });
+        const reset = settings.connect("changed::history-reset-generation", clear);
         disconnects.push(() => settings.disconnect(reset));
-        const filter = parentalSignals.connect("app-filter-changed", () => {
-          collector.reset();
-          refresh();
-        });
+        const filter = parentalSignals.connect("app-filter-changed", invalidate);
         disconnects.push(() => parentalSignals.disconnect(filter));
+        if (learningAllowed()) restore();
+        else clear();
         return disconnect;
       } catch (error) {
         disconnect();
