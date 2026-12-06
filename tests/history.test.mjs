@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { UsageModel, HISTORY_APP_LIMIT, HISTORY_HALF_LIFE_MS, HISTORY_TTL_MS } from "../build/history.js";
+import { rankRecommendations } from "../build/recommendations.js";
+
+const day = 86400000;
+const morning = { weekday: 1, hour: 9 };
+const evening = { weekday: 1, hour: 21 };
+
+test("aggregates decay without storing individual activations", () => {
+  const model = new UsageModel();
+  assert.equal(model.record("a", day, morning), true);
+  assert.equal(model.record("a", day, morning), true);
+  const sample = model.snapshot(day + HISTORY_HALF_LIFE_MS, morning).get("a");
+  assert.equal(sample.frequency, 1);
+  assert.equal(sample.contextFrequency, 1);
+  assert.equal(sample.lastUsedAt, day);
+  assert.equal(model.snapshot(day + HISTORY_TTL_MS + 1, morning).size, 0);
+  model.prune(day + HISTORY_TTL_MS + 1);
+  assert.equal(model.snapshot(day, morning).size, 0);
+});
+
+test("different time and weekday routines change ranking", () => {
+  const model = new UsageModel();
+  const weekend = { weekday: 6, hour: 9 };
+  for (let i = 0; i < 20; i++) {
+    model.record("work", day, morning);
+    model.record("media", day, evening);
+    model.record("games", day, weekend);
+  }
+  const rank = context => rankRecommendations({
+    eligibleIds: ["games", "work", "media"], displayed: new Set(), usagePrior: [],
+    enabled: true, count: 1, now: day, history: model.snapshot(day, context),
+  });
+  assert.deepEqual(rank(morning), ["work"]);
+  assert.deepEqual(rank(evening), ["media"]);
+  assert.deepEqual(rank(weekend), ["games"]);
+});
+
+test("adapts after old routine expires", () => {
+  const model = new UsageModel();
+  for (let i = 0; i < 100; i++) model.record("old", day, morning);
+  const later = day + HISTORY_TTL_MS + 1;
+  model.record("new", later, morning);
+  assert.deepEqual([...model.snapshot(later, morning).keys()], ["new"]);
+});
+
+test("bounded memory evicts least recently activated application", () => {
+  const model = new UsageModel();
+  for (let i = 0; i < HISTORY_APP_LIMIT; i++) model.record("app-" + i, day + i, morning);
+  model.record("app-0", day + HISTORY_APP_LIMIT, morning);
+  model.record("new", day + HISTORY_APP_LIMIT + 1, morning);
+  const snapshot = model.snapshot(day + HISTORY_APP_LIMIT + 1, morning);
+  assert.equal(snapshot.size, HISTORY_APP_LIMIT);
+  assert.equal(snapshot.has("app-0"), true);
+  assert.equal(snapshot.has("app-1"), false);
+});
+
+test("invalid time, context and reversed clocks cannot add observations", () => {
+  const model = new UsageModel();
+  assert.equal(model.record("", day, morning), false);
+  assert.equal(model.record("a", NaN, morning), false);
+  assert.equal(model.record("a", day, { weekday: 7, hour: 9 }), false);
+  assert.equal(model.record("a", day, { weekday: 1, hour: 24 }), false);
+  model.record("a", day, morning);
+  assert.equal(model.record("b", day - 1, morning), false);
+  assert.equal(model.snapshot(day - 1, morning).size, 0);
+  model.clear();
+  assert.equal(model.snapshot(day, morning).size, 0);
+  assert.equal(model.record("b", day - 1, morning), true);
+});
+
+test("snapshot is detached from the model and includes no raw event list", () => {
+  const model = new UsageModel();
+  model.record("a", day, morning);
+  const snapshot = model.snapshot(day, morning);
+  snapshot.get("a").frequency = 1000;
+  snapshot.clear();
+  assert.equal(model.snapshot(day, morning).get("a").frequency, 1);
+});
