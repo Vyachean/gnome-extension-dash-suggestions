@@ -20,6 +20,8 @@ test("projection preserves originals and counts only distinct suggestions", () =
   assert.deepEqual(projectFavorites(original, [a, b, b, c, d], 2), [a, b, c]);
   assert.deepEqual(original, [a]);
   assert.deepEqual(projectFavorites(original, [b], 0), [a]);
+  assert.deepEqual(projectFavorites(original, [b], Number.NaN), [a]);
+  assert.deepEqual(projectFavorites(original, [b], -1), [a]);
   assert.deepEqual(projectFavorites(original, [b, c], 999), [a, b, c]);
 });
 

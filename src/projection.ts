@@ -14,7 +14,7 @@ export function projectFavorites<App extends Application>(
 ): App[] {
   const result = [...original];
   const seen = new Set(original.map((app) => app.get_id()));
-  let remaining = Math.max(0, Math.floor(limit));
+  let remaining = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
   for (const app of suggestions) {
     if (remaining === 0) break;
     const id = app.get_id();

@@ -14,6 +14,15 @@ interface NativeDash {
   _queueRedisplay(): void;
 }
 
+// GJS provides logError globally; it is not part of the ES standard library.
+declare function logError(error: unknown, message: string): void;
+
+// GNOME 51's GObject signal exists in the source but is missing from generated types.
+interface ParentalFilterSignals {
+  connect(signal: "app-filter-changed", callback: () => void): number;
+  disconnect(id: number): void;
+}
+
 const PROTOTYPE_COUNT = 3;
 
 export default class DashSuggestionsExtension extends Extension {
@@ -31,6 +40,7 @@ export default class DashSuggestionsExtension extends Extension {
     const favorites = AppFavorites.getAppFavorites() as unknown as FavoriteReaders<Shell.App>;
     const appSystem = Shell.AppSystem.get_default();
     const parental = ParentalControls.getDefault();
+    const parentalSignals = parental as unknown as ParentalFilterSignals;
     const privacy = new Gio.Settings({ schema_id: "org.gnome.desktop.privacy" });
     let idle = 0;
     let shownSignal = 0;
@@ -74,7 +84,7 @@ export default class DashSuggestionsExtension extends Extension {
         try {
           redisplay();
         } catch (error) {
-          console.error("Dash Suggestions prototype redisplay failed", error);
+          logError(error, "Dash Suggestions prototype redisplay failed");
           this.disable();
         }
         return GLib.SOURCE_REMOVE;
@@ -86,7 +96,7 @@ export default class DashSuggestionsExtension extends Extension {
       cancel();
       if (shownSignal !== 0) Main.overview.disconnect(shownSignal);
       if (privacySignal !== 0) privacy.disconnect(privacySignal);
-      if (parentalSignal !== 0) parental.disconnect(parentalSignal);
+      if (parentalSignal !== 0) parentalSignals.disconnect(parentalSignal);
       if (!destroyed) {
         if (destroySignal !== 0) actor.disconnect(destroySignal);
         if (dash._queueRedisplay === schedule) {
@@ -103,7 +113,7 @@ export default class DashSuggestionsExtension extends Extension {
       dash._queueRedisplay = schedule;
       shownSignal = Main.overview.connect("shown", schedule);
       privacySignal = privacy.connect("changed::remember-app-usage", schedule);
-      parentalSignal = parental.connect("app-filter-changed", schedule);
+      parentalSignal = parentalSignals.connect("app-filter-changed", schedule);
       destroySignal = actor.connect("destroy", () => {
         destroyed = true;
         this.disable();
