@@ -4,7 +4,6 @@ export interface Application {
 
 export interface FavoriteReaders<App extends Application> {
   getFavoriteMap: () => Record<string, App>;
-  getFavorites: () => App[];
 }
 
 export function projectFavorites<App extends Application>(
@@ -33,23 +32,14 @@ export function withProjectedFavorites<App extends Application, Result>(
   redisplay: () => Result,
 ): Result {
   const originalMap = readers.getFavoriteMap;
-  const originalList = readers.getFavorites;
   const mapDescriptor = Object.getOwnPropertyDescriptor(readers, "getFavoriteMap");
-  const listDescriptor = Object.getOwnPropertyDescriptor(readers, "getFavorites");
   try {
     readers.getFavoriteMap = () => Object.fromEntries(
       projectFavorites(Object.values(originalMap.call(readers)), suggestions, count)
         .map((app) => [app.get_id(), app]),
     );
-    readers.getFavorites = () =>
-      projectFavorites(originalList.call(readers), suggestions, count);
     return redisplay();
   } finally {
-    if (listDescriptor === undefined) {
-      Reflect.deleteProperty(readers, "getFavorites");
-    } else {
-      Object.defineProperty(readers, "getFavorites", listDescriptor);
-    }
     if (mapDescriptor === undefined) {
       Reflect.deleteProperty(readers, "getFavoriteMap");
     } else {

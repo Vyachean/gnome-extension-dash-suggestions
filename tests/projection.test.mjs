@@ -25,13 +25,13 @@ test("projection preserves originals and counts only distinct suggestions", () =
   assert.deepEqual(projectFavorites(original, [b, c], 999), [a, b, c]);
 });
 
-test("both getters project only during redisplay, without mutating real favorites", () => {
+test("only the map getter projects during redisplay, without mutating real favorites", () => {
   const readers = new Favorites();
   const map = readers.getFavoriteMap();
   const originalMap = readers.getFavoriteMap;
   const originalList = readers.getFavorites;
   const result = withProjectedFavorites(readers, [a, b, c], 2, () => {
-    assert.deepEqual(readers.getFavorites(), [a, b, c]);
+    assert.deepEqual(readers.getFavorites(), [a]);
     assert.deepEqual(Object.values(readers.getFavoriteMap()), [a, b, c]);
     assert.equal(readers.isFavorite("b.desktop"), false);
     assert.deepEqual(readers.map, { "a.desktop": a });
@@ -44,14 +44,24 @@ test("both getters project only during redisplay, without mutating real favorite
   assert.equal(Object.hasOwn(readers, "getFavoriteMap"), false);
 });
 
-test("restore inherited and own readers on exception", () => {
+test("restore inherited and own map reader on exception", () => {
   const readers = new Favorites();
-  readers.getFavorites = () => [a];
-  const descriptor = Object.getOwnPropertyDescriptor(readers, "getFavorites");
+  readers.getFavoriteMap = () => readers.map;
+  const descriptor = Object.getOwnPropertyDescriptor(readers, "getFavoriteMap");
   assert.throws(() => withProjectedFavorites(readers, [b], 1, () => {
     throw new Error("redisplay failed");
   }), /redisplay failed/);
-  assert.equal(Object.hasOwn(readers, "getFavoriteMap"), false);
-  assert.deepEqual(Object.getOwnPropertyDescriptor(readers, "getFavorites"), descriptor);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(readers, "getFavoriteMap"), descriptor);
   assert.deepEqual(readers.getFavorites(), [a]);
+});
+
+test("nested projections restore the outer projection and then real favorites", () => {
+  const readers = new Favorites();
+  withProjectedFavorites(readers, [b], 1, () => {
+    withProjectedFavorites(readers, [c], 1, () => {
+      assert.deepEqual(Object.values(readers.getFavoriteMap()), [a, b, c]);
+    });
+    assert.deepEqual(Object.values(readers.getFavoriteMap()), [a, b]);
+  });
+  assert.deepEqual(Object.values(readers.getFavoriteMap()), [a]);
 });

@@ -39,7 +39,8 @@ export default class DashSuggestionsExtension extends Extension {
   override enable(): void {
     if (this.cleanup !== null) return;
     const actor = Main.overview.dash;
-    if (!(actor instanceof Dash.Dash) || !hasNativeRedisplay(actor)) return;
+    if (!(actor instanceof Dash.Dash) || Object.getPrototypeOf(actor) !== Dash.Dash.prototype ||
+        !hasNativeRedisplay(actor)) return;
     const dash: NativeDash = actor;
     const originalQueue = dash[QUEUE_REDISPLAY];
     const originalRedisplay = dash[REDISPLAY];
@@ -55,7 +56,8 @@ export default class DashSuggestionsExtension extends Extension {
     const parentalSignals = parental as unknown as ParentalFilterSignals;
     const privacy = new Gio.Settings({ schema_id: "org.gnome.desktop.privacy" });
     let idle = 0;
-    let shownSignal = 0;
+    const overviewSignals: number[] = [];
+    let dragging = false;
     let privacySignal = 0;
     let parentalSignal = 0;
     let destroySignal = 0;
@@ -70,7 +72,8 @@ export default class DashSuggestionsExtension extends Extension {
     };
 
     const redisplay = (): void => {
-      if (!active || destroyed || Main.overview.dash !== actor) return;
+      if (!active || destroyed || dragging || !Main.overview.visible ||
+          Main.overview.animationInProgress || Main.overview.dash !== actor) return;
       const running = new Set(appSystem.get_running().map((app) => app.get_id()));
       const suggestions = privacy.get_boolean("remember-app-usage")
         ? Shell.AppUsage.get_default().get_most_used().filter((app) => {
@@ -85,6 +88,7 @@ export default class DashSuggestionsExtension extends Extension {
 
     const schedule = (): void => {
       if (!active || destroyed) return;
+      if (dragging) return;
       if (!Main.overview.visible || Main.overview.dash !== actor) {
         cancel();
         originalQueue.call(dash);
@@ -103,10 +107,23 @@ export default class DashSuggestionsExtension extends Extension {
       });
     };
 
+    const dragBegin = (): void => {
+      dragging = true;
+      cancel();
+    };
+    const dragEnd = (): void => {
+      dragging = false;
+      schedule();
+    };
+    const hiding = (): void => {
+      cancel();
+      dragging = false;
+    };
+
     this.cleanup = () => {
       active = false;
       cancel();
-      if (shownSignal !== 0) Main.overview.disconnect(shownSignal);
+      for (const signal of overviewSignals) Main.overview.disconnect(signal);
       if (privacySignal !== 0) privacy.disconnect(privacySignal);
       if (parentalSignal !== 0) parentalSignals.disconnect(parentalSignal);
       if (!destroyed) {
@@ -123,7 +140,14 @@ export default class DashSuggestionsExtension extends Extension {
     };
     try {
       dash[QUEUE_REDISPLAY] = schedule;
-      shownSignal = Main.overview.connect("shown", schedule);
+      overviewSignals.push(Main.overview.connect("shown", schedule));
+      overviewSignals.push(Main.overview.connect("hiding", hiding));
+      overviewSignals.push(Main.overview.connect("item-drag-begin", dragBegin));
+      overviewSignals.push(Main.overview.connect("item-drag-end", dragEnd));
+      overviewSignals.push(Main.overview.connect("item-drag-cancelled", dragEnd));
+      overviewSignals.push(Main.overview.connect("window-drag-begin", dragBegin));
+      overviewSignals.push(Main.overview.connect("window-drag-end", dragEnd));
+      overviewSignals.push(Main.overview.connect("window-drag-cancelled", dragEnd));
       privacySignal = privacy.connect("changed::remember-app-usage", schedule);
       parentalSignal = parentalSignals.connect("app-filter-changed", schedule);
       destroySignal = actor.connect("destroy", () => {

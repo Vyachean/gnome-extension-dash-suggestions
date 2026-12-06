@@ -55,3 +55,5 @@ Use actual installed, permitted Shell.App objects for dynamic virtual launcher s
 A projected favorite can be treated as a launcher by the dock, even though it is not a real favorite. Dedicated visual separation, precise capacity and native drag behavior remain unproven. Runtime evidence is required before adopting this as the production integration.
 
 This supersedes the separate-container-first prototype in the Native Dash section above.
+
+Implementation refinement: for the stock Dash prototype only getFavoriteMap() is temporarily projected; getFavorites() remains native to minimize interference. Drag updates are paused; the bound original callback and runtime behavior still need live validation.
