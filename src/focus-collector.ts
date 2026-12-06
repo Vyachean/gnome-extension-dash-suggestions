@@ -32,8 +32,13 @@ export function observeFocus(
     gate.pause();
   };
   const current = (): string | null => {
-    if (!active || !canLearn() || Main.sessionMode.isLocked || Main.sessionMode.isGreeter ||
-        Main.overview.visible) return null;
+    // SessionMode dynamically copies these properties; generated declarations omit them.
+    // Unknown or restrictive modes fail closed.
+    const mode = Main.sessionMode;
+    if (!active || !canLearn() || Main.overview.visible ||
+        !("isLocked" in mode) || mode.isLocked !== false ||
+        !("isGreeter" in mode) || mode.isGreeter !== false ||
+        !("hasWindows" in mode) || mode.hasWindows !== true) return null;
     const app = tracker.focus_app;
     return app !== null && eligible(app) ? app.get_id() : null;
   };
