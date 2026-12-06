@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+[[ "$(id -u)" == 1000 ]]
+dbus-send --system --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames >/dev/null
 version="$(gnome-shell --version)"
 printf '%s\n' "$version"
 [[ "$version" =~ ^GNOME\ Shell\ 51([.]|$) ]]
