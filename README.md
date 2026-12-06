@@ -2,7 +2,7 @@
 
 Adaptive, local-first application suggestions for GNOME Shell, inspired by Pixel Launcher.
 
-**Status:** design and feasibility stage. Stock GNOME 51 Dash is the sole initial target. Custom docks are considered only upon explicit user requests and are not release blockers. No support claims until runtime validation.
+**Status:** experimental implementation; automated smoke tests pass on GNOME 51.1. Stock GNOME 51 Dash is the sole initial target. Custom docks are considered only upon explicit user requests and are not release blockers. No support claims until runtime validation.
 
 ## Product goals
 
@@ -36,10 +36,10 @@ Persist only versioned, bounded aggregate statistics locally; no raw event log, 
 
 Keep the initial codebase small, with four responsibilities:
 
-- `extension.ts`: lifecycle, settings, wiring, scheduling.
+- `extension.ts`: composition and extension lifecycle only.
 - `recommendations.ts`: pure ranking and learning functions; no GJS dependency, deterministic unit tests.
-- `context.ts` / `history.ts`: Shell event collection, local aggregate persistence and privacy controls.
-- Native Dash integration: a small virtual-launcher projection and lifecycle glue, using existing Shell components. No speculative adapter layer or global monkey-patches; narrowly scoped patches require verified restoration and safety.
+- `context.ts`: Shell inputs and privacy/settings subscriptions; future `history.ts`: pure local learning aggregates.
+- `native-dash.ts`: native refresh scheduling, geometry and lifecycle; `projection.ts` and `capacity.ts`: pure helpers, using existing Shell components. No speculative adapter layer or global monkey-patches; narrowly scoped patches require verified restoration and safety.
 
 Do not introduce a generic plugin framework, ML runtime, external daemon or speculative abstraction. Reuse existing Shell components whenever practical.
 

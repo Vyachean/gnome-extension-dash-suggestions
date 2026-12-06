@@ -75,7 +75,11 @@ export async function run() {
 
     // Fixture inputs only: real Shell.App, native Dash and lifecycle remain unmocked.
     // No AccountsService/usage history dependency in the disposable container.
-    usage.get_most_used = () => [apps[0], apps[5], apps[1], apps[1], apps[2], apps[3], apps[4]];
+    let usageReads = 0;
+    usage.get_most_used = () => {
+        usageReads++;
+        return [apps[0], apps[5], apps[1], apps[1], apps[2], apps[3], apps[4]];
+    };
     parental.shouldShowApp = info => info.should_show();
 
     try {
@@ -99,8 +103,10 @@ export async function run() {
             assert(favorites.getFavoriteMap === originalMap && favorites.getFavorites === originalList,
                 'Favorite getters leaked outside redisplay');
 
+            const beforeDisabled = usageReads;
             settings.set_uint('recommendation-count', 0);
             await until(() => equalIds(ids(), [pinned]), 'count zero');
+            assert(usageReads === beforeDisabled, 'Usage read while count is zero');
             settings.set_uint('recommendation-count', 1);
             await until(() => equalIds(ids(), [pinned, id('alpha')]), 'count one');
             settings.set_uint('recommendation-count', 4294967295);
@@ -108,8 +114,10 @@ export async function run() {
             settings.set_uint('recommendation-count', 3);
             await until(() => equalIds(ids(), expected), 'restore count');
 
+            const beforePrivacy = usageReads;
             privacy.set_boolean('remember-app-usage', false);
             await until(() => equalIds(ids(), [pinned]), 'privacy opt-out');
+            assert(usageReads === beforePrivacy, 'Usage read while privacy disabled');
             privacy.set_boolean('remember-app-usage', true);
             await until(() => equalIds(ids(), expected), 'privacy opt-in');
 

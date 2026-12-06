@@ -7,7 +7,7 @@ const archive = "dist/dash-suggestions@vyachean.github.io.shell-extension.zip";
 
 test("archive has only the required top-level files and valid metadata", () => {
   const entries = execFileSync("unzip", ["-Z1", archive], { encoding: "utf8" }).trim().split("\n").sort();
-  assert.deepEqual(entries, ["capacity.js", "extension.js", "metadata.json", "prefs.js", "projection.js", "recommendations.js", "schemas/gschemas.compiled", "schemas/org.gnome.shell.extensions.dash-suggestions.gschema.xml"]);
+  assert.deepEqual(entries, ["capacity.js", "context.js", "extension.js", "metadata.json", "native-dash.js", "prefs.js", "projection.js", "recommendations.js", "schemas/gschemas.compiled", "schemas/org.gnome.shell.extensions.dash-suggestions.gschema.xml"]);
   const packaged = JSON.parse(execFileSync("unzip", ["-p", archive, "metadata.json"], { encoding: "utf8" }));
   const source = JSON.parse(readFileSync("src/metadata.json", "utf8"));
   assert.deepEqual(packaged, source);
@@ -16,7 +16,7 @@ test("archive has only the required top-level files and valid metadata", () => {
 });
 
 test("archive contains compiled ESM, not TypeScript or dependencies", () => {
-  for (const file of ["capacity.js", "extension.js", "prefs.js", "projection.js", "recommendations.js"]) {
+  for (const file of ["capacity.js", "context.js", "extension.js", "native-dash.js", "prefs.js", "projection.js", "recommendations.js"]) {
     const source = execFileSync("unzip", ["-p", archive, file], { encoding: "utf8" });
     assert.equal(source, readFileSync("build/" + file, "utf8"));
     execFileSync(process.execPath, ["--check", "build/" + file]);
