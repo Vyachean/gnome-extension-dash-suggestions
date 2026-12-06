@@ -3,8 +3,8 @@ export interface Application {
 }
 
 export interface FavoriteReaders<App extends Application> {
-  getFavoriteMap(): Record<string, App>;
-  getFavorites(): App[];
+  getFavoriteMap: () => Record<string, App>;
+  getFavorites: () => App[];
 }
 
 export function projectFavorites<App extends Application>(

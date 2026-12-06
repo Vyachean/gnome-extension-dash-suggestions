@@ -9,9 +9,17 @@ import { Extension } from "resource:///org/gnome/shell/extensions/extension.js";
 import { type FavoriteReaders, withProjectedFavorites } from "./projection.js";
 
 // Private Shell methods: limited to the native GNOME 51 proof of concept.
+const QUEUE_REDISPLAY = "_queueRedisplay";
+const REDISPLAY = "_redisplay";
+
 interface NativeDash {
-  _redisplay(): void;
-  _queueRedisplay(): void;
+  [REDISPLAY]: () => void;
+  [QUEUE_REDISPLAY]: () => void;
+}
+
+function hasNativeRedisplay(value: object): value is NativeDash {
+  return REDISPLAY in value && typeof value[REDISPLAY] === "function" &&
+    QUEUE_REDISPLAY in value && typeof value[QUEUE_REDISPLAY] === "function";
 }
 
 // GJS provides logError globally; it is not part of the ES standard library.
@@ -31,15 +39,19 @@ export default class DashSuggestionsExtension extends Extension {
   override enable(): void {
     if (this.cleanup !== null) return;
     const actor = Main.overview.dash;
-    if (!(actor instanceof Dash.Dash)) return;
-    const dash = actor as unknown as NativeDash;
-    const originalQueue = dash._queueRedisplay;
-    const originalRedisplay = dash._redisplay;
+    if (!(actor instanceof Dash.Dash) || !hasNativeRedisplay(actor)) return;
+    const dash: NativeDash = actor;
+    const originalQueue = dash[QUEUE_REDISPLAY];
+    const originalRedisplay = dash[REDISPLAY];
     if (typeof originalQueue !== "function" || typeof originalRedisplay !== "function") return;
     const descriptor = Object.getOwnPropertyDescriptor(dash, "_queueRedisplay");
+    // The generated types do not fully represent the verified GNOME 51 JS getters.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
     const favorites = AppFavorites.getAppFavorites() as unknown as FavoriteReaders<Shell.App>;
     const appSystem = Shell.AppSystem.get_default();
     const parental = ParentalControls.getDefault();
+    // Signal name is confirmed in GNOME 51 source but absent from generated types.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
     const parentalSignals = parental as unknown as ParentalFilterSignals;
     const privacy = new Gio.Settings({ schema_id: "org.gnome.desktop.privacy" });
     let idle = 0;
@@ -99,7 +111,7 @@ export default class DashSuggestionsExtension extends Extension {
       if (parentalSignal !== 0) parentalSignals.disconnect(parentalSignal);
       if (!destroyed) {
         if (destroySignal !== 0) actor.disconnect(destroySignal);
-        if (dash._queueRedisplay === schedule) {
+        if (dash[QUEUE_REDISPLAY] === schedule) {
           if (descriptor === undefined) {
             Reflect.deleteProperty(dash, "_queueRedisplay");
           } else {
@@ -110,7 +122,7 @@ export default class DashSuggestionsExtension extends Extension {
       }
     };
     try {
-      dash._queueRedisplay = schedule;
+      dash[QUEUE_REDISPLAY] = schedule;
       shownSignal = Main.overview.connect("shown", schedule);
       privacySignal = privacy.connect("changed::remember-app-usage", schedule);
       parentalSignal = parentalSignals.connect("app-filter-changed", schedule);
