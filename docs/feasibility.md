@@ -1,5 +1,7 @@
 # GNOME 51 feasibility: source inspection
 
+Scope decision: stock GNOME Dash is the sole initial target. Prior custom-dock source findings below are retained for reference only, not as implementation tasks or release requirements. Consider custom docks only upon explicit user requests.
+
 Status: static inspection only. Issue #1 remains open. No dock adapter has been validated in a live session.
 
 ## Native Dash
