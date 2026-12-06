@@ -72,6 +72,8 @@ export async function run() {
     const originalPrivacy = privacy.get_boolean('remember-app-usage');
     const settings = Main.extensionManager.lookup(UUID).stateObj.getSettings();
     const originalCount = settings.get_uint('recommendation-count');
+    const originalLearn = settings.get_boolean('learn-usage');
+    const originalReset = settings.get_uint('history-reset-generation');
 
     // Fixture inputs only: real Shell.App, native Dash and lifecycle remain unmocked.
     // No AccountsService/usage history dependency in the disposable container.
@@ -83,6 +85,7 @@ export async function run() {
     parental.shouldShowApp = info => info.should_show();
 
     try {
+        settings.set_boolean('learn-usage', false);
         settings.set_uint('recommendation-count', 3);
         privacy.set_boolean('remember-app-usage', true);
         global.settings.set_strv('favorite-apps', [pinned]);
@@ -103,6 +106,10 @@ export async function run() {
             assert(favorites.getFavoriteMap === originalMap && favorites.getFavorites === originalList,
                 'Favorite getters leaked outside redisplay');
 
+            settings.set_boolean('learn-usage', true);
+            settings.set_uint('history-reset-generation', (originalReset + 1) % 4294967296);
+            settings.set_boolean('learn-usage', false);
+            await until(() => equalIds(ids(), expected), 'learning controls retain cold start');
             const beforeDisabled = usageReads;
             settings.set_uint('recommendation-count', 0);
             await until(() => equalIds(ids(), [pinned]), 'count zero');
@@ -136,6 +143,8 @@ export async function run() {
         parental.shouldShowApp = originalPolicy;
         global.settings.set_strv('favorite-apps', originalPinned);
         settings.set_uint('recommendation-count', originalCount);
+        settings.set_boolean('learn-usage', originalLearn);
+        settings.set_uint('history-reset-generation', originalReset);
         privacy.set_boolean('remember-app-usage', originalPrivacy);
         favorites.reload();
         Main.overview.hide();

@@ -1,0 +1,85 @@
+import GLib from "gi://GLib";
+import Shell from "gi://Shell";
+import * as Main from "resource:///org/gnome/shell/ui/main.js";
+import { ActivationGate, MIN_DWELL_MS } from "./activation.js";
+import { type TimeContext, UsageModel } from "./history.js";
+
+export function localTime(now: number): TimeContext {
+  const date = new Date(now);
+  return { weekday: date.getDay(), hour: date.getHours() };
+}
+
+// One cancellable, one-shot dwell timer. No polling or raw activity log.
+export function observeFocus(
+  model: UsageModel,
+  canLearn: () => boolean,
+  eligible: (app: Shell.App) => boolean,
+): { reset: () => void; reconcile: () => void; dispose: () => void } {
+  const tracker = Shell.WindowTracker.get_default();
+  const gate = new ActivationGate();
+  const disconnects: (() => void)[] = [];
+  let timer = 0;
+  let active = true;
+
+  const cancel = (): void => {
+    if (timer !== 0) {
+      GLib.Source.remove(timer);
+      timer = 0;
+    }
+  };
+  const pause = (): void => {
+    cancel();
+    gate.pause();
+  };
+  const current = (): string | null => {
+    if (!active || !canLearn() || Main.sessionMode.isLocked || Main.sessionMode.isGreeter ||
+        Main.overview.visible) return null;
+    const app = tracker.focus_app;
+    return app !== null && eligible(app) ? app.get_id() : null;
+  };
+  const monotonic = (): number => GLib.get_monotonic_time() / 1000;
+  const observe = (): void => {
+    const id = current();
+    // A focus notification starts a new qualification interval; interruptions never count.
+    pause();
+    if (!gate.observe(id, monotonic())) return;
+    timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, MIN_DWELL_MS, () => {
+      timer = 0;
+      const accepted = gate.confirm(current(), monotonic());
+      gate.pause();
+      if (accepted !== null) {
+        const now = Date.now();
+        if (!model.record(accepted, now, localTime(now))) {
+          // A backwards wall-clock correction invalidates the old timeline.
+          model.clear();
+          model.record(accepted, now, localTime(now));
+        }
+      }
+      return GLib.SOURCE_REMOVE;
+    });
+  };
+  const reset = (): void => {
+    cancel();
+    gate.reset();
+    model.clear();
+  };
+  const dispose = (): void => {
+    active = false;
+    reset();
+    for (const remove of disconnects.splice(0)) remove();
+  };
+  try {
+    const focus = tracker.connect("notify::focus-app", observe);
+    disconnects.push(() => tracker.disconnect(focus));
+    const showing = Main.overview.connect("showing", pause);
+    disconnects.push(() => Main.overview.disconnect(showing));
+    const hidden = Main.overview.connect("hidden", observe);
+    disconnects.push(() => Main.overview.disconnect(hidden));
+    const session = Main.sessionMode.connect("updated", observe);
+    disconnects.push(() => Main.sessionMode.disconnect(session));
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+  return { reset, reconcile: observe, dispose };
+}
