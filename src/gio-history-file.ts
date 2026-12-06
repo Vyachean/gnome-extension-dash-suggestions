@@ -51,6 +51,8 @@ export class GioHistoryFile implements HistoryFile {
       const buffer = new Uint8Array(MAX_HISTORY_BYTES + 1);
       let used = 0;
       while (used < buffer.length) {
+        // Reads share a stream cursor and must be sequential; memory stays bounded.
+        // oxlint-disable-next-line eslint/no-await-in-loop
         const chunk = await readChunk(stream, Math.min(CHUNK_SIZE, buffer.length - used));
         if (chunk.length === 0) return buffer.slice(0, used);
         buffer.set(chunk, used);
