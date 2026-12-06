@@ -63,3 +63,13 @@ test("count accepts zero and large finite values without arbitrary cap", () => {
   const eligibleIds = Array.from({ length: 100 }, (_, i) => "app-" + i);
   assert.deepEqual(rank({ eligibleIds, usagePrior: eligibleIds, count: 1000 }), eligibleIds);
 });
+
+test("invalid context evidence and sparse evidence do not dominate", () => {
+  const history = new Map([
+    ["a", { frequency: 10, lastUsedAt: now, contextFrequency: NaN }],
+    ["b", { frequency: 1, lastUsedAt: now, contextFrequency: Infinity }],
+  ]);
+  assert.deepEqual(rank({ history, usagePrior: [] }), ["a", "b"]);
+  history.set("b", { frequency: 1, lastUsedAt: now, contextFrequency: 1 });
+  assert.deepEqual(rank({ history, usagePrior: [] }), ["a", "b"]);
+});

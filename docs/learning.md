@@ -1,0 +1,9 @@
+# Adaptive learning: pure model
+
+First slice of #5. The model is independent of GNOME and the dock. It takes explicitly qualified activations with a wall-clock timestamp and local weekday/hour supplied by the future collector. It retains at most 256 application aggregates, each with 42 fixed four-hour weekday buckets, a decayed total and latest activation time. No individual event list. Old activity has a 30-day half-life and expires after 90 days without activation; oldest applications are evicted when the bound is reached. These are provisional engineering choices, not measured optimal values.
+
+The ranker combines contextual frequency with its existing global score. A confidence term maxContext/(maxContext+3) limits the context weight to 35% and reduces it for sparse evidence. Joint weekday/time, time-only and weekday-only evidence contribute 50/30/20 respectively. Invalid observations are ignored and empty history retains the original GNOME prior. Tests exercise routines, changing habits, expiry, bounded memory, malformed inputs and reset.
+
+Review limitations: model does not yet subscribe to focus events, distinguish activation from launch, persist data, provide privacy/reset controls, or consume running-app/transition context. It is deliberately not imported by the runtime or shipped in the extension archive until a privacy-aware collector is implemented. Backward wall-clock movement rejects observations until the previous timestamp is reached; the collector must handle discontinuities explicitly. No changes to the existing runtime ranking behavior with GNOME prior alone. No claims of real-world recommendation quality yet.
+
+Next: verify Shell.WindowTracker focus-app and session lock/overview signals, implement a qualified activation collector with monotonic dwell timing, wire opt-in/reset and versioned bounded persistence before enabling runtime learning.
