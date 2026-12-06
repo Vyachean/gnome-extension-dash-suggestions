@@ -1,0 +1,8 @@
+FROM registry.fedoraproject.org/fedora:45
+RUN dnf -y install gnome-shell gnome-settings-daemon mesa-dri-drivers dbus-daemon dbus-tools shadow-utils util-linux unzip adwaita-icon-theme xkeyboard-config && dnf clean all
+RUN useradd --create-home --uid 1000 shelltest && install -d -m 0700 -o shelltest -g shelltest /run/user/1000 && mkdir -p /usr/share/applications && for name in pinned alpha beta gamma delta hidden; do printf '[Desktop Entry]\nType=Application\nName=Dash Test %s\nExec=/usr/bin/true\nIcon=application-x-executable\nTerminal=false\n' "$name" > "/usr/share/applications/dash-test-$name.desktop"; done && printf 'NoDisplay=true\n' >> /usr/share/applications/dash-test-hidden.desktop
+COPY smoke.js /opt/dash-test/smoke.js
+COPY run.sh /opt/dash-test/run.sh
+USER shelltest
+ENV XDG_RUNTIME_DIR=/run/user/1000 XDG_SESSION_TYPE=wayland GNOME_SHELL_SESSION_MODE=user LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe META_DBUS_RUNNER_DISABLE_LOGIND_PASSTHROUGH=1
+ENTRYPOINT ["bash", "/opt/dash-test/run.sh"]

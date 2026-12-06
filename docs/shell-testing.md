@@ -1,0 +1,17 @@
+# Native GNOME 51 integration test
+
+CI first runs the fast TypeScript/Oxlint/unit/package checks and then runs a separate headless integration job using Fedora 45, GNOME Shell 51 and the upstream `gnome-shell-test-tool`. The container runs as an unprivileged user, without host display, session bus, home or runtime network access. The job checks the actual Shell major version and requires both a zero exit code and the smoke-test success marker.
+
+The script installs the CI-produced archive through the upstream test tool, uses real Shell.App fixtures, inspects real Dash actors, toggles the extension twice, checks favorites remain unchanged, verifies getter/queue restoration and privacy opt-out. Usage rankings and parental-policy responses are deterministic test fixtures, not tests of GNOME's own collection or AccountsService. No test code is packaged. The fixture .desktop files are installed only inside the test container.
+
+Run after building the development archive (Docker):
+
+```sh
+npm run package
+docker build -t dash-suggestions-shell-test tests/shell
+docker run --rm --network none -v "$PWD/dist:/input:ro" dash-suggestions-shell-test
+```
+
+GNOME sources: [test tool](https://github.com/GNOME/gnome-shell/blob/51.0/src/gnome-shell-test-tool.in), [automation scripting](https://github.com/GNOME/gnome-shell/blob/51.0/js/ui/scripting.js). Fedora 45 packages GNOME 51. The Fedora image tag intentionally follows 51.x maintenance updates; the job records its actual version. Do not claim the harness or extension works until CI actually passes.
+
+This initial smoke test does not yet exercise launch, drag/drop, menus, layout capacity, screenshots or performance; those are follow-up scenarios. Manual usability evaluation is optional during development, not a substitute for automated checks.

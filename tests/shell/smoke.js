@@ -1,0 +1,122 @@
+// Runs inside the real GNOME Shell process, never shipped with the extension.
+import Gio from 'gi://Gio';
+import Shell from 'gi://Shell';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
+import * as AppFavorites from 'resource:///org/gnome/shell/ui/appFavorites.js';
+import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
+import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
+
+const UUID = 'dash-suggestions@vyachean.github.io';
+const id = name => 'dash-test-' + name + '.desktop';
+const pinned = id('pinned');
+const expected = [pinned, id('alpha'), id('beta'), id('gamma')];
+export const METRICS = {};
+
+function assert(condition, message) {
+    if (!condition)
+        throw new Error(message);
+}
+
+async function until(predicate, description) {
+    for (let i = 0; i < 100; i++) {
+        if (predicate())
+            return;
+        await Scripting.sleep(100);
+    }
+    throw new Error('Timed out: ' + description);
+}
+
+function ids() {
+    return Main.overview.dash._box.get_children()
+        .filter(actor => !actor.animatingOut)
+        .map(actor => actor.child?._delegate?.app?.get_id())
+        .filter(Boolean);
+}
+
+function equalIds(actual, wanted) {
+    return JSON.stringify(actual) === JSON.stringify(wanted);
+}
+
+function state() {
+    return Main.extensionManager.lookup(UUID)?.state;
+}
+
+async function toggle(enabled) {
+    const ok = enabled
+        ? Main.extensionManager.enableExtension(UUID)
+        : Main.extensionManager.disableExtension(UUID);
+    assert(ok, 'Extension manager rejected toggle');
+    await until(() => state() === (enabled ? ExtensionState.ACTIVE : ExtensionState.INACTIVE),
+        'extension state: ' + enabled);
+}
+
+export async function run() {
+    await until(() => state() === ExtensionState.ACTIVE, 'initial extension activation');
+    await toggle(false);
+
+    const system = Shell.AppSystem.get_default();
+    const apps = ['pinned', 'alpha', 'beta', 'gamma', 'delta', 'hidden']
+        .map(name => system.lookup_app(id(name)));
+    assert(apps.every(Boolean), 'Test desktop applications missing');
+    const usage = Shell.AppUsage.get_default();
+    const parental = ParentalControls.getDefault();
+    const favorites = AppFavorites.getAppFavorites();
+    const privacy = new Gio.Settings({schema_id: 'org.gnome.desktop.privacy'});
+    const originalUsage = usage.get_most_used;
+    const originalPolicy = parental.shouldShowApp;
+    const originalMap = favorites.getFavoriteMap;
+    const originalList = favorites.getFavorites;
+    const originalQueue = Main.overview.dash._queueRedisplay;
+    const originalPinned = global.settings.get_strv('favorite-apps');
+    const originalPrivacy = privacy.get_boolean('remember-app-usage');
+
+    // Fixture inputs only: real Shell.App, native Dash and lifecycle remain unmocked.
+    // No AccountsService/usage history dependency in the disposable container.
+    usage.get_most_used = () => [apps[0], apps[5], apps[1], apps[1], apps[2], apps[3], apps[4]];
+    parental.shouldShowApp = info => info.should_show();
+
+    try {
+        privacy.set_boolean('remember-app-usage', true);
+        global.settings.set_strv('favorite-apps', [pinned]);
+        favorites.reload();
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress,
+            'overview shown');
+        Main.overview.dash._queueRedisplay();
+        await until(() => equalIds(ids(), [pinned]), 'baseline: ' + JSON.stringify(ids()));
+
+        for (let cycle = 0; cycle < 2; cycle++) {
+            await toggle(true);
+            await until(() => equalIds(ids(), expected), 'recommendations: ' + JSON.stringify(ids()));
+            assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]),
+                'Extension wrote favorite-apps');
+            assert(equalIds(favorites.getFavorites().map(app => app.get_id()), [pinned]),
+                'Real favorites list changed');
+            assert(favorites.getFavoriteMap === originalMap && favorites.getFavorites === originalList,
+                'Favorite getters leaked outside redisplay');
+
+            privacy.set_boolean('remember-app-usage', false);
+            await until(() => equalIds(ids(), [pinned]), 'privacy opt-out');
+            privacy.set_boolean('remember-app-usage', true);
+            await until(() => equalIds(ids(), expected), 'privacy opt-in');
+
+            await toggle(false);
+            await until(() => equalIds(ids(), [pinned]), 'recommendation cleanup');
+            assert(Main.overview.dash._queueRedisplay === originalQueue,
+                'Native queue hook not restored');
+            assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]),
+                'Favorites changed after disabling');
+        }
+        print('DASH_SUGGESTIONS_SMOKE_OK');
+    } finally {
+        if (state() === ExtensionState.ACTIVE)
+            await toggle(false);
+        usage.get_most_used = originalUsage;
+        parental.shouldShowApp = originalPolicy;
+        global.settings.set_strv('favorite-apps', originalPinned);
+        privacy.set_boolean('remember-app-usage', originalPrivacy);
+        favorites.reload();
+        Main.overview.hide();
+    }
+}
