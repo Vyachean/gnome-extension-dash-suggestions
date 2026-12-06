@@ -7,6 +7,7 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as ParentalControls from "resource:///org/gnome/shell/misc/parentalControlsManager.js";
 import { Extension } from "resource:///org/gnome/shell/extensions/extension.js";
 import { type FavoriteReaders, withProjectedFavorites } from "./projection.js";
+import { rankRecommendations } from "./recommendations.js";
 
 // Private Shell methods: limited to the native GNOME 51 proof of concept.
 const QUEUE_REDISPLAY = "_queueRedisplay";
@@ -74,14 +75,28 @@ export default class DashSuggestionsExtension extends Extension {
     const redisplay = (): void => {
       if (!active || destroyed || dragging || !Main.overview.visible ||
           Main.overview.animationInProgress || Main.overview.dash !== actor) return;
-      const running = new Set(appSystem.get_running().map((app) => app.get_id()));
-      const suggestions = privacy.get_boolean("remember-app-usage")
-        ? Shell.AppUsage.get_default().get_most_used().filter((app) => {
-            const info = app.get_app_info();
-            return info !== null && info.should_show() &&
-              parental.shouldShowApp(info) && !running.has(app.get_id());
-          })
-        : [];
+      const allowed = privacy.get_boolean("remember-app-usage");
+      const usage = allowed ? Shell.AppUsage.get_default().get_most_used() : [];
+      const eligible = new Map<string, Shell.App>();
+      for (const app of usage) {
+        const info = app.get_app_info();
+        if (info !== null && parental.shouldShowApp(info)) eligible.set(app.get_id(), app);
+      }
+      const displayed = new Set([
+        ...Object.keys(favorites.getFavoriteMap()),
+        ...appSystem.get_running().map((app) => app.get_id()),
+      ]);
+      const suggestions = rankRecommendations({
+        eligibleIds: [...eligible.keys()],
+        displayed,
+        usagePrior: usage.map((app) => app.get_id()),
+        enabled: allowed,
+        now: Date.now(),
+        count: PROTOTYPE_COUNT,
+      }).flatMap((id) => {
+        const app = eligible.get(id);
+        return app === undefined ? [] : [app];
+      });
       withProjectedFavorites(favorites, suggestions, PROTOTYPE_COUNT,
         () => originalRedisplay.call(dash));
     };
