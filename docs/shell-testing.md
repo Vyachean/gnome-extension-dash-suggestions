@@ -15,3 +15,5 @@ docker run --rm --network none -v "$PWD/dist:/input:ro" dash-suggestions-shell-t
 GNOME sources: [test tool](https://github.com/GNOME/gnome-shell/blob/51.0/src/gnome-shell-test-tool.in), [automation scripting](https://github.com/GNOME/gnome-shell/blob/51.0/js/ui/scripting.js). Fedora 45 packages GNOME 51. The Fedora image tag intentionally follows 51.x maintenance updates; the job records its actual version. Do not claim the harness or extension works until CI actually passes.
 
 This initial smoke test does not yet exercise launch, drag/drop, menus, layout capacity, screenshots or performance; those are follow-up scenarios. Manual usability evaluation is optional during development, not a substitute for automated checks.
+
+The container does not run systemd as PID 1. The entrypoint removes the empty RPM-created `/run/systemd/seats` directory so GNOME Shell selects its own built-in `LoginManagerDummy` (see [loginManager.js](https://github.com/GNOME/gnome-shell/blob/51.0/js/misc/loginManager.js)) instead of attempting to activate logind. This affects only the disposable container; session locking and suspend are outside the smoke test scope.
