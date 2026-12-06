@@ -1,11 +1,123 @@
+import Gio from "gi://Gio";
+import GLib from "gi://GLib";
+import Shell from "gi://Shell";
+import * as AppFavorites from "resource:///org/gnome/shell/ui/appFavorites.js";
+import * as Dash from "resource:///org/gnome/shell/ui/dash.js";
+import * as Main from "resource:///org/gnome/shell/ui/main.js";
+import * as ParentalControls from "resource:///org/gnome/shell/misc/parentalControlsManager.js";
 import { Extension } from "resource:///org/gnome/shell/extensions/extension.js";
+import { type FavoriteReaders, withProjectedFavorites } from "./projection.js";
+
+// Private Shell methods: limited to the native GNOME 51 proof of concept.
+interface NativeDash {
+  _redisplay(): void;
+  _queueRedisplay(): void;
+}
+
+const PROTOTYPE_COUNT = 3;
 
 export default class DashSuggestionsExtension extends Extension {
+  private cleanup: (() => void) | null = null;
+
   override enable(): void {
-    // Intentionally no Shell mutations until dock feasibility is validated.
+    if (this.cleanup !== null) return;
+    const actor = Main.overview.dash;
+    if (!(actor instanceof Dash.Dash)) return;
+    const dash = actor as unknown as NativeDash;
+    const originalQueue = dash._queueRedisplay;
+    const originalRedisplay = dash._redisplay;
+    if (typeof originalQueue !== "function" || typeof originalRedisplay !== "function") return;
+    const descriptor = Object.getOwnPropertyDescriptor(dash, "_queueRedisplay");
+    const favorites = AppFavorites.getAppFavorites() as unknown as FavoriteReaders<Shell.App>;
+    const appSystem = Shell.AppSystem.get_default();
+    const parental = ParentalControls.getDefault();
+    const privacy = new Gio.Settings({ schema_id: "org.gnome.desktop.privacy" });
+    let idle = 0;
+    let shownSignal = 0;
+    let privacySignal = 0;
+    let parentalSignal = 0;
+    let destroySignal = 0;
+    let active = true;
+    let destroyed = false;
+
+    const cancel = (): void => {
+      if (idle !== 0) {
+        GLib.Source.remove(idle);
+        idle = 0;
+      }
+    };
+
+    const redisplay = (): void => {
+      if (!active || destroyed || Main.overview.dash !== actor) return;
+      const running = new Set(appSystem.get_running().map((app) => app.get_id()));
+      const suggestions = privacy.get_boolean("remember-app-usage")
+        ? Shell.AppUsage.get_default().get_most_used().filter((app) => {
+            const info = app.get_app_info();
+            return info !== null && info.should_show() &&
+              parental.shouldShowApp(info) && !running.has(app.get_id());
+          })
+        : [];
+      withProjectedFavorites(favorites, suggestions, PROTOTYPE_COUNT,
+        () => originalRedisplay.call(dash));
+    };
+
+    const schedule = (): void => {
+      if (!active || destroyed) return;
+      if (!Main.overview.visible || Main.overview.dash !== actor) {
+        cancel();
+        originalQueue.call(dash);
+        return;
+      }
+      if (idle !== 0) return;
+      idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+        idle = 0;
+        try {
+          redisplay();
+        } catch (error) {
+          console.error("Dash Suggestions prototype redisplay failed", error);
+          this.disable();
+        }
+        return GLib.SOURCE_REMOVE;
+      });
+    };
+
+    this.cleanup = () => {
+      active = false;
+      cancel();
+      if (shownSignal !== 0) Main.overview.disconnect(shownSignal);
+      if (privacySignal !== 0) privacy.disconnect(privacySignal);
+      if (parentalSignal !== 0) parental.disconnect(parentalSignal);
+      if (!destroyed) {
+        if (destroySignal !== 0) actor.disconnect(destroySignal);
+        if (dash._queueRedisplay === schedule) {
+          if (descriptor === undefined) {
+            Reflect.deleteProperty(dash, "_queueRedisplay");
+          } else {
+            Object.defineProperty(dash, "_queueRedisplay", descriptor);
+          }
+          originalQueue.call(dash);
+        }
+      }
+    };
+    try {
+      dash._queueRedisplay = schedule;
+      shownSignal = Main.overview.connect("shown", schedule);
+      privacySignal = privacy.connect("changed::remember-app-usage", schedule);
+      parentalSignal = parental.connect("app-filter-changed", schedule);
+      destroySignal = actor.connect("destroy", () => {
+        destroyed = true;
+        this.disable();
+      });
+      schedule();
+    } catch (error) {
+      this.disable();
+      throw error;
+    }
   }
 
   override disable(): void {
-    // No resources are allocated by the scaffold.
+    const cleanup = this.cleanup;
+    this.cleanup = null;
+    cleanup?.();
   }
 }
