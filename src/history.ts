@@ -6,14 +6,16 @@ export const HISTORY_TTL_MS = 90 * DAY_MS;
 export const HISTORY_APP_LIMIT = 256;
 const HOURS_PER_BUCKET = 4;
 const BUCKETS_PER_DAY = 24 / HOURS_PER_BUCKET;
-const BUCKET_COUNT = 7 * BUCKETS_PER_DAY;
+export const HISTORY_BUCKET_COUNT = 7 * BUCKETS_PER_DAY;
+export const HISTORY_ID_LIMIT = 512;
+const BUCKET_COUNT = HISTORY_BUCKET_COUNT;
 
 export interface TimeContext {
   readonly weekday: number; // 0 = Sunday, local calendar day
   readonly hour: number; // 0..23, local time
 }
 
-interface AppAggregate {
+export interface AppAggregate {
   readonly lastUsedAt: number;
   readonly frequency: number;
   readonly buckets: readonly number[];
@@ -41,7 +43,7 @@ export class UsageModel {
 
   record(id: string, now: number, context: TimeContext): boolean {
     const index = bucketIndex(context);
-    if (id.length === 0 || index === null || !validTime(now) || now < this.latestTime) return false;
+    if (id.length === 0 || id.length > HISTORY_ID_LIMIT || index === null || !validTime(now) || now < this.latestTime) return false;
     this.latestTime = now;
     this.prune(now);
     const previous = this.apps.get(id);
@@ -93,6 +95,29 @@ export class UsageModel {
     for (const [id, aggregate] of this.apps) {
       if (now - aggregate.lastUsedAt > HISTORY_TTL_MS) this.apps.delete(id);
     }
+  }
+
+  // A detached copy; the storage boundary never receives mutable model internals.
+  exportAggregates(now: number): ReadonlyMap<string, AppAggregate> {
+    const result = new Map<string, AppAggregate>();
+    if (!validTime(now) || now < this.latestTime) return result;
+    for (const [id, aggregate] of this.apps) {
+      if (now - aggregate.lastUsedAt <= HISTORY_TTL_MS) {
+        result.set(id, { ...aggregate, buckets: [...aggregate.buckets] });
+      }
+    }
+    return result;
+  }
+
+  // Only use with aggregates validated by the storage codec.
+  static fromAggregates(entries: ReadonlyMap<string, AppAggregate>): UsageModel {
+    const model = new UsageModel();
+    for (const [id, aggregate] of [...entries].toSorted((a, b) => a[1].lastUsedAt - b[1].lastUsedAt)
+      .slice(-HISTORY_APP_LIMIT)) {
+      model.apps.set(id, { ...aggregate, buckets: [...aggregate.buckets] });
+      model.latestTime = Math.max(model.latestTime, aggregate.lastUsedAt);
+    }
+    return model;
   }
 
   clear(): void {
