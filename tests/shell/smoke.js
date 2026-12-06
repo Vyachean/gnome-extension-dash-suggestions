@@ -1,5 +1,6 @@
 // Runs inside the real GNOME Shell process, never shipped with the extension.
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
@@ -51,9 +52,47 @@ async function toggle(enabled) {
         'extension state: ' + enabled);
 }
 
+async function checkStorage() {
+    const extension = Main.extensionManager.lookup(UUID);
+    const moduleUrl = name => extension.dir.get_child(name + '.js').get_uri();
+    const {UsageModel} = await import(moduleUrl('history'));
+    const {encodeHistory, decodeHistory, MAX_HISTORY_BYTES} = await import(moduleUrl('history-format'));
+    const {HistoryStorage} = await import(moduleUrl('history-storage'));
+    const {GioHistoryFile} = await import(moduleUrl('gio-history-file'));
+    const directory = GLib.dir_make_tmp('dash-suggestions-history-XXXXXX');
+    const file = Gio.File.new_for_path(directory).get_child('history.json');
+    const storage = new HistoryStorage(new GioHistoryFile(file));
+    const now = Date.now();
+    const context = {weekday: 1, hour: 9};
+    const model = new UsageModel();
+    model.record('dash-test-alpha.desktop', now, context);
+    const bytes = encodeHistory(model, 1, now);
+    try {
+        assert(await storage.restore() === null, 'missing history not empty');
+        await storage.save(bytes);
+        const restored = decodeHistory(await storage.restore(), 1, now, () => true);
+        assert(restored?.snapshot(now, context).has('dash-test-alpha.desktop'), 'history roundtrip');
+        assert(decodeHistory(await storage.restore(), 2, now, () => true) === null, 'stale generation');
+        const mode = file.query_info('unix::mode', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null)
+            .get_attribute_uint32('unix::mode');
+        assert((mode & 0o077) === 0, 'history file permissions');
+        await storage.save(bytes);
+        await storage.reset();
+        assert(await storage.restore() === null, 'reset did not delete file');
+        await storage.reset();
+        assert(!file.query_exists(null), 'history file resurrected');
+        await new GioHistoryFile(file).replace(new Uint8Array(MAX_HISTORY_BYTES));
+        assert((await storage.restore()).length === MAX_HISTORY_BYTES, 'bounded read failed');
+    } finally {
+        await storage.reset();
+        GLib.rmdir(directory);
+    }
+}
+
 export async function run() {
     await until(() => state() === ExtensionState.ACTIVE, 'initial extension activation');
     await toggle(false);
+    await checkStorage();
 
     const system = Shell.AppSystem.get_default();
     const apps = ['pinned', 'alpha', 'beta', 'gamma', 'delta', 'hidden']
