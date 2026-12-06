@@ -2,12 +2,12 @@
 
 Adaptive, local-first application suggestions for GNOME Shell, inspired by Pixel Launcher.
 
-**Status:** design and feasibility stage. GNOME 51 is the initial target. No supported dock/version claims until runtime validation.
+**Status:** design and feasibility stage. Stock GNOME 51 Dash is the sole initial target. Custom docks are considered only upon explicit user requests and are not release blockers. No support claims until runtime validation.
 
 ## Product goals
 
 - Suggest the next likely application rather than simply listing frequently used apps.
-- Integrate suggestions into the user's existing dock; never replace the dock or mutate favorites.
+- Integrate suggestions into the stock GNOME Dash; never replace the dock or mutate favorites.
 - Allow the user to choose any non-negative number of suggestions (0 disables display). The effective number is constrained by available dock space and eligible candidates; provide an automatic fit option.
 - Learn from actual behavior, time of day, weekday, recent activity, focused and running applications, and available notification metadata.
 - Keep the dock visually stable and use native styling, sizing, keyboard navigation, launch actions and context menus where supported.
@@ -15,7 +15,7 @@ Adaptive, local-first application suggestions for GNOME Shell, inspired by Pixel
 
 ## User experience
 
-Suggestions occupy a distinct, optional section of the existing dock. No duplicates with favorites or applications already displayed by the dock. Running applications still contribute to context. A suggestion can be launched, pinned through normal dock behavior, hidden or excluded. Do not automatically launch anything. Do not reorder under the pointer, while dragging or while a menu is open; coalesce updates until safe. Support horizontal/vertical docks and multiple monitors where the adapter supports them. If space is insufficient, reduce visible suggestions rather than compromise the existing dock.
+Suggestions occupy a distinct, optional section of the existing dock. No duplicates with favorites or applications already displayed by the dock. Running applications still contribute to context. A suggestion can be launched, pinned through normal dock behavior, hidden or excluded. Do not automatically launch anything. Do not reorder under the pointer, while dragging or while a menu is open; coalesce updates until safe. Respect native overview layout, sizing and monitor behavior. If space is insufficient, reduce visible suggestions rather than compromise the existing dock.
 
 Preferences should expose count/automatic fit, learning and notification signals, excluded applications, and reset history. Avoid exposing internal model weights by default. Respect GNOME usage/privacy preferences; if learning is disabled, stop recording and offer explicit deletion.
 
@@ -39,26 +39,26 @@ Keep the initial codebase small, with four responsibilities:
 - `extension.ts`: lifecycle, settings, wiring, scheduling.
 - `recommendations.ts`: pure ranking and learning functions; no GJS dependency, deterministic unit tests.
 - `context.ts` / `history.ts`: Shell event collection, local aggregate persistence and privacy controls.
-- `dock/`: small adapters for integration with existing dock implementations. Contract: discover/attach, obtain displayed IDs and capacity where supported, render/update/remove suggestions, handle lifecycle. No global monkey-patches unless a demonstrated integration requirement and verified restoration path make a narrowly scoped patch necessary.
+- Native Dash integration: a small virtual-launcher projection and lifecycle glue, using existing Shell components. No speculative adapter layer or global monkey-patches; narrowly scoped patches require verified restoration and safety.
 
 Do not introduce a generic plugin framework, ML runtime, external daemon or speculative abstraction. Reuse existing Shell components whenever practical.
 
 ## Dock compatibility
 
-Target GNOME 51 first. The desired matrix is native GNOME Dash, Dash to Dock (including Ubuntu Dock variants after validation), Dash to Panel, and docks that preserve the native dash. Custom docks that replace the actor tree require explicit integration; universal compatibility cannot be assumed. Detect supported implementations and their lifecycle; for unknown or incompatible docks fail safely with no duplicate or orphaned icons. Do not silently modify the favorites setting as a compatibility workaround.
+Support stock GNOME Dash on GNOME 51 first. Reuse native presentation and interactions. On unsupported or conflicting implementations, fail safely without mutating favorites. Custom docks (including Dash to Dock, Dash to Panel and Ubuntu Dock) are outside initial scope; consider them only on explicit user requests. No compatibility framework or custom-dock validation is required for release.
 
-Record tested Shell and dock versions in a compatibility matrix. Verify startup order, extension enable/disable, dock restart, monitors, orientation, scaling, favorites and running-app changes, workspace filtering, drag-and-drop, menus and existing dock features.
+Verify native Dash enable/disable, overview transitions, scaling, favorites and running-app changes, drag-and-drop, menus and cleanup in a real GNOME session.
 
 ## Roadmap
 
-1. **Feasibility:** inspect GNOME 51 and dock source; prototype native Dash insertion/removal, then Dash to Dock and Dash to Panel. Verify notification metadata, context events, capacity and cleanup in a real session. Document tested versions and unsupported cases.
-2. **First usable release:** native Dash and validated custom dock adapters; configurable count, exclusions, stable suggestions, GNOME usage cold start, frequency/recency and local adaptive time/weekday/transition context; strict privacy and reset.
-3. **Context expansion:** running-app co-occurrence, notifications (including category only when available), ranking quality improvements and remaining validated dock adapters. Prioritize usability over adding features.
+1. **Feasibility:** inspect GNOME 51 source; prototype and validate native Dash integration. Verify notification metadata, context events, capacity and cleanup in a real session. Document tested versions and unsupported cases.
+2. **First usable release:** native Dash; configurable count, exclusions, stable suggestions, GNOME usage cold start, frequency/recency and local adaptive time/weekday/transition context; strict privacy and reset.
+3. **Context expansion:** running-app co-occurrence, notifications (including category only when available), ranking quality improvements. Prioritize usability over adding features.
 4. **Release readiness:** localization, accessibility, performance and lifecycle tests; GitHub Releases and update mechanism. Keep version support explicit.
 
 ## Engineering
 
-Proposed defaults: strict TypeScript, Oxlint, minimal build tooling, unit tests for ranking/history/filtering and adapter contract tests, GitHub Actions for typecheck/lint/tests/build, package validation and release artifacts. Shell integration smoke tests must be exercised in a real GNOME session; CI success alone is not proof of dock compatibility. Keep PRs small and squash-merge after review. No release or support claims before validation.
+Proposed defaults: strict TypeScript, Oxlint, minimal build tooling, unit tests for ranking/history/filtering and projection and native integration tests, GitHub Actions for typecheck/lint/tests/build, package validation and release artifacts. Shell integration smoke tests must be exercised in a real GNOME session; CI success alone is not proof of dock compatibility. Keep PRs small and squash-merge after review. No release or support claims before validation.
 
 ## Acceptance criteria
 

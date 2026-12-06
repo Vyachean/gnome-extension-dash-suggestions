@@ -1,0 +1,66 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dash-suggestions-development
+          path: dist/*.shell-extension.zip
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+  shell-integration:
+    needs: validate
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: dash-suggestions-development
+          path: dist
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build isolated GNOME 51 environment
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: tests/shell
+          tags: dash-suggestions-shell-test:latest
+          load: true
+          cache-from: type=gha,scope=gnome51
+          cache-to: type=gha,scope=gnome51,mode=max
+      - name: Run real Shell smoke test
+        run: |
+          mkdir -p test-results
+          set -o pipefail
+          docker run --rm --network none -v "$PWD/dist:/input:ro" dash-suggestions-shell-test 2>&1 | tee test-results/shell.log
+          grep -Fx "DASH_SUGGESTIONS_SMOKE_OK" test-results/shell.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: shell-integration-logs
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
