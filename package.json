@@ -1,0 +1,21 @@
+{
+  "name": "dash-suggestions",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --type-aware --max-warnings=0 src",
+    "build": "tsc",
+    "test": "node --test tests/*.test.mjs",
+    "package": "npm run build && bash scripts/package.sh",
+    "check": "npm run typecheck && npm run lint && npm run package && npm test"
+  },
+  "devDependencies": {
+    "@girs/gjs": "^5.6.0",
+    "@girs/gnome-shell": "51.0.1",
+    "oxlint": "^1.83.0",
+    "oxlint-tsgolint": "^7.0.0",
+    "typescript": "7.0.2"
+  }
+}
