@@ -4,4 +4,7 @@ cd "$(dirname "$0")/.."
 mkdir -p dist
 rm -f dist/dash-suggestions@vyachean.github.io.shell-extension.zip
 cp src/metadata.json build/metadata.json
-(cd build && zip -q -X ../dist/dash-suggestions@vyachean.github.io.shell-extension.zip extension.js projection.js recommendations.js metadata.json)
+mkdir -p build/schemas
+cp src/schemas/*.gschema.xml build/schemas/
+glib-compile-schemas --strict build/schemas
+(cd build && zip -q -X ../dist/dash-suggestions@vyachean.github.io.shell-extension.zip extension.js projection.js recommendations.js capacity.js context.js native-dash.js prefs.js metadata.json schemas/gschemas.compiled schemas/org.gnome.shell.extensions.dash-suggestions.gschema.xml)

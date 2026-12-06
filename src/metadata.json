@@ -1,10 +1,12 @@
 {
   "uuid": "dash-suggestions@vyachean.github.io",
   "name": "Dash Suggestions",
-  "description": "Adaptive, local-first application suggestions for GNOME Shell (development scaffold).",
+  "description": "Local, adaptive application suggestions for the native GNOME Dash (development version).",
   "shell-version": [
     "51"
   ],
   "url": "https://github.com/Vyachean/gnome-extension-dash-suggestions",
-  "version": 1
+  "version": 1,
+  "settings-schema": "org.gnome.shell.extensions.dash-suggestions",
+  "gettext-domain": "dash-suggestions"
 }

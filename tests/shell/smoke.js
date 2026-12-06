@@ -70,13 +70,20 @@ export async function run() {
     const originalQueue = Main.overview.dash._queueRedisplay;
     const originalPinned = global.settings.get_strv('favorite-apps');
     const originalPrivacy = privacy.get_boolean('remember-app-usage');
+    const settings = Main.extensionManager.lookup(UUID).stateObj.getSettings();
+    const originalCount = settings.get_uint('recommendation-count');
 
     // Fixture inputs only: real Shell.App, native Dash and lifecycle remain unmocked.
     // No AccountsService/usage history dependency in the disposable container.
-    usage.get_most_used = () => [apps[0], apps[5], apps[1], apps[1], apps[2], apps[3], apps[4]];
+    let usageReads = 0;
+    usage.get_most_used = () => {
+        usageReads++;
+        return [apps[0], apps[5], apps[1], apps[1], apps[2], apps[3], apps[4]];
+    };
     parental.shouldShowApp = info => info.should_show();
 
     try {
+        settings.set_uint('recommendation-count', 3);
         privacy.set_boolean('remember-app-usage', true);
         global.settings.set_strv('favorite-apps', [pinned]);
         favorites.reload();
@@ -96,8 +103,21 @@ export async function run() {
             assert(favorites.getFavoriteMap === originalMap && favorites.getFavorites === originalList,
                 'Favorite getters leaked outside redisplay');
 
+            const beforeDisabled = usageReads;
+            settings.set_uint('recommendation-count', 0);
+            await until(() => equalIds(ids(), [pinned]), 'count zero');
+            assert(usageReads === beforeDisabled, 'Usage read while count is zero');
+            settings.set_uint('recommendation-count', 1);
+            await until(() => equalIds(ids(), [pinned, id('alpha')]), 'count one');
+            settings.set_uint('recommendation-count', 4294967295);
+            await until(() => equalIds(ids(), [...expected, id('delta')]), 'large count');
+            settings.set_uint('recommendation-count', 3);
+            await until(() => equalIds(ids(), expected), 'restore count');
+
+            const beforePrivacy = usageReads;
             privacy.set_boolean('remember-app-usage', false);
             await until(() => equalIds(ids(), [pinned]), 'privacy opt-out');
+            assert(usageReads === beforePrivacy, 'Usage read while privacy disabled');
             privacy.set_boolean('remember-app-usage', true);
             await until(() => equalIds(ids(), expected), 'privacy opt-in');
 
@@ -115,6 +135,7 @@ export async function run() {
         usage.get_most_used = originalUsage;
         parental.shouldShowApp = originalPolicy;
         global.settings.set_strv('favorite-apps', originalPinned);
+        settings.set_uint('recommendation-count', originalCount);
         privacy.set_boolean('remember-app-usage', originalPrivacy);
         favorites.reload();
         Main.overview.hide();

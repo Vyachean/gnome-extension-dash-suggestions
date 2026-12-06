@@ -1,8 +1,8 @@
 # Development
 
-Initial prototype targets GNOME Shell 51 only. The experimental native Dash prototype displays up to three suggestions using existing GNOME usage statistics. It has no new learning, notification access or persistent storage. See [prototype.md](prototype.md) for manual validation and limitations. The UUID is provisional until the first release.
+Initial prototype targets GNOME Shell 51 only. The experimental native Dash prototype displays a configurable number of suggestions (default three) using existing GNOME usage statistics. It has no new learning, notification access or persistent storage. See [prototype.md](prototype.md) for manual validation and limitations. The UUID is provisional until the first release.
 
-Use Node 24 and zip/unzip (Linux):
+Use Node 24, zip/unzip and glib-compile-schemas (Linux):
 
 ```sh
 npm ci --ignore-scripts

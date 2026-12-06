@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist gettext-domain="dash-suggestions">
+  <schema id="org.gnome.shell.extensions.dash-suggestions" path="/org/gnome/shell/extensions/dash-suggestions/">
+    <key name="recommendation-count" type="u">
+      <default>3</default>
+      <summary>Requested number of recommendations</summary>
+      <description>Zero hides recommendations. The native Dash limits the displayed count to available space.</description>
+    </key>
+  </schema>
+</schemalist>
