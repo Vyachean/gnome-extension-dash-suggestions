@@ -9,7 +9,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
 import {measurePhase} from './performance.js';
-import {ACTIVE, INACTIVE, assert, required, method, extension, extensionSettings, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconFor, openMenu, actorProperty} from './native-fixture.js';
+import {ACTIVE, INACTIVE, assert, required, method, extension, extensionSettings, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconFor, openMenu, favoriteAction, actorProperty} from './native-fixture.js';
 
 const UUID = 'dash-suggestions@vyachean.github.io';
 const id = (name: string) => 'dash-test-' + name + '.desktop';
@@ -22,6 +22,8 @@ async function until(predicate: () => boolean, description: string) {
     for (let i = 0; i < 100; i++) {
         if (predicate())
             return;
+        // Poll sequentially so the next predicate sees the updated Shell state.
+        // oxlint-disable-next-line eslint/no-await-in-loop
         await Scripting.sleep(100);
     }
     throw new Error('Timed out: ' + description + '; current dash: ' + JSON.stringify(ids()));
@@ -33,7 +35,7 @@ function equalIds(actual: readonly string[], wanted: readonly string[]) {
 }
 
 function state() {
-    return Main.extensionManager.lookup(UUID)?.state;
+    return Number(Main.extensionManager.lookup(UUID)?.state);
 }
 
 async function toggle(enabled: boolean) {
@@ -149,7 +151,7 @@ async function checkFocusCollector() {
     let allowed = true;
     Main.overview.hide();
     await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'overview hidden');
-    const collector = observeFocus(id => accepted.push(id), () => allowed, () => true);
+    const collector = observeFocus(appId => accepted.push(appId), () => allowed, () => true);
     try {
         await Scripting.createTestWindow({width: 320, height: 240});
         await Scripting.waitTestWindows();
@@ -181,6 +183,14 @@ async function checkFocusCollector() {
 
 // Use actual Shell notification objects and signals; source identity is a
 // fixture representing the fields exposed by the two native notification daemons.
+const addNotification = (source: InstanceType<typeof MessageTray.Source>) => {
+    const n = new MessageTray.Notification({
+        source, title: 'Test fixture', urgency: MessageTray.Urgency.LOW,
+    });
+    source.addNotification(n);
+    return n;
+};
+
 async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
     const ext = extension();
     const notification_contextModule: unknown = await import(ext.dir.get_child('notification-context.js').get_uri());
@@ -194,18 +204,12 @@ async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
     Object.assign(fdo, {app});
     Object.assign(gtk, {_app: app});
     const sources = [fdo, gtk, unknown];
-    const add = (source: InstanceType<typeof MessageTray.Source>) => {
-        const n = new MessageTray.Notification({
-            source, title: 'Test fixture', urgency: MessageTray.Urgency.LOW,
-        });
-        source.addNotification(n);
-        return n;
-    };
+
     try {
         for (const source of sources) Main.messageTray.add(source);
-        const first = add(fdo);
-        const second = add(gtk);
-        const ignored = add(unknown);
+        const first = addNotification(fdo);
+        const second = addNotification(gtk);
+        const ignored = addNotification(unknown);
         const appId = app.get_id();
         assert(observer.snapshot(Date.now()).has(appId), 'attributed notification');
         first.acknowledged = true;
@@ -227,8 +231,8 @@ async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
         const live = new MessageTray.Source({});
         Object.assign(live, {app});
         sources.push(live);
-        Main.messageTray.add(live);
-        const liveNotification = add(live);
+        Main.messageTray.addNotification(live);
+        const liveNotification = addNotification(live);
         await until(() => ids().includes(appId), 'notification-only recommendation');
         settings.set_strv('excluded-apps', [appId]);
         await until(() => !ids().includes(appId), 'exclude notification-only candidate');
@@ -302,7 +306,7 @@ export async function run() {
         queueRedisplay().call(nativeDash());
         await until(() => equalIds(ids(), [pinned]), 'baseline: ' + JSON.stringify(ids()));
 
-        for (let cycle = 0; cycle < 2; cycle++) {
+        const runCycle = async (cycle: number): Promise<void> => {
             await toggle(true);
             await until(() => equalIds(ids(), expected), 'recommendations: ' + JSON.stringify(ids()));
             assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]),
@@ -356,15 +360,15 @@ export async function run() {
             // explicit user action is allowed to change the favorite setting.
             const pinIcon = iconFor(id('alpha'));
             const pinMenu = openMenu(pinIcon);
-            assert(pinMenu._toggleFavoriteItem.visible, 'native favorite action visible');
+            assert(favoriteAction(pinMenu).visible, 'native favorite action visible');
             assert(!favorites.isFavorite(id('alpha')), 'suggestion falsely considered favorite');
-            pinMenu._toggleFavoriteItem.activate(null);
+            favoriteAction(pinMenu).activate(null);
             pinIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned, id('alpha')]), 'pin suggested app through menu');
             await until(() => equalIds(ids(), [...expected, id('delta')]), 'pin does not duplicate app');
             const unpinIcon = iconFor(id('alpha'));
             const unpinMenu = openMenu(unpinIcon);
-            unpinMenu._toggleFavoriteItem.activate(null);
+            unfavoriteAction(pinMenu).activate(null);
             unpinIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'unpin through native menu');
             await until(() => equalIds(ids(), expected), 'unpin restores suggestions');
@@ -377,7 +381,7 @@ export async function run() {
             Main.overview.emit('item-drag-begin', dragIcon);
             try {
                 dash.handleDragOver(dragIcon, actorProperty(dash, '_box'), 0, 0, 0);
-                assert('_dragPlaceholder' in dash && dash._dragPlaceholder !== null, 'native drag placeholder');
+                assert('_dragPlaceholder' in dash && Reflect.get(dash, '_dragPlaceholder') !== null, 'native drag placeholder');
                 assert(dash.acceptDrop(dragIcon, actorProperty(dash, '_box'), 0, 0, 0), 'native drag accepted');
             } finally {
                 Main.overview.emit('item-drag-end', dragIcon);
@@ -412,7 +416,10 @@ export async function run() {
                 'Native queue hook not restored');
             assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]),
                 'Favorites changed after disabling');
-        }
+        };
+        // Both cycles operate on the same native session and must run in sequence.
+        await runCycle(0);
+        await runCycle(1);
         // Same process and fixture, baseline -> enabled -> disabled. No
         // wall-time thresholds on shared CI; enforce deterministic no-polling
         // and coalescing invariants, record numerical results for review.

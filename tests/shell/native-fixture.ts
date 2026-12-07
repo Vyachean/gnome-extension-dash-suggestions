@@ -29,6 +29,9 @@ function stateValue(key: string): number {
 }
 
 export const ACTIVE = stateValue('ACTIVE');
+const QUEUE = '_queueRedisplay';
+const MENU = '_menu';
+const TOGGLE = '_toggleFavoriteItem';
 export const INACTIVE = stateValue('INACTIVE');
 
 export function extension() {
@@ -40,7 +43,7 @@ export function extensionSettings(): Gio.Settings {
     const state: unknown = ext.stateObj;
     if (typeof state !== 'object' || state === null || !('getSettings' in state) || typeof state.getSettings !== 'function')
         throw new Error('missing extension settings accessor');
-    const settings: unknown = state.getSettings();
+    const settings: unknown = Reflect.apply(state.getSettings, state, []);
     if (!(settings instanceof Gio.Settings)) throw new Error('invalid extension settings');
     return settings;
 }
@@ -52,15 +55,14 @@ export function dash(): NativeDash {
 
 export function queueRedisplay(): () => void {
     const actor = dash();
-    if (!('_queueRedisplay' in actor) || typeof actor._queueRedisplay !== 'function')
+    if (!(QUEUE in actor) || typeof actor[QUEUE] !== 'function')
         throw new Error('missing native queue hook');
     // The generated private method type is unknown. Capture the exact
     // reference for restoration checks, not a bound copy.
-    const queue = actor._queueRedisplay;
-    return queue;
+    return method(actor, QUEUE);
 }
 
-export function actorProperty(value: object, key: string): Clutter.Actor {
+export function actorProperty(value: object, key: string) {
     const property: unknown = Reflect.get(value, key);
     if (!(property instanceof Clutter.Actor)) throw new Error('missing actor: ' + key);
     return property;
@@ -96,22 +98,24 @@ export function textureOf(icon: NativeIcon): Clutter.Actor {
 interface Menu {
     readonly isOpen: boolean;
     close(): void;
-    readonly _toggleFavoriteItem: {readonly visible: boolean; activate(event: null): void};
+    readonly [TOGGLE]: {readonly visible: boolean; activate(event: null): void};
 }
 
 function isMenu(value: unknown): value is Menu {
     if (typeof value !== 'object' || value === null || !('isOpen' in value) || typeof value.isOpen !== 'boolean' ||
         !('close' in value) || typeof value.close !== 'function' || !('_toggleFavoriteItem' in value)) return false;
-    const item = value._toggleFavoriteItem;
+    const item = value[TOGGLE];
     return typeof item === 'object' && item !== null && 'visible' in item && typeof item.visible === 'boolean' &&
         'activate' in item && typeof item.activate === 'function';
 }
 
+export function favoriteAction(menu: Menu) { return menu[TOGGLE]; }
+
 export function openMenu(icon: NativeIcon): Menu {
     if (!('popupMenu' in icon) || typeof icon.popupMenu !== 'function') throw new Error('missing native menu action');
     icon.popupMenu();
-    if (!('_menu' in icon) || !isMenu(icon._menu)) throw new Error('missing native menu');
-    return icon._menu;
+    if (!(MENU in icon) || !isMenu(icon[MENU])) throw new Error('missing native menu');
+    return icon[MENU];
 }
 
 interface Favorites {

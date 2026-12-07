@@ -11,13 +11,15 @@ const UUID = 'dash-suggestions@vyachean.github.io';
 const until = async (predicate: () => boolean, message: string) => {
     for (let i = 0; i < 100; i++) {
         if (predicate()) return;
+        // Polling is intentionally sequential; each predicate observes new Shell state.
+        // oxlint-disable-next-line eslint/no-await-in-loop
         await Scripting.sleep(100);
     }
     throw new Error(message);
 };
 export async function run() {
     const ext = extension();
-    await until(() => ext.state === ACTIVE, 'extension not active');
+    await until(() => Number(ext.state) === ACTIVE, 'extension not active');
     const monitor = required(Main.layoutManager.primaryMonitor, 'no primary monitor');
     assert(monitor?.width === 800 && monitor.height === 600, 'unexpected virtual monitor geometry');
     const favorites = nativeFavorites();
@@ -74,7 +76,7 @@ export async function run() {
             monitor: [monitor.width, monitor.height], pinned: pinned.length,
             recommendations: shown.length - pinned.length, iconSize: dash.iconSize,
             container: {x, w}, box: {x: boxX, w: boxWidth}, showApps: {x: showX, w: showWidth},
-            maxWidth: '_maxWidth' in dash ? dash._maxWidth : null, first: icons[0], last: icons.at(-1),
+            maxWidth: Reflect.get(dash, '_maxWidth') as unknown, first: icons[0], last: icons.at(-1),
         }));
         assert(Number.isFinite(x + y + w + h) && w > 0 && h > 0, 'invalid dash geometry');
         assert(x >= monitor.x - 1 && x + w <= monitor.x + monitor.width + 1, 'dash overflows monitor');
@@ -93,7 +95,7 @@ export async function run() {
         await until(() => JSON.stringify(ids()) === JSON.stringify(pinned), 'cleanup failed');
         print('DASH_SUGGESTIONS_GEOMETRY_OK');
     } finally {
-        if (ext.state === ACTIVE) Main.extensionManager.disableExtension(UUID);
+        if (Number(ext.state) === ACTIVE) Main.extensionManager.disableExtension(UUID);
         usage.get_most_used = oldUsage;
         parental.shouldShowApp = oldPolicy;
         global.settings.set_strv('favorite-apps', oldFavorites);

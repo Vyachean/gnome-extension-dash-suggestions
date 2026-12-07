@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 import GLib from 'gi://GLib';
+import {queueRedisplay, dash as nativeDash} from './native-fixture.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 
@@ -41,10 +42,9 @@ async function burst(label: string, usageReads: () => number) {
     await Scripting.waitLeisure();
     const before = usageReads();
     const started = GLib.get_monotonic_time();
-    const dash = Main.overview.dash;
-    if (!("_queueRedisplay" in dash) || typeof dash._queueRedisplay !== 'function')
-        throw new Error('Native redisplay hook unavailable');
-    for (let i = 0; i < 100; i++) dash._queueRedisplay();
+    const dash = nativeDash();
+    const queue = queueRedisplay();
+    for (let i = 0; i < 100; i++) queue.call(dash);
     const queueMs = (GLib.get_monotonic_time() - started) / 1000;
     await Scripting.waitLeisure();
     await Scripting.sleep(100);
