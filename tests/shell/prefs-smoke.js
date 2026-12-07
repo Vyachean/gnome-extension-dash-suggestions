@@ -4,6 +4,7 @@ import Adw from 'gi://Adw';
 import Gtk from 'gi://Gtk';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import {bindtextdomain} from 'gettext';
 
 Adw.init();
 const root = Gio.File.new_for_path(ARGV[0]);
@@ -12,6 +13,9 @@ const schemaSource = Gio.SettingsSchemaSource.new_from_directory(
 const settings = new Gio.Settings({settings_schema: schemaSource.lookup('org.gnome.shell.extensions.dash-suggestions', false)});
 const {fillPreferences} = await import(root.get_child('prefs-ui.js').get_uri());
 const window = new Adw.PreferencesWindow();
+const translated = ARGV[1] === 'ru';
+bindtextdomain('dash-suggestions', root.get_child('locale').get_path());
+const t = message => GLib.dgettext('dash-suggestions', message);
 function assert(condition, description) {
     if (!condition) throw new Error(description);
 }
@@ -21,7 +25,7 @@ function* walk(widget) {
         yield* walk(child);
 }
 function row(title, type) {
-    const result = [...walk(window)].find(widget => widget instanceof type && widget.title === title);
+    const result = [...walk(window)].find(widget => widget instanceof type && widget.title === t(title));
     assert(result, 'missing row: ' + title);
     return result;
 }
@@ -30,7 +34,8 @@ function settle() {
     for (let i = 0; i < 100 && context.pending(); i++) context.iteration(false);
 }
 settings.set_strv('excluded-apps', ['removed-test.desktop']);
-fillPreferences(window, settings, message => message);
+if (translated) assert(t('Recommendations') === 'Рекомендации', 'Russian catalog is loaded');
+fillPreferences(window, settings, t);
 window.present();
 settle();
 assert(window.visible_page !== null && window.search_enabled, 'preferences pages and search');
@@ -60,7 +65,7 @@ for (const [title, key] of [['Time and weekday', 'use-time-context'], ['Applicat
     assert(settings.get_boolean(key) !== before, 'toggle writes settings: ' + key);
 }
 const reset = row('Clear learned history', Adw.ActionRow);
-const button = [...walk(reset)].find(widget => widget instanceof Gtk.Button && widget.label === 'Clear');
+const button = [...walk(reset)].find(widget => widget instanceof Gtk.Button && widget.label === t('Clear'));
 assert(button, 'reset button');
 const beforeReset = settings.get_uint('history-reset-generation');
 button.emit('clicked');
@@ -75,4 +80,4 @@ settle();
 assert(excluded.active, 'external exclusion setting sync');
 window.close();
 settle();
-print('DASH_SUGGESTIONS_PREFS_OK');
+print(translated ? 'DASH_SUGGESTIONS_TRANSLATION_OK' : 'DASH_SUGGESTIONS_PREFS_OK');

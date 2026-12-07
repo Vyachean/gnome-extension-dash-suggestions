@@ -1,0 +1,7 @@
+# Localization
+
+The preferences use the extension's gettext domain, `dash-suggestions`, with English as the source/fallback language. Initial catalogs: de, es, fr, it, ja, pl, pt_BR, ru, uk, zh_CN. This is a practical initial selection, not a measured ranking of GNOME users. The translations are initial contributions and have not received independent native-speaker review.
+
+Build requirements include GNU gettext (xgettext, msgcmp and msgfmt). `npm run package` extracts messages from the compiled preferences UI, checks all catalogs against the current source and compiles MO files under `locale/<language>/LC_MESSAGES/`. GNOME 51's extension base binds that directory using the metadata gettext-domain. The package test checks that every catalog is shipped. The GTK integration test uses the Russian locale and verifies both a known translated label and functioning settings bindings. The remaining catalogs receive compile/coverage checks, not individual visual tests.
+
+To update translations after changing UI strings, run `npm run build` and `bash scripts/locales.sh` to generate build/messages.pot, then use msgmerge with each PO file and complete any new or fuzzy entries. Do not edit generated MO files. The extension name, metadata description and GSettings schema descriptions remain English; all current user-facing preferences text is covered. No runtime dependencies or network access added.

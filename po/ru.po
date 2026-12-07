@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Vyachean. See NOTICE.
+msgid ""
+msgstr ""
+"Project-Id-Version: Dash Suggestions\n"
+"Report-Msgid-Bugs-To: https://github.com/Vyachean/gnome-extension-dash-suggestions/issues\n"
+"POT-Creation-Date: 2026-12-07 00:00+0000\n"
+"PO-Revision-Date: 2026-12-07 00:00+0000\n"
+"Last-Translator: Dash Suggestions contributors\n"
+"Language-Team: ru\n"
+"Language: ru\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Recommendations"
+msgstr "Рекомендации"
+
+msgid "Dash"
+msgstr "Панель Dash"
+
+msgid "Number of recommendations"
+msgstr "Количество рекомендаций"
+
+msgid "Zero hides recommendations. The number shown adapts to available space."
+msgstr "Ноль скрывает рекомендации. Количество значков зависит от доступного места."
+
+msgid "Learning and privacy"
+msgstr "Обучение и конфиденциальность"
+
+msgid "Learn from app usage"
+msgstr "Учиться на использовании приложений"
+
+msgid "Learn locally across sessions. Turning off invalidates learned history."
+msgstr "Обучение происходит локально между сеансами. Отключение аннулирует накопленную историю."
+
+msgid "Time and weekday"
+msgstr "Время и день недели"
+
+msgid "Consider learned time-of-day and weekday patterns."
+msgstr "Учитывать изученные закономерности времени суток и дня недели."
+
+msgid "Application context"
+msgstr "Контекст приложений"
+
+msgid "Consider learned transitions and running applications."
+msgstr "Учитывать изученные переходы между приложениями и запущенные приложения."
+
+msgid "Consider notifications"
+msgstr "Учитывать уведомления"
+
+msgid "Use recent unacknowledged notifications, never their contents."
+msgstr "Использовать недавние неподтверждённые уведомления, но не их содержимое."
+
+msgid "Clear learned history"
+msgstr "Очистить историю обучения"
+
+msgid "Invalidates this extension's history, not GNOME's own usage statistics."
+msgstr "Аннулирует историю расширения, но не собственную статистику GNOME."
+
+msgid "Clear"
+msgstr "Очистить"
+
+msgid "Excluded apps"
+msgstr "Исключённые приложения"
+
+msgid "Never recommend"
+msgstr "Не рекомендовать"
+
+msgid "Excluded apps can still appear as favorites or running apps. This does not delete usage history."
+msgstr "Исключённые приложения по-прежнему могут отображаться как закреплённые или запущенные. История использования не удаляется."

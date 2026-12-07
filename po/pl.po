@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Vyachean. See NOTICE.
+msgid ""
+msgstr ""
+"Project-Id-Version: Dash Suggestions\n"
+"Report-Msgid-Bugs-To: https://github.com/Vyachean/gnome-extension-dash-suggestions/issues\n"
+"POT-Creation-Date: 2026-12-07 00:00+0000\n"
+"PO-Revision-Date: 2026-12-07 00:00+0000\n"
+"Last-Translator: Dash Suggestions contributors\n"
+"Language-Team: pl\n"
+"Language: pl\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Recommendations"
+msgstr "Rekomendacje"
+
+msgid "Dash"
+msgstr "Dash"
+
+msgid "Number of recommendations"
+msgstr "Liczba rekomendacji"
+
+msgid "Zero hides recommendations. The number shown adapts to available space."
+msgstr "Zero ukrywa rekomendacje. Wyświetlana liczba dostosowuje się do dostępnego miejsca."
+
+msgid "Learning and privacy"
+msgstr "Uczenie i prywatność"
+
+msgid "Learn from app usage"
+msgstr "Ucz się na podstawie użycia aplikacji"
+
+msgid "Learn locally across sessions. Turning off invalidates learned history."
+msgstr "Uczenie lokalne między sesjami. Wyłączenie unieważnia historię uczenia."
+
+msgid "Time and weekday"
+msgstr "Pora i dzień tygodnia"
+
+msgid "Consider learned time-of-day and weekday patterns."
+msgstr "Uwzględniaj wyuczone wzorce pory dnia i dnia tygodnia."
+
+msgid "Application context"
+msgstr "Kontekst aplikacji"
+
+msgid "Consider learned transitions and running applications."
+msgstr "Uwzględniaj wyuczone przejścia między aplikacjami i uruchomione aplikacje."
+
+msgid "Consider notifications"
+msgstr "Uwzględniaj powiadomienia"
+
+msgid "Use recent unacknowledged notifications, never their contents."
+msgstr "Używaj niedawnych niepotwierdzonych powiadomień, nigdy ich treści."
+
+msgid "Clear learned history"
+msgstr "Wyczyść historię uczenia"
+
+msgid "Invalidates this extension's history, not GNOME's own usage statistics."
+msgstr "Unieważnia historię tego rozszerzenia, nie statystyki użycia GNOME."
+
+msgid "Clear"
+msgstr "Wyczyść"
+
+msgid "Excluded apps"
+msgstr "Wykluczone aplikacje"
+
+msgid "Never recommend"
+msgstr "Nigdy nie rekomenduj"
+
+msgid "Excluded apps can still appear as favorites or running apps. This does not delete usage history."
+msgstr "Wykluczone aplikacje nadal mogą być widoczne jako ulubione lub uruchomione. Historia użycia nie zostanie usunięta."
