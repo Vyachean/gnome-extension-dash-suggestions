@@ -7,22 +7,20 @@ import { HistoryStorage } from "../build/history-storage.js";
 const now = 100 * 86400000;
 const context = { weekday: 1, hour: 9 };
 function deferred() {
-  let resolve;
-  const promise = new Promise(r => { resolve = r; });
-  return { promise, resolve };
+  return Promise.withResolvers<void>();
 }
 function fixture() {
-  let bytes = null;
+  let bytes: Uint8Array | null = null;
   const file = {
     async read() { return bytes; },
-    async replace(next) { bytes = next; },
+    async replace(next: Uint8Array) { bytes = next; },
     async remove() { bytes = null; },
   };
   const storage = new HistoryStorage(file);
   const create = () => new HistorySession(storage, () => now, () => true);
   return { file, storage, create };
 }
-test("dirty close persists before next session restores; no collection before ready", async () => {
+void test("dirty close persists before next session restores; no collection before ready", async () => {
   const { create } = fixture();
   const first = create();
   assert.equal(first.record("app", now, context), false);
@@ -33,9 +31,9 @@ test("dirty close persists before next session restores; no collection before re
   const second = create();
   await second.open(1);
   await closing;
-  assert.equal(second.snapshot(now, context).get("app").frequency, 1);
+  assert.equal(second.snapshot(now, context).get("app")?.frequency, 1);
 });
-test("reset invalidates an in-flight restore", async () => {
+void test("reset invalidates an in-flight restore", async () => {
   const { create, file } = fixture();
   const first = create();
   await first.open(1);
@@ -59,7 +57,7 @@ test("reset invalidates an in-flight restore", async () => {
   assert.equal(second.snapshot(now, context).size, 0);
   assert.equal(second.ready, true);
 });
-test("opt-out removes persisted history and prevents collection", async () => {
+void test("opt-out removes persisted history and prevents collection", async () => {
   const { create, storage } = fixture();
   const session = create();
   await session.open(1);
@@ -70,7 +68,7 @@ test("opt-out removes persisted history and prevents collection", async () => {
   assert.equal(session.record("app", now, context), false);
   assert.equal(await storage.restore(), null);
 });
-test("generation mismatch discards previous data across instances", async () => {
+void test("generation mismatch discards previous data across instances", async () => {
   const { create, storage } = fixture();
   const first = create();
   await first.open(1);
@@ -82,20 +80,20 @@ test("generation mismatch discards previous data across instances", async () => 
   assert.equal(await storage.restore(), null);
 });
 
-test("previous activation is session-local and expires after 30 minutes", async () => {
+void test("previous activation is session-local and expires after 30 minutes", async () => {
   const { create } = fixture();
   const session = create();
   await session.open(1);
   session.record("a", now - 1000, context);
   session.record("b", now, context);
   session.record("a", now, context);
-  assert.equal(session.snapshot(now, context).get("b").transitionFrequency, 1);
-  assert.equal(session.snapshot(now + 31 * 60000, context).get("b").transitionFrequency, 0);
+  assert.equal(session.snapshot(now, context).get("b")?.transitionFrequency, 1);
+  assert.equal(session.snapshot(now + 31 * 60000, context).get("b")?.transitionFrequency, 0);
   session.forgetPrevious();
-  assert.equal(session.snapshot(now, context).get("b").transitionFrequency, 0);
+  assert.equal(session.snapshot(now, context).get("b")?.transitionFrequency, 0);
 });
 
-test("interrupted context never creates a transition across the boundary", async () => {
+void test("interrupted context never creates a transition across the boundary", async () => {
   const { create } = fixture();
   const session = create();
   await session.open(1);
@@ -103,5 +101,5 @@ test("interrupted context never creates a transition across the boundary", async
   session.forgetPrevious();
   session.record("after", now, context);
   session.record("before", now + 1000, context);
-  assert.equal(session.snapshot(now + 1000, context).get("after").transitionFrequency, 0);
+  assert.equal(session.snapshot(now + 1000, context).get("after")?.transitionFrequency, 0);
 });

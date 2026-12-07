@@ -6,9 +6,9 @@ import { rankRecommendations } from "../build/recommendations.js";
 
 const day = 86400000;
 const now = 100 * day;
-const rank = (overrides = {}) => rankRecommendations({
+const rank = (overrides: Partial<import("../build/recommendations.js").RankingInput> = {}) => rankRecommendations({
   eligibleIds: ["a", "b", "c", "d"],
-  displayed: new Set(),
+  displayed: new Set<string>(),
   usagePrior: ["c", "a", "b"],
   enabled: true,
   count: 3,
@@ -16,11 +16,11 @@ const rank = (overrides = {}) => rankRecommendations({
   ...overrides,
 });
 
-test("cold start preserves the GNOME usage order and ignores unknown IDs", () => {
+void test("cold start preserves the GNOME usage order and ignores unknown IDs", () => {
   assert.deepEqual(rank({ usagePrior: ["missing", "c", "c", "a", "b"] }), ["c", "a", "b"]);
 });
 
-test("filters duplicates, ineligible, displayed and excluded applications before count", () => {
+void test("filters duplicates, ineligible, displayed and excluded applications before count", () => {
   assert.deepEqual(rank({
     eligibleIds: ["a", "b", "b", "c", "d", ""],
     usagePrior: ["missing", "c", "a", "b", "d", ""],
@@ -30,12 +30,12 @@ test("filters duplicates, ineligible, displayed and excluded applications before
   }), ["b", "d"]);
 });
 
-test("no arbitrary fallback when there is no evidence, or usage is disabled", () => {
+void test("no arbitrary fallback when there is no evidence, or usage is disabled", () => {
   assert.deepEqual(rank({ usagePrior: [] }), []);
   assert.deepEqual(rank({ enabled: false }), []);
 });
 
-test("frequency and recency influence order with sparse history", () => {
+void test("frequency and recency influence order with sparse history", () => {
   const history = new Map([
     ["a", { frequency: 5, lastUsedAt: now }],
     ["b", { frequency: 5, lastUsedAt: now - 56 * day }],
@@ -45,12 +45,12 @@ test("frequency and recency influence order with sparse history", () => {
   assert.deepEqual(rank({ history }), ["a", "b", "c"]);
 });
 
-test("equal evidence has deterministic ID tie-break independent of input order", () => {
-  const history = new Map(["a", "b"].map(id => [id, { frequency: 2, lastUsedAt: now }]));
+void test("equal evidence has deterministic ID tie-break independent of input order", () => {
+  const history = new Map(["a", "b"].map(id => [id, { frequency: 2, lastUsedAt: now }] as const));
   assert.deepEqual(rank({ eligibleIds: ["b", "a"], history, usagePrior: [] }), ["a", "b"]);
 });
 
-test("invalid observations do not outrank valid usage", () => {
+void test("invalid observations do not outrank valid usage", () => {
   const history = new Map([
     ["a", { frequency: Infinity, lastUsedAt: now }],
     ["b", { frequency: -1, lastUsedAt: now }],
@@ -59,15 +59,15 @@ test("invalid observations do not outrank valid usage", () => {
   assert.deepEqual(rank({ history }), ["c", "a", "b"]);
 });
 
-test("count accepts zero and large finite values without arbitrary cap", () => {
+void test("count accepts zero and large finite values without arbitrary cap", () => {
   for (const count of [0, -1, NaN, Infinity, 0.5]) assert.deepEqual(rank({ count }), []);
   assert.deepEqual(rank({ count: 1.9 }), ["c"]);
   const eligibleIds = Array.from({ length: 100 }, (_, i) => "app-" + i);
   assert.deepEqual(rank({ eligibleIds, usagePrior: eligibleIds, count: 1000 }), eligibleIds);
 });
 
-test("invalid context evidence and sparse evidence do not dominate", () => {
-  const history = new Map([
+void test("invalid context evidence and sparse evidence do not dominate", () => {
+  const history = new Map<string, import("../build/recommendations.js").UsageHistory>([
     ["a", { frequency: 10, lastUsedAt: now, contextFrequency: NaN }],
     ["b", { frequency: 1, lastUsedAt: now, contextFrequency: Infinity }],
   ]);

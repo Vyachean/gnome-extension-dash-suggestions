@@ -5,24 +5,22 @@ import test from "node:test";
 import { HistoryStorage } from "../build/history-storage.js";
 
 function deferred() {
-  let resolve;
-  const promise = new Promise(r => { resolve = r; });
-  return { promise, resolve };
+  return Promise.withResolvers<void>();
 }
-const bytes = n => Uint8Array.of(n);
+const bytes = (n: number) => Uint8Array.of(n);
 function fixture() {
-  let value = null;
-  const operations = [];
+  let value: Uint8Array | null = null;
+  const operations: string[] = [];
   return {
     operations,
     file: {
       async read() { operations.push("read"); return value; },
-      async replace(next) { operations.push("save:" + next[0]); value = next; },
+      async replace(next: Uint8Array) { operations.push("save:" + next[0]); value = next; },
       async remove() { operations.push("reset"); value = null; },
     },
   };
 }
-test("serialize saves and reads, snapshot caller-owned buffer", async () => {
+void test("serialize saves and reads, snapshot caller-owned buffer", async () => {
   const { file, operations } = fixture();
   const storage = new HistoryStorage(file);
   const input = bytes(1);
@@ -33,7 +31,7 @@ test("serialize saves and reads, snapshot caller-owned buffer", async () => {
   await Promise.all([save, second]);
   assert.deepEqual(operations, ["save:1", "save:2", "read"]);
 });
-test("reset waits for in-flight save and skips queued stale writes", async () => {
+void test("reset waits for in-flight save and skips queued stale writes", async () => {
   const { file, operations } = fixture();
   const gate = deferred();
   const started = deferred();
@@ -53,7 +51,7 @@ test("reset waits for in-flight save and skips queued stale writes", async () =>
   assert.deepEqual(operations, ["save:1", "reset", "save:3"]);
   assert.deepEqual(await storage.restore(), bytes(3));
 });
-test("reset invalidates a read that is already in flight", async () => {
+void test("reset invalidates a read that is already in flight", async () => {
   const { file } = fixture();
   const gate = deferred();
   const started = deferred();
@@ -66,7 +64,7 @@ test("reset invalidates a read that is already in flight", async () => {
   assert.equal(await restoring, null);
   await reset;
 });
-test("failed write cannot block subsequent deletion", async () => {
+void test("failed write cannot block subsequent deletion", async () => {
   const { file, operations } = fixture();
   file.replace = async () => { throw Error("write failed"); };
   const storage = new HistoryStorage(file);
