@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ActivationGate, MIN_DWELL_MS } from "../build/activation.js";
 
-test("accepts only continuous focus after minimum dwell", () => {
+void test("accepts only continuous focus after minimum dwell", () => {
   const gate = new ActivationGate();
   assert.equal(gate.observe("a", 100), true);
   assert.equal(gate.confirm("a", 100 + MIN_DWELL_MS - 1), null);
@@ -13,7 +13,7 @@ test("accepts only continuous focus after minimum dwell", () => {
   assert.equal(gate.observe("a", 20000), false);
 });
 
-test("rapid switches never qualify and returning to last accepted app is not a new activation", () => {
+void test("rapid switches never qualify and returning to last accepted app is not a new activation", () => {
   const gate = new ActivationGate();
   gate.observe("a", 0);
   gate.confirm("a", MIN_DWELL_MS);
@@ -26,7 +26,7 @@ test("rapid switches never qualify and returning to last accepted app is not a n
   assert.equal(gate.confirm("b", 22000 + MIN_DWELL_MS), "b");
 });
 
-test("pause cancels pending work; reset also forgets last accepted app", () => {
+void test("pause cancels pending work; reset also forgets last accepted app", () => {
   const gate = new ActivationGate();
   gate.observe("a", 0);
   gate.pause();
@@ -39,7 +39,7 @@ test("pause cancels pending work; reset also forgets last accepted app", () => {
   assert.equal(gate.observe("a", 40000), true);
 });
 
-test("null, invalid timestamps and changed focus cannot qualify", () => {
+void test("null, invalid timestamps and changed focus cannot qualify", () => {
   const gate = new ActivationGate();
   assert.equal(gate.observe("a", NaN), false);
   assert.equal(gate.observe(null, 0), false);
