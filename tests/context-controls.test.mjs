@@ -1,0 +1,13 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { rankRecommendations } from "../build/recommendations.js";
+const now = 100000000;
+const input = { eligibleIds: ["a","b"], displayed: new Set(), usagePrior: [],
+  history: new Map([["a", {frequency: 20, lastUsedAt: now}], ["b", {frequency: 20, lastUsedAt: now, contextFrequency: 20, transitionFrequency: 20, runningFrequency: 20}]]),
+  enabled: true, count: 1, now };
+test("time and app context can independently be disabled without changing history", () => {
+  assert.deepEqual(rankRecommendations(input), ["b"]);
+  assert.deepEqual(rankRecommendations({...input,useTimeContext:false}), ["b"]);
+  assert.deepEqual(rankRecommendations({...input,useAppContext:false}), ["b"]);
+  assert.deepEqual(rankRecommendations({...input,useTimeContext:false,useAppContext:false}), ["a"]);
+});

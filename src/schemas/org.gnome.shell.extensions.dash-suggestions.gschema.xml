@@ -26,5 +26,15 @@
       <summary>Applications excluded from recommendations</summary>
       <description>Desktop application IDs to omit from recommendations. Does not affect favorites, running apps or learning history.</description>
     </key>
+    <key name="use-time-context" type="b">
+      <default>true</default>
+      <summary>Consider time and weekday patterns</summary>
+      <description>Include learned time patterns in ranking when local learning is enabled.</description>
+    </key>
+    <key name="use-app-context" type="b">
+      <default>true</default>
+      <summary>Consider application context</summary>
+      <description>Include learned transitions and running application associations in ranking when local learning is enabled.</description>
+    </key>
   </schema>
 </schemalist>

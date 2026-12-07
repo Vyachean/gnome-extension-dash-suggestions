@@ -14,6 +14,8 @@ export interface RankingInput {
   readonly previousIds?: readonly string[];
   readonly usagePrior: readonly string[];
   readonly history?: ReadonlyMap<string, UsageHistory>;
+  readonly useTimeContext?: boolean;
+  readonly useAppContext?: boolean;
   readonly notifications?: ReadonlyMap<string, number>;
   readonly enabled: boolean;
   readonly count: number;
@@ -67,9 +69,9 @@ export function rankRecommendations(input: RankingInput): string[] {
   }
 
   // Sparse contextual evidence falls back smoothly to the global ranking.
-  const contextWeight = confidence(maxContext, 0.35);
-  const transitionWeight = confidence(maxTransition, 0.20);
-  const runningWeight = confidence(maxRunning, 0.15);
+  const contextWeight = input.useTimeContext === false ? 0 : confidence(maxContext, 0.35);
+  const transitionWeight = input.useAppContext === false ? 0 : confidence(maxTransition, 0.20);
+  const runningWeight = input.useAppContext === false ? 0 : confidence(maxRunning, 0.15);
   const baseWeight = 1 - contextWeight - transitionWeight - runningWeight;
   const scored = candidates.map((id) => {
     const p = prior.get(id) ?? 0;
