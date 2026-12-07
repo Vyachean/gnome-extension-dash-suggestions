@@ -5,6 +5,10 @@ RUN dnf -y install gnome-shell gnome-settings-daemon mesa-dri-drivers dbus-daemo
 RUN useradd --create-home --uid 1000 shelltest && install -d -m 0700 -o shelltest -g shelltest /run/user/1000 && mkdir -p /usr/share/applications && for name in pinned alpha beta gamma delta hidden; do printf '[Desktop Entry]\nType=Application\nName=Dash Test %s\nExec=/usr/bin/true\nIcon=application-x-executable\nTerminal=false\n' "$name" > "/usr/share/applications/dash-test-$name.desktop"; done && printf 'NoDisplay=true\n' >> /usr/share/applications/dash-test-hidden.desktop
 COPY prefs-smoke.js /opt/dash-test/prefs-smoke.js
 RUN sed -i 's|^Exec=.*|Exec=/usr/bin/touch /run/user/1000/dash-test-launch|' /usr/share/applications/dash-test-alpha.desktop
+RUN for i in $(seq 0 45); do printf '[Desktop Entry]\nType=Application\nName=Dash Geometry %s\nExec=/usr/bin/true\nIcon=application-x-executable\nTerminal=false\n' "$i" > "/usr/share/applications/dash-geometry-$i.desktop"; done
+COPY geometry.js /opt/dash-test/geometry.js
+COPY small-monitor.sh /opt/dash-test/small-monitor.sh
+RUN chmod 0755 /opt/dash-test/small-monitor.sh
 COPY performance.js /opt/dash-test/performance.js
 COPY smoke.js /opt/dash-test/smoke.js
 COPY run.sh /opt/dash-test/run.sh

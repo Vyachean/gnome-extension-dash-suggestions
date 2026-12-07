@@ -392,17 +392,7 @@ export async function run() {
         await Scripting.sleep(300);
         await measurePhase('enabled', reads, until, () => equalIds(ids(), expected));
 
-        // Exercise the real Dash geometry entry point, retaining real
-        // favorites when there is no room for suggestions.
         const dash = Main.overview.dash;
-        const originalWidth = dash._maxWidth;
-        const originalHeight = dash._maxHeight;
-        dash.setMaxSize(1, originalHeight);
-        await until(() => equalIds(ids(), [pinned]), 'narrow dash retains pinned app');
-        dash.setMaxSize(originalWidth, originalHeight);
-        await until(() => equalIds(ids(), expected), 'geometry restored');
-        print('DASH_SUGGESTIONS_GEOMETRY_OK');
-
         // Actual native icon activation launches an installed fixture desktop
         // entry, which writes a marker rather than depending on app timing.
         const marker = Gio.File.new_for_path('/run/user/1000/dash-test-launch');
