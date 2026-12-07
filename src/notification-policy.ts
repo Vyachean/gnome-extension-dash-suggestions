@@ -20,7 +20,7 @@ export function notificationEvidence(observations: Iterable<NotificationObservat
   if (!Number.isFinite(now)) return { scores, nextExpiry };
   for (const observation of observations) {
     const { appId, acknowledged, timestamp, urgency } = observation;
-    if (appId.length === 0 || acknowledged !== false || !Number.isFinite(timestamp) ||
+    if (appId.length === 0 || acknowledged || !Number.isFinite(timestamp) ||
         timestamp < 0 || timestamp > now) continue;
     const expires = timestamp + NOTIFICATION_TTL_MS;
     if (expires <= now) continue;

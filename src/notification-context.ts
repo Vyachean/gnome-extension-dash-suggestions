@@ -5,12 +5,13 @@ import type * as MessageTray from "resource:///org/gnome/shell/ui/messageTray.js
 import { type NotificationObservation, notificationEvidence } from "./notification-policy.js";
 
 type Source = InstanceType<typeof MessageTray.Source>;
+const GTK_APP = "_app";
 
 function sourceApp(source: Source): Shell.App | null {
   // GNOME 51 FDO and GTK daemon sources expose distinct fields.
   // Never infer an identity from a title, body, icon, or arbitrary string.
   if ("app" in source && source.app instanceof Shell.App) return source.app;
-  if ("_app" in source && source._app instanceof Shell.App) return source._app;
+  if (GTK_APP in source && source[GTK_APP] instanceof Shell.App) return source[GTK_APP];
   return null;
 }
 
