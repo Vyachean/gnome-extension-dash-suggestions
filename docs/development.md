@@ -1,15 +1,17 @@
 # Development
 
-Initial prototype targets GNOME Shell 51 only. The experimental native Dash prototype displays a configurable number of suggestions (default three) using existing GNOME usage statistics. It has no new learning, notification access or persistent storage. See [prototype.md](prototype.md) for manual validation and limitations. The UUID is provisional until the first release.
+Dash Suggestions targets GNOME Shell 51. See the README for current features, privacy controls and ExtStream installation. All handwritten application and test code is TypeScript; the build emits JavaScript for GJS. Tests of the compiled product use Node 24 native type stripping, and the GJS integration fixtures compile to a separate directory.
 
-Use Node 24, zip/unzip and glib-compile-schemas (Linux):
+Use Node 24, gettext, zip/unzip and glib-compile-schemas on Linux:
 
 ```sh
 npm ci --ignore-scripts
 npm run check
 ```
 
-The archive is written to dist/. For a manual smoke test on GNOME 51:
+The extension archive is in `dist/`, compiled test fixtures in `build-tests/shell/`. The package manifest excludes declarations and all test code. CI verifies repeatable package bytes and compatibility with the pinned ExtStream verifier, then runs the actual GNOME 51 integration tests; see [shell-testing.md](shell-testing.md).
+
+For manual evaluation of the development build on GNOME 51:
 
 ```sh
 gnome-extensions install --force dist/dash-suggestions@vyachean.github.io.shell-extension.zip
@@ -20,4 +22,4 @@ gnome-extensions disable dash-suggestions@vyachean.github.io
 gnome-extensions uninstall dash-suggestions@vyachean.github.io
 ```
 
-Check Shell logs for errors after both enable and disable. CI checks TypeScript, lint, compilation and archive contents, then exercises the installed extension in a real headless GNOME 51 session. See [shell-testing.md](shell-testing.md). The current prototype is not a release and should not be distributed until the license is decided.
+Manual evaluation is optional during development and complements, not replaces, automated checks. See [releasing.md](releasing.md) for publication.

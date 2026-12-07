@@ -1,19 +1,31 @@
-# Native GNOME 51 integration test
+# Native GNOME 51 integration tests
 
-CI first runs the fast TypeScript/Oxlint/unit/package checks and then runs a separate headless integration job using Fedora 45, GNOME Shell 51 and the upstream `gnome-shell-test-tool`. The container starts its own system D-Bus, then drops to an unprivileged user for GNOME Shell and the session bus. It has no host display, buses, home or runtime network access. The job checks the actual Shell major version and requires both a zero exit code and the smoke-test success marker.
+CI validates the TypeScript sources, runs type-aware Oxlint and the Node 24 tests, builds the reproducible extension archive and compiles the GJS test fixtures separately. A headless Fedora 45 container runs the upstream `gnome-shell-test-tool` on real GNOME Shell 51. The system bus starts in the container and GNOME runs unprivileged. No host display, buses, home or runtime network are shared.
 
-The script installs the CI-produced archive through the upstream test tool, uses real Shell.App fixtures, inspects real Dash actors, toggles the extension twice, checks favorites remain unchanged, verifies getter/queue restoration and privacy opt-out. Usage rankings and parental-policy responses are deterministic test fixtures, not tests of GNOME's own collection or AccountsService. No test code is packaged. The fixture .desktop files are installed only inside the test container.
+The tests cover native Dash lifecycle, favorites and getter/queue restoration, privacy and exclusions, hover/menu/drag, native app launch, history persistence, real focus, notification signals, geometry on an 800×600 monitor, preferences including Russian translation and nine performance samples. Usage rankings and parental-policy responses use deterministic fixture inputs. The actual GNOME usage collection, physical input, lock screen, hardware-specific behavior and recommendation quality across real users are outside this automated scope. All success markers and performance sample counts are checked. The test fixtures are never packaged.
 
-Run after building the development archive (Docker):
+## Reproduce the CI test
+
+From the repository root after installing development dependencies (Node 24, gettext, zip/unzip, GLib schema tools, Docker):
 
 ```sh
-npm run package
+npm run check
 docker build -t dash-suggestions-shell-test tests/shell
-docker run --rm --network none -v "$PWD/dist:/input:ro" dash-suggestions-shell-test
+docker run --rm --network none \
+  -v "$PWD/dist:/input:ro" \
+  -v "$PWD/tests/shell:/test-source:ro" \
+  -v "$PWD/build-tests/shell:/test-build:ro" \
+  dash-suggestions-shell-test
 ```
 
-GNOME sources: [test tool](https://github.com/GNOME/gnome-shell/blob/51.0/src/gnome-shell-test-tool.in), [automation scripting](https://github.com/GNOME/gnome-shell/blob/51.0/js/ui/scripting.js). Fedora 45 packages GNOME 51. The job records the actual Shell version. BuildKit caches the expensive Fedora package layer across runs; a change to the test scripts does not invalidate that layer. To explicitly refresh Fedora packages, invalidate the build cache or change the base image reference. The initial smoke test passed on GNOME 51.1 ([CI run 47695997587](https://github.com/Vyachean/gnome-extension-dash-suggestions/actions/runs/47695997587)).
+The Docker build context contains only the system Dockerfile. The entrypoint installs the read-only compiled scripts and test desktop entries in the disposable container. It also removes the empty RPM-created `/run/systemd/seats` directory so GNOME chooses its own dummy logind backend; nothing on the host is changed.
 
-This initial smoke test does not yet exercise launch, drag/drop, menus, layout capacity, screenshots or performance; those are follow-up scenarios. Manual usability evaluation is optional during development, not a substitute for automated checks.
+## Cache and diagnostics
 
-The container does not run systemd as PID 1. The entrypoint removes the empty RPM-created `/run/systemd/seats` directory so GNOME Shell selects its own built-in `LoginManagerDummy` (see [loginManager.js](https://github.com/GNOME/gnome-shell/blob/51.0/js/misc/loginManager.js)) instead of attempting to activate logind. This affects only the disposable container; session locking and suspend are outside the smoke test scope.
+The Fedora/GNOME system image is independent of test code and extension changes. BuildKit imports the shared `gnome51` cache; only main exports its final image layers (`mode=min`). PRs without a matching accessible cache perform a cold build. The Fedora base tag is intentionally unchanged: a new base digest, Dockerfile change or explicit cache invalidation can refresh dependencies. Reuse does not freeze the Fedora package repository indefinitely; to force an update, invalidate the package-layer cache (locally `docker build --no-cache` or delete the relevant Actions cache before a main run). The actual GNOME version is checked every run.
+
+Stage markers in the logs distinguish container setup, preferences, Shell session startup, history, real test-window operations, lifecycle, performance and geometry. Failure timeouts remain unchanged; no automatic retries conceal hangs.
+
+Baseline before this change: [CI 47851965128](https://github.com/Vyachean/gnome-extension-dash-suggestions/actions/runs/47851965128) validation 30 s, Docker preparation 38 s, Shell tests 58 s, Shell job 112 s. Earlier cold/slow Docker preparation reached 310 s. Compare both warm and cold builds after this change; timings vary with runner and cache availability. No guaranteed speedup is claimed.
+
+Upstream: [test tool](https://github.com/GNOME/gnome-shell/blob/51.0/src/gnome-shell-test-tool.in), [scripting](https://github.com/GNOME/gnome-shell/blob/51.0/js/ui/scripting.js), [login manager](https://github.com/GNOME/gnome-shell/blob/51.0/js/misc/loginManager.js).

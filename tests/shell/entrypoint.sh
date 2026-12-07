@@ -2,6 +2,22 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 set -euo pipefail
+# Fixtures and test scripts are mounted read-only from the same CI run.
+# Keep them outside the reusable system image. Install only inside this
+# disposable container, never modify the checkout or mounted artifact.
+install -d -m 0755 /opt/dash-test
+install -m 0644 /test-build/{prefs-smoke,geometry,performance,native-fixture,smoke}.js /opt/dash-test/
+install -m 0755 /test-source/{small-monitor,run}.sh /opt/dash-test/
+mkdir -p /usr/share/applications
+for name in pinned alpha beta gamma delta hidden; do
+  printf '[Desktop Entry]\nType=Application\nName=Dash Test %s\nExec=/usr/bin/true\nIcon=application-x-executable\nTerminal=false\n' "$name" > "/usr/share/applications/dash-test-$name.desktop"
+done
+printf 'NoDisplay=true\n' >> /usr/share/applications/dash-test-hidden.desktop
+sed -i 's|^Exec=.*|Exec=/usr/bin/touch /run/user/1000/dash-test-launch|' /usr/share/applications/dash-test-alpha.desktop
+for i in $(seq 0 85); do
+  printf '[Desktop Entry]\nType=Application\nName=Dash Geometry %s\nExec=/usr/bin/true\nIcon=application-x-executable\nTerminal=false\n' "$i" > "/usr/share/applications/dash-geometry-$i.desktop"
+done
+printf '%s\n' 'DASH_TEST_STAGE fixtures-ready'
 # Only the disposable container's system bus is started as root.
 install -d -m 0755 /run/dbus
 dbus-uuidgen --ensure=/etc/machine-id
