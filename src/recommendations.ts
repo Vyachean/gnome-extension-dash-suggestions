@@ -11,6 +11,7 @@ export interface RankingInput {
   readonly eligibleIds: readonly string[];
   readonly displayed: ReadonlySet<string>;
   readonly excluded?: ReadonlySet<string>;
+  readonly previousIds?: readonly string[];
   readonly usagePrior: readonly string[];
   readonly history?: ReadonlyMap<string, UsageHistory>;
   readonly notifications?: ReadonlyMap<string, number>;
@@ -19,6 +20,8 @@ export interface RankingInput {
   readonly now: number;
 }
 
+// Small, bounded preference for visible incumbents, never a source of evidence.
+const STABILITY_MARGIN = 0.03;
 const RECENCY_HALF_LIFE_MS = 14 * 24 * 60 * 60 * 1000;
 
 function evidence(sample: UsageHistory, key: "contextFrequency" | "transitionFrequency" | "runningFrequency"): number {
@@ -83,7 +86,13 @@ export function rankRecommendations(input: RankingInput): string[] {
     return { id, score: baseWeight * baseScore + contextWeight * contextual +
       transitionWeight * transition + runningWeight * running + boost };
   });
+  const previous = new Map<string, number>();
+  const priorOrder = input.previousIds ?? [];
+  for (const [index, id] of priorOrder.entries()) {
+    if (!previous.has(id)) previous.set(id, STABILITY_MARGIN * (1 - index / priorOrder.length));
+  }
   return scored.filter(({ score }) => score > 0)
+    .map(({ id, score }) => ({ id, score: score + (previous.get(id) ?? 0) }))
     .toSorted((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     .slice(0, count)
     .map(({ id }) => id);

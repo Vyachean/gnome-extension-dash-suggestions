@@ -26,7 +26,7 @@ async function until(predicate, description) {
             return;
         await Scripting.sleep(100);
     }
-    throw new Error('Timed out: ' + description);
+    throw new Error('Timed out: ' + description + '; current dash: ' + JSON.stringify(ids()));
 }
 
 function ids() {
@@ -190,6 +190,10 @@ async function checkNotifications(settings, app) {
         Main.messageTray.add(live);
         const liveNotification = add(live);
         await until(() => ids().includes(appId), 'notification-only recommendation');
+        settings.set_strv('excluded-apps', [appId]);
+        await until(() => !ids().includes(appId), 'exclude notification-only candidate');
+        settings.set_strv('excluded-apps', []);
+        await until(() => ids().includes(appId), 'restore notification-only candidate');
         settings.set_boolean('use-notifications', false);
         await until(() => !ids().includes(appId), 'notification opt-out');
         settings.set_boolean('use-notifications', true);
@@ -232,6 +236,7 @@ export async function run() {
     const originalLearn = settings.get_boolean('learn-usage');
     const originalReset = settings.get_uint('history-reset-generation');
     const originalNotifications = settings.get_boolean('use-notifications');
+    const originalExclusions = settings.get_strv('excluded-apps');
 
     // Fixture inputs only: real Shell.App, native Dash and lifecycle remain unmocked.
     // No AccountsService/usage history dependency in the disposable container.
@@ -245,6 +250,7 @@ export async function run() {
     try {
         settings.set_boolean('learn-usage', false);
         settings.set_boolean('use-notifications', false);
+        settings.set_strv('excluded-apps', []);
         settings.set_uint('recommendation-count', 3);
         privacy.set_boolean('remember-app-usage', true);
         global.settings.set_strv('favorite-apps', [pinned]);
@@ -284,6 +290,68 @@ export async function run() {
                 settings.set_uint('recommendation-count', 3);
                 await until(() => equalIds(ids(), expected), 'restore notification fixture');
             }
+            const alphaIcon = Main.overview.dash._box.get_children()
+                .find(actor => actor.child?._delegate?.app?.get_id() === id('alpha')).child;
+            alphaIcon.set_hover(true);
+            settings.set_strv('excluded-apps', [pinned, id('alpha'), id('alpha')]);
+            await Scripting.sleep(300);
+            assert(equalIds(ids(), expected), 'hover must defer recommendation replacement');
+            alphaIcon.set_hover(false);
+            await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma'), id('delta')]), 'exclude suggestion but preserve pinned');
+            assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'exclusion modified favorites');
+            settings.set_strv('excluded-apps', []);
+            await until(() => equalIds(ids(), expected), 'restore excluded recommendation');
+            const menuIcon = Main.overview.dash._box.get_children()
+                .find(actor => actor.child?._delegate?.app?.get_id() === id('alpha')).child;
+            menuIcon.popupMenu();
+            assert(menuIcon._menu.isOpen, 'native app menu opened');
+            settings.set_strv('excluded-apps', [id('alpha')]);
+            await Scripting.sleep(300);
+            assert(equalIds(ids(), expected), 'open menu must defer replacement');
+            menuIcon._menu.close();
+            menuIcon.set_hover(false);
+            await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma'), id('delta')]), 'resume after menu');
+            settings.set_strv('excluded-apps', []);
+            await until(() => equalIds(ids(), expected), 'restore after menu');
+            // Activate the real favorite item in the native menu. Only this
+            // explicit user action is allowed to change the favorite setting.
+            const pinIcon = Main.overview.dash._box.get_children()
+                .find(actor => !actor.animatingOut && actor.child?._delegate?.app?.get_id() === id('alpha')).child;
+            pinIcon.popupMenu();
+            assert(pinIcon._menu._toggleFavoriteItem.visible, 'native favorite action visible');
+            assert(!favorites.isFavorite(id('alpha')), 'suggestion falsely considered favorite');
+            pinIcon._menu._toggleFavoriteItem.activate(null);
+            pinIcon.set_hover(false);
+            await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned, id('alpha')]), 'pin suggested app through menu');
+            await until(() => equalIds(ids(), [...expected, id('delta')]), 'pin does not duplicate app');
+            const unpinIcon = Main.overview.dash._box.get_children()
+                .find(actor => !actor.animatingOut && actor.child?._delegate?.app?.get_id() === id('alpha')).child;
+            unpinIcon.popupMenu();
+            unpinIcon._menu._toggleFavoriteItem.activate(null);
+            unpinIcon.set_hover(false);
+            await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'unpin through native menu');
+            await until(() => equalIds(ids(), expected), 'unpin restores suggestions');
+
+            // Native drag/drop target methods, with real Shell.App and actor.
+            // This exercises the actual index calculation and scheduled favorite
+            // mutation without depending on a physical pointer device.
+            const dash = Main.overview.dash;
+            const dragIcon = dash._box.get_children()
+                .find(actor => !actor.animatingOut && actor.child?._delegate?.app?.get_id() === id('beta')).child;
+            Main.overview.emit('item-drag-begin', dragIcon);
+            try {
+                dash.handleDragOver(dragIcon, dash._box, 0, 0, 0);
+                assert(dash._dragPlaceholder !== null, 'native drag placeholder');
+                assert(dash.acceptDrop(dragIcon, dash._box, 0, 0, 0), 'native drag accepted');
+            } finally {
+                Main.overview.emit('item-drag-end', dragIcon);
+            }
+            dragIcon.set_hover(false);
+            await until(() => equalIds(global.settings.get_strv('favorite-apps'), [id('beta'), pinned]), 'drag pins at requested position');
+            await until(() => equalIds(ids(), [id('beta'), pinned, id('alpha'), id('gamma'), id('delta')]), 'drag pin preserves recommendation count');
+            favorites.removeFavorite(id('beta'));
+            await until(() => equalIds(ids(), expected), 'restore after explicit drag pin');
+            print('DASH_SUGGESTIONS_INTERACTION_OK');
             const beforeDisabled = usageReads;
             settings.set_uint('recommendation-count', 0);
             await until(() => equalIds(ids(), [pinned]), 'count zero');
@@ -320,6 +388,7 @@ export async function run() {
         settings.set_boolean('learn-usage', originalLearn);
         settings.set_uint('history-reset-generation', originalReset);
         settings.set_boolean('use-notifications', originalNotifications);
+        settings.set_strv('excluded-apps', originalExclusions);
         privacy.set_boolean('remember-app-usage', originalPrivacy);
         favorites.reload();
         Main.overview.hide();
