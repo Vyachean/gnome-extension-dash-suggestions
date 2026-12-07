@@ -9,8 +9,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
 import {measurePhase} from './performance.js';
-import {assert, required, method, extension, extensionSettings, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconFor, openMenu, actorProperty} from './native-fixture.js';
-import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
+import {ACTIVE, INACTIVE, assert, required, method, extension, extensionSettings, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconFor, openMenu, actorProperty} from './native-fixture.js';
 
 const UUID = 'dash-suggestions@vyachean.github.io';
 const id = (name: string) => 'dash-test-' + name + '.desktop';
@@ -42,7 +41,7 @@ async function toggle(enabled: boolean) {
         ? Main.extensionManager.enableExtension(UUID)
         : Main.extensionManager.disableExtension(UUID);
     assert(ok, 'Extension manager rejected toggle');
-    await until(() => state() === (enabled ? ExtensionState.ACTIVE : ExtensionState.INACTIVE),
+    await until(() => state() === (enabled ? ACTIVE : INACTIVE),
         'extension state: ' + enabled);
 }
 
@@ -138,7 +137,7 @@ async function checkStorage() {
 
 // Use actual mapped test windows and Shell.WindowTracker; no focus signal mock.
 async function checkFocusCollector() {
-    const extension = Main.extensionManager.lookup(UUID);
+    const ext = extension();
     const focus_collectorModule: unknown = await import(ext.dir.get_child('focus-collector.js').get_uri());
     if (!is_focus_collector(focus_collectorModule)) throw new Error('missing focus-collector exports');
     const {observeFocus} = focus_collectorModule;
@@ -183,7 +182,7 @@ async function checkFocusCollector() {
 // Use actual Shell notification objects and signals; source identity is a
 // fixture representing the fields exposed by the two native notification daemons.
 async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
-    const extension = Main.extensionManager.lookup(UUID);
+    const ext = extension();
     const notification_contextModule: unknown = await import(ext.dir.get_child('notification-context.js').get_uri());
     if (!is_notification_context(notification_contextModule)) throw new Error('missing notification-context exports');
     const {observeNotifications} = notification_contextModule;
@@ -246,13 +245,13 @@ async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
         observer.dispose();
         settings.set_boolean('use-notifications', false);
         for (const source of sources) {
-            if (Main.messageTray.contains(source)) source.destroy();
+            if (Main.messageTray.contains(source)) Reflect.apply(method(source, 'destroy'), source, []);
         }
     }
 }
 
 export async function run() {
-    await until(() => state() === ExtensionState.ACTIVE, 'initial extension activation');
+    await until(() => state() === ACTIVE, 'initial extension activation');
     await toggle(false);
     await checkStorage();
     await checkFocusCollector();
@@ -446,7 +445,7 @@ export async function run() {
         print('DASH_SUGGESTIONS_PERFORMANCE_OK');
         print('DASH_SUGGESTIONS_SMOKE_OK');
     } finally {
-        if (state() === ExtensionState.ACTIVE)
+        if (state() === ACTIVE)
             await toggle(false);
         usage.get_most_used = originalUsage;
         parental.shouldShowApp = originalPolicy;

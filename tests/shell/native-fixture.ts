@@ -5,6 +5,7 @@ import Gio from 'gi://Gio';
 import Shell from 'gi://Shell';
 import * as Dash from 'resource:///org/gnome/shell/ui/dash.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 import * as AppFavorites from 'resource:///org/gnome/shell/ui/appFavorites.js';
 
 export function required<T>(value: T | null | undefined, description: string): T {
@@ -19,6 +20,16 @@ export function assert(condition: unknown, message: string): void {
 export function method<T, K extends keyof T>(target: T, key: K): T[K] {
     return target[key];
 }
+
+// The generated enum still uses pre-51 names; verify the actual exports.
+function stateValue(key: string): number {
+    const value: unknown = Reflect.get(ExtensionState, key);
+    if (typeof value !== 'number') throw new Error('missing GNOME 51 extension state: ' + key);
+    return value;
+}
+
+export const ACTIVE = stateValue('ACTIVE');
+export const INACTIVE = stateValue('INACTIVE');
 
 export function extension() {
     return required(Main.extensionManager.lookup('dash-suggestions@vyachean.github.io'), 'extension missing');

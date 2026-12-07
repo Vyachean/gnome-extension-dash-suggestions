@@ -5,8 +5,7 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
-import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
-import {assert, required, method, extensionSettings, extension, favorites as nativeFavorites, dash as nativeDash, ids, iconEntries, textureOf, actorProperty} from './native-fixture.js';
+import {ACTIVE, assert, required, method, extensionSettings, extension, favorites as nativeFavorites, dash as nativeDash, ids, iconEntries, textureOf, actorProperty} from './native-fixture.js';
 export const METRICS = {};
 const UUID = 'dash-suggestions@vyachean.github.io';
 const until = async (predicate: () => boolean, message: string) => {
@@ -18,7 +17,7 @@ const until = async (predicate: () => boolean, message: string) => {
 };
 export async function run() {
     const ext = extension();
-    await until(() => ext.state === ExtensionState.ACTIVE, 'extension not active');
+    await until(() => ext.state === ACTIVE, 'extension not active');
     const monitor = required(Main.layoutManager.primaryMonitor, 'no primary monitor');
     assert(monitor?.width === 800 && monitor.height === 600, 'unexpected virtual monitor geometry');
     const favorites = nativeFavorites();
@@ -94,7 +93,7 @@ export async function run() {
         await until(() => JSON.stringify(ids()) === JSON.stringify(pinned), 'cleanup failed');
         print('DASH_SUGGESTIONS_GEOMETRY_OK');
     } finally {
-        if (extension.state === ExtensionState.ACTIVE) Main.extensionManager.disableExtension(UUID);
+        if (ext.state === ACTIVE) Main.extensionManager.disableExtension(UUID);
         usage.get_most_used = oldUsage;
         parental.shouldShowApp = oldPolicy;
         global.settings.set_strv('favorite-apps', oldFavorites);
