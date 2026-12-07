@@ -320,14 +320,14 @@ export async function run() {
             pinIcon.popupMenu();
             assert(pinIcon._menu._toggleFavoriteItem.visible, 'native favorite action visible');
             assert(!favorites.isFavorite(id('alpha')), 'suggestion falsely considered favorite');
-            pinIcon._menu._toggleFavoriteItem.activate();
+            pinIcon._menu._toggleFavoriteItem.activate(null);
             pinIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned, id('alpha')]), 'pin suggested app through menu');
             await until(() => equalIds(ids(), [...expected, id('delta')]), 'pin does not duplicate app');
             const unpinIcon = Main.overview.dash._box.get_children()
                 .find(actor => !actor.animatingOut && actor.child?._delegate?.app?.get_id() === id('alpha')).child;
             unpinIcon.popupMenu();
-            unpinIcon._menu._toggleFavoriteItem.activate();
+            unpinIcon._menu._toggleFavoriteItem.activate(null);
             unpinIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'unpin through native menu');
             await until(() => equalIds(ids(), expected), 'unpin restores suggestions');
