@@ -43,6 +43,15 @@ function equalIds(actual, wanted) {
     return JSON.stringify(actual) === JSON.stringify(wanted);
 }
 
+async function nextOverview(predicate, description) {
+    Main.overview.hide();
+    await until(() => !Main.overview.visible && !Main.overview.animationInProgress, description + ': hidden');
+    await until(predicate, description + ': committed while hidden');
+    Main.overview.show();
+    await until(() => Main.overview.visible && !Main.overview.animationInProgress, description + ': shown');
+    await until(predicate, description + ': retained when shown');
+}
+
 function state() {
     return Main.extensionManager.lookup(UUID)?.state;
 }
@@ -192,17 +201,19 @@ async function checkNotifications(settings, app) {
         sources.push(live);
         Main.messageTray.add(live);
         const liveNotification = add(live);
-        await until(() => ids().includes(appId), 'notification-only recommendation');
+        await Scripting.sleep(300);
+        assert(!ids().includes(appId), 'notification changed visible Dash');
+        await nextOverview(() => ids().includes(appId), 'notification-only recommendation');
         settings.set_strv('excluded-apps', [appId]);
         await until(() => !ids().includes(appId), 'exclude notification-only candidate');
         settings.set_strv('excluded-apps', []);
-        await until(() => ids().includes(appId), 'restore notification-only candidate');
+        await nextOverview(() => ids().includes(appId), 'restore notification-only candidate');
         settings.set_boolean('use-notifications', false);
-        await until(() => !ids().includes(appId), 'notification opt-out');
+        await nextOverview(() => !ids().includes(appId), 'notification opt-out');
         settings.set_boolean('use-notifications', true);
-        await until(() => ids().includes(appId), 'notification opt-in');
+        await nextOverview(() => ids().includes(appId), 'notification opt-in');
         liveNotification.destroy();
-        await until(() => !ids().includes(appId), 'notification removal in Dash');
+        await nextOverview(() => !ids().includes(appId), 'notification removal in Dash');
         print('DASH_SUGGESTIONS_NOTIFICATIONS_OK');
     } finally {
         observer.dispose();
@@ -244,10 +255,11 @@ export async function run() {
     // Fixture inputs only: real Shell.App, native Dash and lifecycle remain unmocked.
     // No AccountsService/usage history dependency in the disposable container.
     let usageReads = 0;
-    usage.get_most_used = () => {
+    const normalUsage = () => {
         usageReads++;
         return [apps[0], apps[5], apps[1], apps[1], apps[2], apps[3], apps[4]];
     };
+    usage.get_most_used = normalUsage;
     parental.shouldShowApp = info => info.should_show();
 
     try {
@@ -284,38 +296,49 @@ export async function run() {
                     usageReads++;
                     return [apps[0], apps[1], apps[2], apps[3]];
                 };
-                await until(() => equalIds(ids(), expected), 'notification-only baseline');
+                await nextOverview(() => equalIds(ids(), expected), 'notification-only baseline');
                 await checkNotifications(settings, apps[4]);
-                usage.get_most_used = () => {
-                    usageReads++;
-                    return [apps[0], apps[5], apps[1], apps[1], apps[2], apps[3], apps[4]];
-                };
+                usage.get_most_used = normalUsage;
                 settings.set_uint('recommendation-count', 3);
-                await until(() => equalIds(ids(), expected), 'restore notification fixture');
+                await nextOverview(() => equalIds(ids(), expected), 'restore notification fixture');
             }
             const alphaIcon = Main.overview.dash._box.get_children()
                 .find(actor => actor.child?._delegate?.app?.get_id() === id('alpha')).child;
             alphaIcon.set_hover(true);
-            settings.set_strv('excluded-apps', [pinned, id('alpha'), id('alpha')]);
+            usage.get_most_used = () => {
+                usageReads++;
+                return [apps[0], apps[4], apps[1], apps[2], apps[3]];
+            };
+            const beforeRanking = usageReads;
+            Main.overview.dash._queueRedisplay();
             await Scripting.sleep(300);
-            assert(equalIds(ids(), expected), 'hover must defer recommendation replacement');
+            assert(equalIds(ids(), expected), 'hover must not change recommendation slots');
             alphaIcon.set_hover(false);
-            await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma'), id('delta')]), 'exclude suggestion but preserve pinned');
-            assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'exclusion modified favorites');
-            settings.set_strv('excluded-apps', []);
-            await until(() => equalIds(ids(), expected), 'restore excluded recommendation');
             const menuIcon = Main.overview.dash._box.get_children()
                 .find(actor => actor.child?._delegate?.app?.get_id() === id('alpha')).child;
             menuIcon.popupMenu();
             assert(menuIcon._menu.isOpen, 'native app menu opened');
-            settings.set_strv('excluded-apps', [id('alpha')]);
+            Main.overview.dash._queueRedisplay();
             await Scripting.sleep(300);
-            assert(equalIds(ids(), expected), 'open menu must defer replacement');
+            assert(equalIds(ids(), expected), 'open menu must not change recommendation slots');
             menuIcon._menu.close();
             menuIcon.set_hover(false);
-            await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma'), id('delta')]), 'resume after menu');
+            await Scripting.sleep(300);
+            assert(equalIds(ids(), expected), 'ending interaction must not commit visible ranking');
+            assert(usageReads === beforeRanking, 'visible redisplay queried ranking');
+            await nextOverview(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
+                'stronger challenger replaces gamma in its slot');
+            usage.get_most_used = normalUsage;
+            await nextOverview(() => equalIds(ids(), expected), 'restore normal ranking');
+
+            settings.set_strv('excluded-apps', [pinned, id('alpha'), id('alpha')]);
+            await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma')]),
+                'explicit exclusion removes suggestion without replacing it while visible');
+            assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'exclusion modified favorites');
+            await nextOverview(() => equalIds(ids(), [pinned, id('delta'), id('beta'), id('gamma')]),
+                'fill excluded slot while hidden');
             settings.set_strv('excluded-apps', []);
-            await until(() => equalIds(ids(), expected), 'restore after menu');
+            await nextOverview(() => equalIds(ids(), expected), 'restore excluded recommendation');
             // Activate the real favorite item in the native menu. Only this
             // explicit user action is allowed to change the favorite setting.
             const pinIcon = Main.overview.dash._box.get_children()
@@ -326,7 +349,7 @@ export async function run() {
             pinIcon._menu._toggleFavoriteItem.activate(null);
             pinIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned, id('alpha')]), 'pin suggested app through menu');
-            await until(() => equalIds(ids(), [...expected, id('delta')]), 'pin does not duplicate app');
+            await until(() => equalIds(ids(), expected), 'pin does not duplicate app or refill a visible slot');
             const unpinIcon = Main.overview.dash._box.get_children()
                 .find(actor => !actor.animatingOut && actor.child?._delegate?.app?.get_id() === id('alpha')).child;
             unpinIcon.popupMenu();
@@ -351,7 +374,7 @@ export async function run() {
             }
             dragIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [id('beta'), pinned]), 'drag pins at requested position');
-            await until(() => equalIds(ids(), [id('beta'), pinned, id('alpha'), id('gamma'), id('delta')]), 'drag pin preserves recommendation count');
+            await until(() => equalIds(ids(), [id('beta'), pinned, id('alpha'), id('gamma')]), 'drag pin preserves native order without visible refill');
             favorites.removeFavorite(id('beta'));
             await until(() => equalIds(ids(), expected), 'restore after explicit drag pin');
             print('DASH_SUGGESTIONS_INTERACTION_OK');
@@ -360,18 +383,18 @@ export async function run() {
             await until(() => equalIds(ids(), [pinned]), 'count zero');
             assert(usageReads === beforeDisabled, 'Usage read while count is zero');
             settings.set_uint('recommendation-count', 1);
-            await until(() => equalIds(ids(), [pinned, id('alpha')]), 'count one');
+            await nextOverview(() => equalIds(ids(), [pinned, id('alpha')]), 'count one');
             settings.set_uint('recommendation-count', 4294967295);
-            await until(() => equalIds(ids(), [...expected, id('delta')]), 'large count');
+            await nextOverview(() => equalIds(ids(), [...expected, id('delta')]), 'large count');
             settings.set_uint('recommendation-count', 3);
-            await until(() => equalIds(ids(), expected), 'restore count');
+            await nextOverview(() => equalIds(ids(), expected), 'restore count');
 
             const beforePrivacy = usageReads;
             privacy.set_boolean('remember-app-usage', false);
             await until(() => equalIds(ids(), [pinned]), 'privacy opt-out');
             assert(usageReads === beforePrivacy, 'Usage read while privacy disabled');
             privacy.set_boolean('remember-app-usage', true);
-            await until(() => equalIds(ids(), expected), 'privacy opt-in');
+            await nextOverview(() => equalIds(ids(), expected), 'privacy opt-in');
 
             await toggle(false);
             await until(() => equalIds(ids(), [pinned]), 'recommendation cleanup');
