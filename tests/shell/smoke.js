@@ -181,6 +181,7 @@ async function checkNotifications(settings, app) {
         const before = changes;
         second.acknowledged = false;
         assert(changes === before && observer.snapshot(Date.now()).size === 0, 'notification listener cleanup');
+        second.destroy();
         ignored.destroy();
         settings.set_boolean('use-notifications', true);
         const live = new MessageTray.Source({});
