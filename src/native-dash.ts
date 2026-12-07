@@ -38,7 +38,7 @@ function boxOf(actor: DashActor): St.Widget | null {
 function iconOf(item: Clutter.Actor): NativeIcon | null {
   if (!(item instanceof Dash.DashItemContainer) || !("child" in item) ||
       !(item.child instanceof Dash.DashIcon)) return null;
-  if ("animatingOut" in item && item.animatingOut === true) return null;
+  if ("animatingOut" in item && item.animatingOut) return null;
   return item.child;
 }
 

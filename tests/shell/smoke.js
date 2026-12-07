@@ -313,6 +313,44 @@ export async function run() {
             await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma'), id('delta')]), 'resume after menu');
             settings.set_strv('excluded-apps', []);
             await until(() => equalIds(ids(), expected), 'restore after menu');
+            // Activate the real favorite item in the native menu. Only this
+            // explicit user action is allowed to change the favorite setting.
+            const pinIcon = Main.overview.dash._box.get_children()
+                .find(actor => !actor.animatingOut && actor.child?._delegate?.app?.get_id() === id('alpha')).child;
+            pinIcon.popupMenu();
+            assert(pinIcon._menu._toggleFavoriteItem.visible, 'native favorite action visible');
+            assert(!favorites.isFavorite(id('alpha')), 'suggestion falsely considered favorite');
+            pinIcon._menu._toggleFavoriteItem.activate();
+            pinIcon.set_hover(false);
+            await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned, id('alpha')]), 'pin suggested app through menu');
+            await until(() => equalIds(ids(), [...expected, id('delta')]), 'pin does not duplicate app');
+            const unpinIcon = Main.overview.dash._box.get_children()
+                .find(actor => !actor.animatingOut && actor.child?._delegate?.app?.get_id() === id('alpha')).child;
+            unpinIcon.popupMenu();
+            unpinIcon._menu._toggleFavoriteItem.activate();
+            unpinIcon.set_hover(false);
+            await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'unpin through native menu');
+            await until(() => equalIds(ids(), expected), 'unpin restores suggestions');
+
+            // Native drag/drop target methods, with real Shell.App and actor.
+            // This exercises the actual index calculation and scheduled favorite
+            // mutation without depending on a physical pointer device.
+            const dash = Main.overview.dash;
+            const dragIcon = dash._box.get_children()
+                .find(actor => !actor.animatingOut && actor.child?._delegate?.app?.get_id() === id('beta')).child;
+            Main.overview.emit('item-drag-begin', dragIcon);
+            try {
+                dash.handleDragOver(dragIcon, dash._box, 0, 0, 0);
+                assert(dash._dragPlaceholder !== null, 'native drag placeholder');
+                assert(dash.acceptDrop(dragIcon, dash._box, 0, 0, 0), 'native drag accepted');
+            } finally {
+                Main.overview.emit('item-drag-end', dragIcon);
+            }
+            dragIcon.set_hover(false);
+            await until(() => equalIds(global.settings.get_strv('favorite-apps'), [id('beta'), pinned]), 'drag pins at requested position');
+            await until(() => equalIds(ids(), [id('beta'), pinned, id('alpha'), id('gamma'), id('delta')]), 'drag pin preserves recommendation count');
+            favorites.removeFavorite(id('beta'));
+            await until(() => equalIds(ids(), expected), 'restore after explicit drag pin');
             print('DASH_SUGGESTIONS_INTERACTION_OK');
             const beforeDisabled = usageReads;
             settings.set_uint('recommendation-count', 0);
