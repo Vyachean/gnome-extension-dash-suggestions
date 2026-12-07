@@ -16,5 +16,10 @@
       <summary>History reset generation</summary>
       <description>Changing this value clears the extension's learned history.</description>
     </key>
+    <key name="use-notifications" type="b">
+      <default>false</default>
+      <summary>Consider unacknowledged notifications</summary>
+      <description>Use only temporary application identity, timestamp and urgency from GNOME notifications. No message content or history.</description>
+    </key>
   </schema>
 </schemalist>

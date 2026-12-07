@@ -13,6 +13,7 @@ export interface RankingInput {
   readonly excluded?: ReadonlySet<string>;
   readonly usagePrior: readonly string[];
   readonly history?: ReadonlyMap<string, UsageHistory>;
+  readonly notifications?: ReadonlyMap<string, number>;
   readonly enabled: boolean;
   readonly count: number;
   readonly now: number;
@@ -69,8 +70,10 @@ export function rankRecommendations(input: RankingInput): string[] {
   const baseWeight = 1 - contextWeight - transitionWeight - runningWeight;
   const scored = candidates.map((id) => {
     const p = prior.get(id) ?? 0;
+    const signal = input.notifications?.get(id) ?? 0;
+    const boost = Number.isFinite(signal) ? 0.20 * Math.max(0, Math.min(1, signal)) : 0;
     const sample = observations.get(id);
-    if (sample === undefined) return { id, score: baseWeight * (maxFrequency > 0 ? 0.25 * p : p) };
+    if (sample === undefined) return { id, score: baseWeight * (maxFrequency > 0 ? 0.25 * p : p) + boost };
     const frequency = sample.frequency / maxFrequency;
     const recency = 2 ** (-(input.now - sample.lastUsedAt) / RECENCY_HALF_LIFE_MS);
     const baseScore = 0.25 * p + 0.45 * frequency + 0.30 * recency;
@@ -78,7 +81,7 @@ export function rankRecommendations(input: RankingInput): string[] {
     const transition = normalized(evidence(sample, "transitionFrequency"), maxTransition);
     const running = normalized(evidence(sample, "runningFrequency"), maxRunning);
     return { id, score: baseWeight * baseScore + contextWeight * contextual +
-      transitionWeight * transition + runningWeight * running };
+      transitionWeight * transition + runningWeight * running + boost };
   });
   return scored.filter(({ score }) => score > 0)
     .toSorted((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))

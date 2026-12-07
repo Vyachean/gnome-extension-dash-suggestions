@@ -29,6 +29,12 @@ export default class DashSuggestionsPreferences extends ExtensionPreferences {
       if (!learn.active) settings.set_uint("history-reset-generation", (settings.get_uint("history-reset-generation") + 1) % 4294967296);
     });
     privacy.add(learn);
+    const notifications = new Adw.SwitchRow({
+      title: _("Consider notifications"),
+      subtitle: _("Use recent unacknowledged notifications, never their contents."),
+    });
+    settings.bind("use-notifications", notifications, "active", Gio.SettingsBindFlags.DEFAULT);
+    privacy.add(notifications);
     const reset = new Adw.ActionRow({
       title: _("Clear learned history"),
       subtitle: _("Invalidates this extension's history, not GNOME's own usage statistics."),

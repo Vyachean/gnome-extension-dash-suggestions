@@ -1,0 +1,95 @@
+import GLib from "gi://GLib";
+import Shell from "gi://Shell";
+import * as Main from "resource:///org/gnome/shell/ui/main.js";
+import type * as MessageTray from "resource:///org/gnome/shell/ui/messageTray.js";
+import { type NotificationObservation, notificationEvidence } from "./notification-policy.js";
+
+type Source = InstanceType<typeof MessageTray.Source>;
+
+function sourceApp(source: Source): Shell.App | null {
+  // GNOME 51 FDO and GTK daemon sources expose distinct fields.
+  // Never infer an identity from a title, body, icon, or arbitrary string.
+  if ("app" in source && source.app instanceof Shell.App) return source.app;
+  if ("_app" in source && source._app instanceof Shell.App) return source._app;
+  return null;
+}
+
+function* observations(sources: readonly Source[]): Iterable<NotificationObservation> {
+  for (const source of sources) {
+    const app = sourceApp(source);
+    if (app === null || !("notifications" in source) || !Array.isArray(source.notifications)) continue;
+    for (const notification of source.notifications as unknown[]) {
+      if (typeof notification !== "object" || notification === null ||
+          !("acknowledged" in notification) || notification.acknowledged !== false ||
+          !("datetime" in notification) || !(notification.datetime instanceof GLib.DateTime)) continue;
+      const urgency = "urgency" in notification && typeof notification.urgency === "number"
+        ? notification.urgency : 1;
+      yield { appId: app.get_id(), acknowledged: false, timestamp: notification.datetime.to_unix() * 1000, urgency };
+    }
+  }
+}
+
+// Exists only when enabled by the user and GNOME usage privacy allows it.
+// No per-notification retention; snapshot reads current Shell metadata only.
+export function observeNotifications(refresh: () => void): {
+  snapshot: (now: number) => ReadonlyMap<string, number>;
+  dispose: () => void;
+} {
+  const tray = Main.messageTray;
+  const sources = new Map<Source, number>();
+  const disconnects: (() => void)[] = [];
+  let expiry = 0;
+  let active = true;
+  const cancelExpiry = (): void => {
+    if (expiry !== 0) {
+      GLib.Source.remove(expiry);
+      expiry = 0;
+    }
+  };
+  const changed = (): void => {
+    if (active && Main.overview.visible) refresh();
+  };
+  const attach = (source: Source): void => {
+    if (!sources.has(source)) sources.set(source, source.connect("notify::count", changed));
+  };
+  const detach = (source: Source): void => {
+    const signal = sources.get(source);
+    if (signal !== undefined) source.disconnect(signal);
+    sources.delete(source);
+  };
+  const dispose = (): void => {
+    active = false;
+    cancelExpiry();
+    for (const remove of disconnects.splice(0)) remove();
+    for (const source of sources.keys()) detach(source);
+  };
+  try {
+    const added = tray.connect("source-added", (_tray, source) => { attach(source); changed(); });
+    disconnects.push(() => tray.disconnect(added));
+    const removed = tray.connect("source-removed", (_tray, source) => { detach(source); changed(); });
+    disconnects.push(() => tray.disconnect(removed));
+    const hiding = Main.overview.connect("hiding", cancelExpiry);
+    disconnects.push(() => Main.overview.disconnect(hiding));
+    for (const source of tray.getSources()) attach(source);
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+  return {
+    snapshot: (now) => {
+      cancelExpiry();
+      if (!active) return new Map<string, number>();
+      const result = notificationEvidence(observations([...sources.keys()]), now);
+      if (result.nextExpiry !== null && Main.overview.visible) {
+        const delay = Math.max(1, Math.ceil((result.nextExpiry - now) / 1000));
+        expiry = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, delay, () => {
+          expiry = 0;
+          changed();
+          return GLib.SOURCE_REMOVE;
+        });
+      }
+      return result.scores;
+    },
+    dispose,
+  };
+}

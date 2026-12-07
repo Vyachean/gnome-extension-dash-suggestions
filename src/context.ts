@@ -9,6 +9,7 @@ import { type UsageHistory, rankRecommendations } from "./recommendations.js";
 import { HistorySession } from "./history-session.js";
 import { stateHistory } from "./state-history.js";
 import { localTime, observeFocus } from "./focus-collector.js";
+import { observeNotifications } from "./notification-context.js";
 
 declare function logError(error: unknown, message: string): void;
 
@@ -45,6 +46,9 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
   const canLearn = (): boolean => learningAllowed() && session.ready && settings.get_uint("recommendation-count") > 0;
 
   const runningApps = (): string[] => appSystem.get_running().filter(permitted).map((app) => app.get_id());
+  let notifications: ReturnType<typeof observeNotifications> | null = null;
+  const notificationAllowed = (): boolean => privacy.get_boolean("remember-app-usage") &&
+    settings.get_boolean("use-notifications") && settings.get_uint("recommendation-count") > 0;
   const generation = (): number => settings.get_uint("history-reset-generation");
 
   return {
@@ -64,7 +68,8 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
       }
       const now = Date.now();
       const history = learningAllowed() ? session.snapshot(now, { ...localTime(now), runningApps: runningApps() }) : new Map<string, UsageHistory>();
-      for (const id of history.keys()) {
+      const notificationScores = notificationAllowed() ? notifications?.snapshot(now) : undefined;
+      for (const id of [...history.keys(), ...(notificationScores?.keys() ?? [])]) {
         if (eligible.has(id)) continue;
         const app = appSystem.lookup_app(id);
         if (app !== null && permitted(app)) eligible.set(id, app);
@@ -75,6 +80,7 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
         usagePrior: usage.map((app) => app.get_id()),
         enabled: true,
         history,
+        ...(notificationScores === undefined ? {} : { notifications: notificationScores }),
         now,
         count,
       }).flatMap((id) => {
@@ -95,6 +101,8 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
       const disconnect = (): void => {
         alive = false;
         cancelSave();
+        notifications?.dispose();
+        notifications = null;
         for (const remove of disconnects.splice(0)) remove();
         if (learningAllowed()) session.close().catch(report);
         else session.reset(generation(), false).catch(report);
@@ -110,6 +118,17 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
           });
         }, canLearn, permitted);
         disconnects.push(collector.dispose);
+        const reconcileNotifications = (): void => {
+          if (notificationAllowed()) {
+            if (notifications === null) {
+              try { notifications = observeNotifications(refresh); }
+              catch (error) { logError(error, "Dash Suggestions notification context unavailable"); }
+            }
+          } else {
+            notifications?.dispose();
+            notifications = null;
+          }
+        };
         const reconcile = (): void => {
           if (!alive) return;
           collector.reconcile();
@@ -137,18 +156,28 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
           else restore();
         };
         const count = settings.connect("changed::recommendation-count", () => {
+          reconcileNotifications();
           if (!canLearn()) session.forgetPrevious();
           reconcile();
         });
         disconnects.push(() => settings.disconnect(count));
-        const usage = privacy.connect("changed::remember-app-usage", changedPolicy);
+        const usage = privacy.connect("changed::remember-app-usage", () => {
+          reconcileNotifications();
+          changedPolicy();
+        });
         disconnects.push(() => privacy.disconnect(usage));
+        const notification = settings.connect("changed::use-notifications", () => {
+          reconcileNotifications();
+          refresh();
+        });
+        disconnects.push(() => settings.disconnect(notification));
         const learning = settings.connect("changed::learn-usage", changedPolicy);
         disconnects.push(() => settings.disconnect(learning));
         const reset = settings.connect("changed::history-reset-generation", clear);
         disconnects.push(() => settings.disconnect(reset));
         const filter = parentalSignals.connect("app-filter-changed", invalidate);
         disconnects.push(() => parentalSignals.disconnect(filter));
+        reconcileNotifications();
         if (learningAllowed()) restore();
         else clear();
         return disconnect;
