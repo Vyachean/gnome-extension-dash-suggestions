@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 set -euo pipefail
 # Only the disposable container's system bus is started as root.
 install -d -m 0755 /run/dbus

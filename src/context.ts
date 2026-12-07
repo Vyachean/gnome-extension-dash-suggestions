@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 import Gio from "gi://Gio";
 import GLib from "gi://GLib";
 import Shell from "gi://Shell";
@@ -79,6 +81,8 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
         displayed,
         excluded: new Set(settings.get_strv("excluded-apps")),
         previousIds,
+        useTimeContext: settings.get_boolean("use-time-context"),
+        useAppContext: settings.get_boolean("use-app-context"),
         usagePrior: usage.map((app) => app.get_id()),
         enabled: true,
         history,
@@ -173,6 +177,10 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
           refresh();
         });
         disconnects.push(() => settings.disconnect(notification));
+        const timeContext = settings.connect("changed::use-time-context", refresh);
+        disconnects.push(() => settings.disconnect(timeContext));
+        const appContext = settings.connect("changed::use-app-context", refresh);
+        disconnects.push(() => settings.disconnect(appContext));
         const exclusions = settings.connect("changed::excluded-apps", refresh);
         disconnects.push(() => settings.disconnect(exclusions));
         const learning = settings.connect("changed::learn-usage", changedPolicy);

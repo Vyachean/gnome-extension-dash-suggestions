@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later; Copyright (C) 2026 Vyachean. See NOTICE. -->
 <schemalist gettext-domain="dash-suggestions">
   <schema id="org.gnome.shell.extensions.dash-suggestions" path="/org/gnome/shell/extensions/dash-suggestions/">
     <key name="recommendation-count" type="u">
@@ -25,6 +26,16 @@
       <default>[]</default>
       <summary>Applications excluded from recommendations</summary>
       <description>Desktop application IDs to omit from recommendations. Does not affect favorites, running apps or learning history.</description>
+    </key>
+    <key name="use-time-context" type="b">
+      <default>true</default>
+      <summary>Consider time and weekday patterns</summary>
+      <description>Include learned time patterns in ranking when local learning is enabled.</description>
+    </key>
+    <key name="use-app-context" type="b">
+      <default>true</default>
+      <summary>Consider application context</summary>
+      <description>Include learned transitions and running application associations in ranking when local learning is enabled.</description>
     </key>
   </schema>
 </schemalist>

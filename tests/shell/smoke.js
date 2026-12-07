@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 // Runs inside the real GNOME Shell process, never shipped with the extension.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';

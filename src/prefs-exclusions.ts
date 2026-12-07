@@ -1,6 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 import Adw from "gi://Adw";
 import Gio from "gi://Gio";
-import { gettext as _ } from "resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js";
 
 interface AppChoice {
   readonly id: string;
@@ -19,7 +20,7 @@ function choices(excluded: readonly string[]): AppChoice[] {
     .toSorted((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
-export function exclusionsPage(settings: Gio.Settings): { page: Adw.PreferencesPage; dispose: () => void } {
+export function exclusionsPage(settings: Gio.Settings, _: (message: string) => string): { page: Adw.PreferencesPage; dispose: () => void } {
   const page = new Adw.PreferencesPage({ title: _("Excluded apps"), icon_name: "view-app-grid-symbolic" });
   const group = new Adw.PreferencesGroup({
     title: _("Never recommend"),
