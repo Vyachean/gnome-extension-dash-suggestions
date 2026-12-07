@@ -77,25 +77,26 @@ function restoreOrder(actor: DashActor, expected: readonly string[], favoriteCou
   }
 }
 
+// Match the native _adjustIconSize calculation: preferred button size
+// minus preferred icon texture size includes nested CSS padding and
+// minimum sizes, which get_horizontal_padding() alone misses.
+function overhead(button: St.Widget, baseIcon: unknown): readonly [number, number] | null {
+  if (typeof baseIcon !== "object" || baseIcon === null || !("icon" in baseIcon) ||
+      !(baseIcon.icon instanceof Clutter.Actor)) return null;
+  const texture = baseIcon.icon;
+  if (texture instanceof St.Widget) texture.ensure_style();
+  const [, , iconWidth, iconHeight] = texture.get_preferred_size();
+  const [, , buttonWidth, buttonHeight] = button.get_preferred_size();
+  if (![iconWidth, iconHeight, buttonWidth, buttonHeight].every(Number.isFinite)) return null;
+  return [Math.max(0, buttonWidth - iconWidth), Math.max(0, buttonHeight - iconHeight)];
+}
+
 function availableCount(actor: InstanceType<typeof Dash.Dash>, displayed: number, requested: number): number {
   if (!(MAX_WIDTH in actor) || typeof actor[MAX_WIDTH] !== "number" ||
       !(MAX_HEIGHT in actor) || typeof actor[MAX_HEIGHT] !== "number" ||
       !(BOX in actor) || !(actor[BOX] instanceof St.Widget)) return 0;
   const theme = actor.get_theme_node();
   const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-  // Match the native _adjustIconSize calculation: preferred button size
-  // minus preferred icon texture size includes nested CSS padding and
-  // minimum sizes, which get_horizontal_padding() alone misses.
-  const overhead = (button: St.Widget, baseIcon: unknown): readonly [number, number] | null => {
-    if (typeof baseIcon !== "object" || baseIcon === null || !("icon" in baseIcon) ||
-        !(baseIcon.icon instanceof Clutter.Actor)) return null;
-    const texture = baseIcon.icon;
-    if (texture instanceof St.Widget) texture.ensure_style();
-    const [, , iconWidth, iconHeight] = texture.get_preferred_size();
-    const [, , buttonWidth, buttonHeight] = button.get_preferred_size();
-    if (![iconWidth, iconHeight, buttonWidth, buttonHeight].every(Number.isFinite)) return null;
-    return [Math.max(0, buttonWidth - iconWidth), Math.max(0, buttonHeight - iconHeight)];
-  };
   const button = actor.showAppsButton;
   const showApps = overhead(button, button.child);
   if (showApps === null) return 0;
