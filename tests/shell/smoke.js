@@ -2,6 +2,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
+import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as AppFavorites from 'resource:///org/gnome/shell/ui/appFavorites.js';
@@ -140,6 +141,71 @@ async function checkFocusCollector() {
     }
 }
 
+// Use actual Shell notification objects and signals; source identity is a
+// fixture representing the fields exposed by the two native notification daemons.
+async function checkNotifications(settings, app) {
+    const extension = Main.extensionManager.lookup(UUID);
+    const {observeNotifications} = await import(extension.dir.get_child('notification-context.js').get_uri());
+    let changes = 0;
+    const observer = observeNotifications(() => changes++);
+    const fdo = new MessageTray.Source({});
+    const gtk = new MessageTray.Source({});
+    const unknown = new MessageTray.Source({});
+    fdo.app = app;
+    gtk._app = app;
+    const sources = [fdo, gtk, unknown];
+    const add = source => {
+        const n = new MessageTray.Notification({
+            source, title: 'Test fixture', urgency: MessageTray.Urgency.LOW,
+        });
+        source.addNotification(n);
+        return n;
+    };
+    try {
+        for (const source of sources) Main.messageTray.add(source);
+        const first = add(fdo);
+        const second = add(gtk);
+        const ignored = add(unknown);
+        const appId = app.get_id();
+        assert(observer.snapshot(Date.now()).has(appId), 'attributed notification');
+        first.acknowledged = true;
+        assert(observer.snapshot(Date.now()).has(appId), 'GTK source attribution');
+        second.acknowledged = true;
+        assert(observer.snapshot(Date.now()).size === 0, 'acknowledged and unknown sources ignored');
+        first.acknowledged = false;
+        assert(observer.snapshot(Date.now()).has(appId), 'FDO source attribution');
+        first.destroy();
+        assert(observer.snapshot(Date.now()).size === 0, 'removed notification');
+        assert(changes > 0, 'real notification signals not observed');
+        observer.dispose();
+        const before = changes;
+        second.acknowledged = false;
+        assert(changes === before && observer.snapshot(Date.now()).size === 0, 'notification listener cleanup');
+        second.destroy();
+        ignored.destroy();
+        settings.set_boolean('use-notifications', true);
+        const live = new MessageTray.Source({});
+        live.app = app;
+        sources.push(live);
+        Main.messageTray.add(live);
+        const liveNotification = add(live);
+        await until(() => ids().includes(appId), 'notification-only recommendation');
+        settings.set_boolean('use-notifications', false);
+        await until(() => !ids().includes(appId), 'notification opt-out');
+        settings.set_boolean('use-notifications', true);
+        await until(() => ids().includes(appId), 'notification opt-in');
+        liveNotification.destroy();
+        await until(() => !ids().includes(appId), 'notification removal in Dash');
+        print('DASH_SUGGESTIONS_NOTIFICATIONS_OK');
+    } finally {
+        observer.dispose();
+        settings.set_boolean('use-notifications', false);
+        for (const source of sources) {
+            if (Main.messageTray.contains(source)) source.destroy();
+        }
+    }
+}
+
 export async function run() {
     await until(() => state() === ExtensionState.ACTIVE, 'initial extension activation');
     await toggle(false);
@@ -165,6 +231,7 @@ export async function run() {
     const originalCount = settings.get_uint('recommendation-count');
     const originalLearn = settings.get_boolean('learn-usage');
     const originalReset = settings.get_uint('history-reset-generation');
+    const originalNotifications = settings.get_boolean('use-notifications');
 
     // Fixture inputs only: real Shell.App, native Dash and lifecycle remain unmocked.
     // No AccountsService/usage history dependency in the disposable container.
@@ -177,6 +244,7 @@ export async function run() {
 
     try {
         settings.set_boolean('learn-usage', false);
+        settings.set_boolean('use-notifications', false);
         settings.set_uint('recommendation-count', 3);
         privacy.set_boolean('remember-app-usage', true);
         global.settings.set_strv('favorite-apps', [pinned]);
@@ -201,6 +269,21 @@ export async function run() {
             settings.set_uint('history-reset-generation', (originalReset + 1) % 4294967296);
             settings.set_boolean('learn-usage', false);
             await until(() => equalIds(ids(), expected), 'learning controls retain cold start');
+            if (cycle === 0) {
+                settings.set_uint('recommendation-count', 5);
+                usage.get_most_used = () => {
+                    usageReads++;
+                    return [apps[0], apps[1], apps[2], apps[3]];
+                };
+                await until(() => equalIds(ids(), expected), 'notification-only baseline');
+                await checkNotifications(settings, apps[4]);
+                usage.get_most_used = () => {
+                    usageReads++;
+                    return [apps[0], apps[5], apps[1], apps[1], apps[2], apps[3], apps[4]];
+                };
+                settings.set_uint('recommendation-count', 3);
+                await until(() => equalIds(ids(), expected), 'restore notification fixture');
+            }
             const beforeDisabled = usageReads;
             settings.set_uint('recommendation-count', 0);
             await until(() => equalIds(ids(), [pinned]), 'count zero');
@@ -236,6 +319,7 @@ export async function run() {
         settings.set_uint('recommendation-count', originalCount);
         settings.set_boolean('learn-usage', originalLearn);
         settings.set_uint('history-reset-generation', originalReset);
+        settings.set_boolean('use-notifications', originalNotifications);
         privacy.set_boolean('remember-app-usage', originalPrivacy);
         favorites.reload();
         Main.overview.hide();
