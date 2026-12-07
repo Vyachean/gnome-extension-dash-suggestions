@@ -6,11 +6,20 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a stable GitHub Release after all checks pass
+        type: boolean
+        default: false
+      version:
+        description: Exact version without v prefix (required for publication)
+        type: string
+        required: false
 permissions:
   contents: read
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' && inputs.publish) }}
 jobs:
   validate:
     runs-on: ubuntu-26.04
@@ -27,6 +36,23 @@ jobs:
         run: command -v msgfmt >/dev/null && command -v xgettext >/dev/null && command -v msgcmp >/dev/null || (sudo apt-get update && sudo apt-get install -y gettext)
       - run: npm ci --ignore-scripts
       - run: npm run check
+      - name: Verify repeatable package bytes and ExtStream compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset=dist/dash-suggestions@vyachean.github.io.shell-extension.zip
+          cp "$asset" "$RUNNER_TEMP/first.zip"
+          rm -rf build
+          npm run package
+          cmp "$RUNNER_TEMP/first.zip" "$asset"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+            -o "$RUNNER_TEMP/extstream.tar.gz" \
+            https://github.com/Vyachean/extstream/releases/download/v1.0.0/extstream-1.0.0-linux-x86_64.tar.gz
+          echo "2b135958737f66864564eaa368639743cdb27fc01a324b71680b693689c27e5c  $RUNNER_TEMP/extstream.tar.gz" | sha256sum -c -
+          tar -xOzf "$RUNNER_TEMP/extstream.tar.gz" extstream > "$RUNNER_TEMP/extstream"
+          chmod 0755 "$RUNNER_TEMP/extstream"
+          [[ "$("$RUNNER_TEMP/extstream" --version)" == "extstream 1.0.0" ]]
+          "$RUNNER_TEMP/extstream" verify-package "$asset" "sha256:$(sha256sum "$asset" | cut -d' ' -f1)" dash-suggestions@vyachean.github.io 51
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dash-suggestions-development
@@ -75,3 +101,47 @@ jobs:
           path: test-results/
           if-no-files-found: ignore
           retention-days: 7
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: [validate, shell-integration]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: dash-suggestions-development
+          path: dist
+      - name: Publish verified artifact without replacing prior releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$(jq -r .version package.json)" == "$VERSION" ]]
+          [[ "$(jq -r '.["version-name"]' src/metadata.json)" == "$VERSION" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" == "$GITHUB_SHA" ]]
+          tag="v$VERSION"
+          asset=dist/dash-suggestions@vyachean.github.io.shell-extension.zip
+          name="$(basename "$asset")"
+          digest="sha256:$(sha256sum "$asset" | cut -d' ' -f1)"
+          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | .tag_name')"
+          if grep -Fxq "$tag" <<< "$existing"; then
+            echo "Release already exists; never overwrite published or draft assets" >&2
+            exit 1
+          fi
+          refs="$(git ls-remote --tags origin "refs/tags/$tag")"
+          [[ -z "$refs" ]]
+          gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Dash Suggestions $tag" --notes-file "docs/releases/$tag.md"
+          release_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\" and .draft) | .id")"
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          actual="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets" --jq ".[] | select(.name == \"$name\") | .digest")"
+          [[ "$actual" == "$digest" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" == "$GITHUB_SHA" ]]
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
