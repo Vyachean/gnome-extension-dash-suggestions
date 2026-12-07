@@ -290,6 +290,21 @@ async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
         await until(() => ids().includes(appId), 'hidden unacknowledged notification committed');
         hiddenNotification.destroy();
         await until(() => !ids().includes(appId), 'hidden notification removal committed');
+        const expirySource = new MessageTray.Source({});
+        Object.assign(expirySource, {app});
+        sources.push(expirySource);
+        Main.messageTray.add(expirySource);
+        // Set the timestamp near the TTL boundary rather than waiting 30 minutes.
+        const expiring = new MessageTray.Notification({
+            source: expirySource, title: 'Expiry fixture', urgency: MessageTray.Urgency.LOW,
+            datetime: required(GLib.DateTime.new_from_unix_local(Math.floor(Date.now() / 1000) - 1800 + 5),
+                'invalid expiry fixture timestamp'),
+        });
+        expirySource.addNotification(expiring);
+        await until(() => ids().includes(appId), 'near-expiry notification committed');
+        await until(() => !ids().includes(appId), 'hidden notification expired without another event');
+        assert(!expiring.acknowledged, 'expiry fixture was acknowledged instead of expiring');
+        expiring.destroy();
         Main.overview.show();
         await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'reopen after hidden removal');
         assert(!ids().includes(appId), 'first reopen retained removed notification');
@@ -385,6 +400,21 @@ export async function run() {
                 usage.get_most_used = normalUsage;
                 settings.set_uint('recommendation-count', 3);
                 await nextOverview(() => equalIds(ids(), expected), 'restore notification fixture');
+                Main.overview.hide();
+                await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'hidden usage freshness fixture');
+                const readsBeforeEntry = usageReads;
+                usage.get_most_used = () => {
+                    usageReads++;
+                    return [appAt(0), appAt(4), appAt(1), appAt(2), appAt(3)];
+                };
+                // No queueRedisplay or settings event: the normal entry boundary
+                // must read current usage before the first transition frame.
+                Main.overview.show();
+                assert(usageReads > readsBeforeEntry, 'entry did not sample current usage');
+                assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'entry retained stale ranking');
+                await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'fresh usage first reopen');
+                usage.get_most_used = normalUsage;
+                await nextOverview(() => equalIds(ids(), expected), 'restore usage freshness fixture');
             }
             const alphaIcon = iconFor(id('alpha'));
             alphaIcon.set_hover(true);

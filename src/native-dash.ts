@@ -209,6 +209,8 @@ export class NativeDashController<App extends Application> {
     let unsubscribe: (() => void) | null = null;
     let idle = 0;
     const overviewSignals: number[] = [];
+    const overviewGroup = Main.layoutManager.overviewGroup;
+    let entrySignal = 0;
     let dragging = false;
     let destroySignal = 0;
     let active = true;
@@ -307,6 +309,15 @@ export class NativeDashController<App extends Application> {
       reconcile();
     };
 
+    // GNOME 51's normal show path makes the overview group visible before
+    // setting Overview.visible/animationInProgress and starting animation.
+    // The synchronous actor notification is before any rendered frame.
+    // Re-sample even without an invalidation (time, AppUsage, TTL changes).
+    // Gesture entry sets Overview.visible earlier; do not mutate that transition.
+    const onEntry = (): void => {
+      if (overviewGroup.visible && !Main.overview.visible && !Main.overview.animationInProgress) onHidden();
+    };
+
     // Ranking notifications need no native redisplay while the committed
     // set is visible. Only mandatory eligibility removals bypass that freeze.
     const refresh = (): void => {
@@ -330,6 +341,7 @@ export class NativeDashController<App extends Application> {
       active = false;
       cancel();
       for (const signal of overviewSignals) Main.overview.disconnect(signal);
+      if (entrySignal !== 0) overviewGroup.disconnect(entrySignal);
       unsubscribe?.();
       if (!destroyed) {
         markers.clear();
@@ -348,6 +360,7 @@ export class NativeDashController<App extends Application> {
       dash[QUEUE_REDISPLAY] = schedule;
       overviewSignals.push(Main.overview.connect("shown", schedule));
       overviewSignals.push(Main.overview.connect("hidden", onHidden));
+      entrySignal = overviewGroup.connect("notify::visible", onEntry);
       overviewSignals.push(Main.overview.connect("item-drag-begin", dragBegin));
       overviewSignals.push(Main.overview.connect("item-drag-end", dragEnd));
       overviewSignals.push(Main.overview.connect("item-drag-cancelled", dragEnd));
