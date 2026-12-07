@@ -280,19 +280,31 @@ export class NativeDashController<App extends Application> {
       markers.sync(actor, new Set(suggestions.map((app) => app.get_id())));
     };
 
+    const reconcile = (): void => {
+      try {
+        redisplay();
+      } catch (error) {
+        logError(error, "Dash Suggestions redisplay failed");
+        this.disable();
+      }
+    };
+
     const schedule = (): void => {
       if (!active || destroyed) return;
       if (idle !== 0) return;
       idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
         idle = 0;
-        try {
-          redisplay();
-        } catch (error) {
-          logError(error, "Dash Suggestions redisplay failed");
-          this.disable();
-        }
+        reconcile();
         return GLib.SOURCE_REMOVE;
       });
+    };
+
+    // GNOME can emit hidden and immediately begin a queued reopening in
+    // the same stack. Commit here, before the next transition, not at idle.
+    const onHidden = (): void => {
+      if (!active || destroyed) return;
+      cancel();
+      reconcile();
     };
 
     // Ranking notifications need no native redisplay while the committed
@@ -335,7 +347,7 @@ export class NativeDashController<App extends Application> {
     try {
       dash[QUEUE_REDISPLAY] = schedule;
       overviewSignals.push(Main.overview.connect("shown", schedule));
-      overviewSignals.push(Main.overview.connect("hidden", schedule));
+      overviewSignals.push(Main.overview.connect("hidden", onHidden));
       overviewSignals.push(Main.overview.connect("item-drag-begin", dragBegin));
       overviewSignals.push(Main.overview.connect("item-drag-end", dragEnd));
       overviewSignals.push(Main.overview.connect("item-drag-cancelled", dragEnd));

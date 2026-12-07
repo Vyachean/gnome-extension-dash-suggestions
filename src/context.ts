@@ -124,7 +124,10 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
       };
       try {
         const collector = observeFocus((id, now, time) => {
-          if (!canLearn() || !session.record(id, now, { ...time, runningApps: runningApps() }) || saveTimer !== 0) return;
+          if (!canLearn() || !session.record(id, now, { ...time, runningApps: runningApps() })) return;
+          // Ranking invalidation is independent of persistence throttling.
+          refresh();
+          if (saveTimer !== 0) return;
           // Coalesce activations into one write, at most once per 30 seconds.
           saveTimer = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 30, () => {
             saveTimer = 0;

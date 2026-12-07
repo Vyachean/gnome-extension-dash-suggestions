@@ -269,6 +269,30 @@ async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
         await nextOverview(() => ids().includes(appId), 'notification opt-in');
         liveNotification.destroy();
         await nextOverview(() => !ids().includes(appId), 'notification removal in Dash');
+        // Hidden evidence must be committed without a second Overview cycle
+        // or a native app-state/favorite update.
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'notification hidden fixture');
+        const hiddenSource = new MessageTray.Source({});
+        Object.assign(hiddenSource, {app});
+        sources.push(hiddenSource);
+        Main.messageTray.add(hiddenSource);
+        const hiddenNotification = addNotification(hiddenSource);
+        await until(() => ids().includes(appId), 'hidden notification committed');
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'first reopen after notification');
+        assert(ids().includes(appId), 'first reopen missed hidden notification');
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'hidden acknowledgement fixture');
+        hiddenNotification.acknowledged = true;
+        await until(() => !ids().includes(appId), 'hidden acknowledgement committed');
+        hiddenNotification.acknowledged = false;
+        await until(() => ids().includes(appId), 'hidden unacknowledged notification committed');
+        hiddenNotification.destroy();
+        await until(() => !ids().includes(appId), 'hidden notification removal committed');
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'reopen after hidden removal');
+        assert(!ids().includes(appId), 'first reopen retained removed notification');
         print('DASH_SUGGESTIONS_NOTIFICATIONS_OK');
     } finally {
         observer.dispose();
