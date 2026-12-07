@@ -1,5 +1,7 @@
 import {
   type AppAggregate,
+  type Affinity,
+  AFFINITY_LIMIT,
   HISTORY_APP_LIMIT,
   HISTORY_BUCKET_COUNT,
   HISTORY_ID_LIMIT,
@@ -12,7 +14,7 @@ import {
 declare const TextEncoder: { new(): { encode(input: string): Uint8Array } };
 declare const TextDecoder: { new(label: string, options: { fatal: boolean }): { decode(input: Uint8Array): string } };
 
-export const HISTORY_FORMAT_VERSION = 1;
+export const HISTORY_FORMAT_VERSION = 2;
 export const MAX_HISTORY_BYTES = 512 * 1024;
 // Round only at serialization, not on each observation. This bounds size and
 // preserves meaningful counts while avoiding floating-point noise in storage.
@@ -23,6 +25,8 @@ interface StoredEntry {
   readonly id: string;
   readonly lastUsedAt: number;
   readonly buckets: readonly number[];
+  readonly transitions?: readonly Affinity[];
+  readonly running?: readonly Affinity[];
 }
 
 interface HistoryDocument {
@@ -47,7 +51,24 @@ function validCount(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= MAX_COUNT;
 }
 
-function parseEntry(value: unknown, now: number): [string, AppAggregate] | null {
+function parseAffinity(raw: unknown, target: string, frequency: number, eligible: (id: string) => boolean): Affinity[] | null {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > AFFINITY_LIMIT) return null;
+  const result: Affinity[] = [];
+  const seen = new Set<string>();
+  for (const item of raw as unknown[]) {
+    if (!Array.isArray(item) || item.length !== 2) return null;
+    const id: unknown = item[0];
+    const count: unknown = item[1];
+    if (typeof id !== "string" || id.length === 0 || id.length > HISTORY_ID_LIMIT || id === target ||
+        seen.has(id) || !validCount(count) || count <= 0 || count > frequency + 0.0001) return null;
+    seen.add(id);
+    if (eligible(id)) result.push([id, Math.min(count, frequency)]);
+  }
+  return result;
+}
+
+function parseEntry(value: unknown, now: number, eligible: (id: string) => boolean): [string, AppAggregate] | null {
   if (!isRecord(value)) return null;
   const id = value["id"];
   const lastUsedAt = value["lastUsedAt"];
@@ -62,7 +83,10 @@ function parseEntry(value: unknown, now: number): [string, AppAggregate] | null 
   }
   const frequency = buckets.reduce((sum, count) => sum + count, 0);
   if (!validCount(frequency) || frequency <= 0) return null;
-  return [id, { lastUsedAt, frequency, buckets }];
+  const transitions = parseAffinity(value["transitions"], id, frequency, eligible);
+  const running = parseAffinity(value["running"], id, frequency, eligible);
+  if (transitions === null || running === null) return null;
+  return [id, { lastUsedAt, frequency, buckets, transitions, running }];
 }
 
 // Null means malformed, oversized, unsupported or invalidated. Never partially
@@ -76,13 +100,13 @@ export function decodeHistory(
   if (bytes.byteLength > MAX_HISTORY_BYTES || !validGeneration(generation) || !validClock(now)) return null;
   try {
     const raw: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-    if (!isRecord(raw) || raw["version"] !== HISTORY_FORMAT_VERSION ||
+    if (!isRecord(raw) || (raw["version"] !== 1 && raw["version"] !== HISTORY_FORMAT_VERSION) ||
         raw["generation"] !== generation || !Array.isArray(raw["entries"]) ||
         raw["entries"].length > HISTORY_APP_LIMIT) return null;
     const entries = new Map<string, AppAggregate>();
     const seen = new Set<string>();
     for (const value of raw["entries"] as unknown[]) {
-      const entry = parseEntry(value, now);
+      const entry = parseEntry(value, now, isEligible);
       if (entry === null || seen.has(entry[0])) return null;
       const [id, aggregate] = entry;
       seen.add(id);
@@ -94,6 +118,15 @@ export function decodeHistory(
   }
 }
 
+function encodeAffinity(values: readonly Affinity[] | undefined, frequency: number): Affinity[] {
+  const result: Affinity[] = [];
+  for (const [id, count] of values ?? []) {
+    const rounded = Math.min(frequency, Math.round(count * PRECISION) / PRECISION);
+    if (rounded > 0) result.push([id, rounded]);
+  }
+  return result;
+}
+
 export function encodeHistory(model: UsageModel, generation: number, now: number): Uint8Array | null {
   if (!validGeneration(generation) || !validClock(now)) return null;
   const entries: StoredEntry[] = [];
@@ -101,9 +134,20 @@ export function encodeHistory(model: UsageModel, generation: number, now: number
     const buckets = aggregate.buckets.map((count) => Math.round(count * PRECISION) / PRECISION);
     const frequency = buckets.reduce((sum, count) => sum + count, 0);
     if (!validCount(frequency) || frequency <= 0) continue;
-    entries.push({ id, lastUsedAt: aggregate.lastUsedAt, buckets });
+    const transitions = encodeAffinity(aggregate.transitions, frequency);
+    const running = encodeAffinity(aggregate.running, frequency);
+    entries.push({ id, lastUsedAt: aggregate.lastUsedAt, buckets,
+      ...(transitions.length > 0 ? { transitions } : {}),
+      ...(running.length > 0 ? { running } : {}),
+    });
   }
   const doc: HistoryDocument = { version: HISTORY_FORMAT_VERSION, generation, entries };
   const bytes = new TextEncoder().encode(JSON.stringify(doc));
-  return bytes.byteLength <= MAX_HISTORY_BYTES ? bytes : null;
+  if (bytes.byteLength <= MAX_HISTORY_BYTES) return bytes;
+  // Preserve base statistics even if unusual desktop IDs exceed the optional
+  // association budget. No history file may exceed the existing hard limit.
+  const compact = new TextEncoder().encode(JSON.stringify({
+    ...doc, entries: entries.map(({ id, lastUsedAt, buckets }) => ({ id, lastUsedAt, buckets })),
+  }));
+  return compact.byteLength <= MAX_HISTORY_BYTES ? compact : null;
 }

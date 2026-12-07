@@ -44,6 +44,7 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
   });
   const canLearn = (): boolean => learningAllowed() && session.ready && settings.get_uint("recommendation-count") > 0;
 
+  const runningApps = (): string[] => appSystem.get_running().filter(permitted).map((app) => app.get_id());
   const generation = (): number => settings.get_uint("history-reset-generation");
 
   return {
@@ -62,7 +63,7 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
         if (permitted(app)) eligible.set(app.get_id(), app);
       }
       const now = Date.now();
-      const history = learningAllowed() ? session.snapshot(now, localTime(now)) : new Map<string, UsageHistory>();
+      const history = learningAllowed() ? session.snapshot(now, { ...localTime(now), runningApps: runningApps() }) : new Map<string, UsageHistory>();
       for (const id of history.keys()) {
         if (eligible.has(id)) continue;
         const app = appSystem.lookup_app(id);
@@ -100,7 +101,7 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
       };
       try {
         const collector = observeFocus((id, now, time) => {
-          if (!canLearn() || !session.record(id, now, time) || saveTimer !== 0) return;
+          if (!canLearn() || !session.record(id, now, { ...time, runningApps: runningApps() }) || saveTimer !== 0) return;
           // Coalesce activations into one write, at most once per 30 seconds.
           saveTimer = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 30, () => {
             saveTimer = 0;
@@ -135,7 +136,10 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
           if (!learningAllowed()) invalidate();
           else restore();
         };
-        const count = settings.connect("changed::recommendation-count", reconcile);
+        const count = settings.connect("changed::recommendation-count", () => {
+          if (!canLearn()) session.forgetPrevious();
+          reconcile();
+        });
         disconnects.push(() => settings.disconnect(count));
         const usage = privacy.connect("changed::remember-app-usage", changedPolicy);
         disconnects.push(() => privacy.disconnect(usage));

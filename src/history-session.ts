@@ -1,4 +1,4 @@
-import { UsageModel, type TimeContext } from "./history.js";
+import { UsageModel, type UsageContext } from "./history.js";
 import { decodeHistory, encodeHistory } from "./history-format.js";
 import type { UsageHistory } from "./recommendations.js";
 import type { HistoryStorage } from "./history-storage.js";
@@ -10,6 +10,7 @@ export class HistorySession {
   private generation = 0;
   private available = false;
   private dirty = false;
+  private previous: { id: string; at: number } | null = null;
 
   constructor(
     private readonly storage: HistoryStorage,
@@ -25,6 +26,7 @@ export class HistorySession {
     this.available = ready;
     this.dirty = false;
     this.model.clear();
+    this.previous = null;
   }
 
   async open(generation: number): Promise<void> {
@@ -46,14 +48,24 @@ export class HistorySession {
     }
   }
 
-  record(id: string, now: number, context: TimeContext): boolean {
-    if (!this.available || !this.eligible(id) || !this.model.record(id, now, context)) return false;
+  private contextualize(now: number, context: UsageContext): UsageContext {
+    const previous = this.previous;
+    const previousApp = previous !== null && now >= previous.at &&
+      now - previous.at <= 30 * 60 * 1000 && this.eligible(previous.id) ? previous.id : null;
+    return { ...context, previousApp };
+  }
+
+  forgetPrevious(): void { this.previous = null; }
+
+  record(id: string, now: number, context: UsageContext): boolean {
+    if (!this.available || !this.eligible(id) || !this.model.record(id, now, this.contextualize(now, context))) return false;
+    this.previous = { id, at: now };
     this.dirty = true;
     return true;
   }
 
-  snapshot(now: number, context: TimeContext): ReadonlyMap<string, UsageHistory> {
-    return this.available ? this.model.snapshot(now, context) : new Map<string, UsageHistory>();
+  snapshot(now: number, context: UsageContext): ReadonlyMap<string, UsageHistory> {
+    return this.available ? this.model.snapshot(now, this.contextualize(now, context)) : new Map<string, UsageHistory>();
   }
 
   async flush(): Promise<void> {

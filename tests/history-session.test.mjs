@@ -79,3 +79,16 @@ test("generation mismatch discards previous data across instances", async () => 
   assert.equal(second.snapshot(now, context).size, 0);
   assert.equal(await storage.restore(), null);
 });
+
+test("previous activation is session-local and expires after 30 minutes", async () => {
+  const { create } = fixture();
+  const session = create();
+  await session.open(1);
+  session.record("a", now - 1000, context);
+  session.record("b", now, context);
+  session.record("a", now, context);
+  assert.equal(session.snapshot(now, context).get("b").transitionFrequency, 1);
+  assert.equal(session.snapshot(now + 31 * 60000, context).get("b").transitionFrequency, 0);
+  session.forgetPrevious();
+  assert.equal(session.snapshot(now, context).get("b").transitionFrequency, 0);
+});
