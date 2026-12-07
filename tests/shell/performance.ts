@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 import GLib from 'gi://GLib';
+import {queueRedisplay, dash as nativeDash} from './native-fixture.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 
+declare const TextDecoder: {new(): {decode(input: Uint8Array): string}};
 const decoder = new TextDecoder();
-function read(path) {
+function read(path: string): string {
     const [ok, bytes] = GLib.file_get_contents(path);
-    if (!ok) throw new Error('Cannot read ' + path);
+    if (!ok || bytes === null) throw new Error('Cannot read ' + path);
     return decoder.decode(bytes);
 }
 function sample() {
@@ -21,7 +23,7 @@ function sample() {
         throw new Error('Invalid process metrics');
     return {ticks, rssKiB, timeUs: GLib.get_monotonic_time()};
 }
-async function idleSample(label, usageReads) {
+async function idleSample(label: string, usageReads: () => number) {
     await Scripting.waitLeisure();
     const reads = usageReads();
     const start = sample();
@@ -36,11 +38,13 @@ async function idleSample(label, usageReads) {
     if (result.usageReads !== 0) throw new Error('Unexpected idle usage reads: ' + JSON.stringify(result));
     print('DASH_SUGGESTIONS_PERF ' + JSON.stringify(result));
 }
-async function burst(label, usageReads) {
+async function burst(label: string, usageReads: () => number) {
     await Scripting.waitLeisure();
     const before = usageReads();
     const started = GLib.get_monotonic_time();
-    for (let i = 0; i < 100; i++) Main.overview.dash._queueRedisplay();
+    const dash = nativeDash();
+    const queue = queueRedisplay();
+    for (let i = 0; i < 100; i++) queue.call(dash);
     const queueMs = (GLib.get_monotonic_time() - started) / 1000;
     await Scripting.waitLeisure();
     await Scripting.sleep(100);
@@ -49,7 +53,8 @@ async function burst(label, usageReads) {
         settledMs: (GLib.get_monotonic_time() - started) / 1000, usageReads: reads, requests: 100}));
     if (reads > 1) throw new Error('Refresh burst was not coalesced');
 }
-export async function measurePhase(label, usageReads, until, checkVisible) {
+export async function measurePhase(label: string, usageReads: () => number,
+    until: (predicate: () => boolean, description: string) => Promise<void>, checkVisible: () => boolean) {
     Main.overview.hide();
     await until(() => !Main.overview.visible && !Main.overview.animationInProgress, label + ': hidden');
     await idleSample(label + '-hidden', usageReads);

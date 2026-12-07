@@ -6,28 +6,40 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {bindtextdomain} from 'gettext';
 
+function required<T>(value: T | null | undefined, description: string): T {
+    if (value === null || value === undefined) throw new Error(description);
+    return value;
+}
 Adw.init();
-const root = Gio.File.new_for_path(ARGV[0]);
+const root = Gio.File.new_for_path(required(ARGV[0], 'missing preferences directory'));
 const schemaSource = Gio.SettingsSchemaSource.new_from_directory(
-    root.get_child('schemas').get_path(), Gio.SettingsSchemaSource.get_default(), false);
-const settings = new Gio.Settings({settings_schema: schemaSource.lookup('org.gnome.shell.extensions.dash-suggestions', false)});
-const {fillPreferences} = await import(root.get_child('prefs-ui.js').get_uri());
+    required(root.get_child('schemas').get_path(), 'missing schema path'), Gio.SettingsSchemaSource.get_default(), false);
+const settings = new Gio.Settings({settings_schema: required(schemaSource.lookup('org.gnome.shell.extensions.dash-suggestions', false), 'missing schema')});
+// Import the exact packaged module, not the checkout copy. The runtime
+// boundary is an executable export from our already-built artifact.
+const prefsModule: unknown = await import(root.get_child('prefs-ui.js').get_uri());
+function hasPreferences(value: unknown): value is Pick<typeof import('../../build/prefs-ui.js'), 'fillPreferences'> {
+    return typeof value === 'object' && value !== null && 'fillPreferences' in value && typeof value.fillPreferences === 'function';
+}
+if (!hasPreferences(prefsModule)) throw new Error('missing preferences export');
+const {fillPreferences} = prefsModule;
 const window = new Adw.PreferencesWindow();
 const translated = ARGV[1] === 'ru';
-bindtextdomain('dash-suggestions', root.get_child('locale').get_path());
-const t = message => GLib.dgettext('dash-suggestions', message);
-function assert(condition, description) {
+bindtextdomain('dash-suggestions', required(root.get_child('locale').get_path(), 'missing locale path'));
+const t = (message: string) => GLib.dgettext('dash-suggestions', message);
+function assert(condition: unknown, description: string): void {
     if (!condition) throw new Error(description);
 }
-function* walk(widget) {
+function* walk(widget: Gtk.Widget): Generator<Gtk.Widget> {
     yield widget;
     for (let child = widget.get_first_child(); child; child = child.get_next_sibling())
         yield* walk(child);
 }
-function row(title, type) {
-    const result = [...walk(window)].find(widget => widget instanceof type && widget.title === t(title));
-    assert(result, 'missing row: ' + title);
-    return result;
+function row<T extends Adw.PreferencesRow>(title: string, type: abstract new (...args: never[]) => T): T {
+    for (const widget of walk(window)) {
+        if (widget instanceof type && widget.title === t(title)) return widget;
+    }
+    throw new Error('missing row: ' + title);
 }
 function settle() {
     const context = GLib.MainContext.default();
@@ -56,7 +68,7 @@ const generation = settings.get_uint('history-reset-generation');
 learn.active = false;
 settle();
 assert(!settings.get_boolean('learn-usage') && settings.get_uint('history-reset-generation') !== generation, 'learning opt-out invalidation');
-for (const [title, key] of [['Time and weekday', 'use-time-context'], ['Application context', 'use-app-context'], ['Consider notifications', 'use-notifications']]) {
+for (const [title, key] of [['Time and weekday', 'use-time-context'], ['Application context', 'use-app-context'], ['Consider notifications', 'use-notifications']] as const) {
     const toggle = row(title, Adw.SwitchRow);
     const before = settings.get_boolean(key);
     assert(toggle.active === before, 'initial toggle: ' + key);
@@ -65,8 +77,7 @@ for (const [title, key] of [['Time and weekday', 'use-time-context'], ['Applicat
     assert(settings.get_boolean(key) !== before, 'toggle writes settings: ' + key);
 }
 const reset = row('Clear learned history', Adw.ActionRow);
-const button = [...walk(reset)].find(widget => widget instanceof Gtk.Button && widget.label === t('Clear'));
-assert(button, 'reset button');
+const button = required([...walk(reset)].find((widget): widget is Gtk.Button => widget instanceof Gtk.Button && widget.label === t('Clear')), 'reset button');
 const beforeReset = settings.get_uint('history-reset-generation');
 button.emit('clicked');
 assert(settings.get_uint('history-reset-generation') !== beforeReset, 'clear history action');

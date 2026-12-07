@@ -10,6 +10,7 @@ COPY geometry.js /opt/dash-test/geometry.js
 COPY small-monitor.sh /opt/dash-test/small-monitor.sh
 RUN chmod 0755 /opt/dash-test/small-monitor.sh
 COPY performance.js /opt/dash-test/performance.js
+COPY native-fixture.js /opt/dash-test/native-fixture.js
 COPY smoke.js /opt/dash-test/smoke.js
 COPY run.sh /opt/dash-test/run.sh
 COPY entrypoint.sh /opt/dash-test/entrypoint.sh
