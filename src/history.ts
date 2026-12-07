@@ -9,16 +9,25 @@ const BUCKETS_PER_DAY = 24 / HOURS_PER_BUCKET;
 export const HISTORY_BUCKET_COUNT = 7 * BUCKETS_PER_DAY;
 export const HISTORY_ID_LIMIT = 512;
 const BUCKET_COUNT = HISTORY_BUCKET_COUNT;
+export const AFFINITY_LIMIT = 4;
+export type Affinity = readonly [string, number];
 
 export interface TimeContext {
   readonly weekday: number; // 0 = Sunday, local calendar day
   readonly hour: number; // 0..23, local time
 }
 
+export interface UsageContext extends TimeContext {
+  readonly previousApp?: string | null;
+  readonly runningApps?: readonly string[];
+}
+
 export interface AppAggregate {
   readonly lastUsedAt: number;
   readonly frequency: number;
   readonly buckets: readonly number[];
+  readonly transitions?: readonly Affinity[];
+  readonly running?: readonly Affinity[];
 }
 
 function validTime(now: number): boolean {
@@ -35,13 +44,46 @@ function decay(age: number): number {
   return 2 ** (-age / HISTORY_HALF_LIFE_MS);
 }
 
+function validRelated(id: string, target: string): boolean {
+  return id.length > 0 && id.length <= HISTORY_ID_LIMIT && id !== target;
+}
+
+function updateAffinity(old: readonly Affinity[] | undefined, ids: readonly string[], factor: number): Affinity[] {
+  const counts = new Map((old ?? []).map(([id, count]) => [id, count * factor]));
+  for (const id of ids) {
+    if (!counts.has(id) && counts.size >= AFFINITY_LIMIT) {
+      const weakest = [...counts].toSorted((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1))[0];
+      if (weakest !== undefined) counts.delete(weakest[0]);
+    }
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return [...counts];
+}
+
+function matchingAffinity(values: readonly Affinity[] | undefined, ids: ReadonlySet<string>): number {
+  let best = 0;
+  for (const [id, count] of values ?? []) {
+    if (ids.has(id)) best = Math.max(best, count);
+  }
+  return best;
+}
+
+function copyAggregate(aggregate: AppAggregate): AppAggregate {
+  return {
+    ...aggregate,
+    buckets: [...aggregate.buckets],
+    transitions: (aggregate.transitions ?? []).map(([id, count]) => [id, count]),
+    running: (aggregate.running ?? []).map(([id, count]) => [id, count]),
+  };
+}
+
 // Bounded aggregate model, no Shell dependencies, timers, raw event logs or I/O.
 // The caller supplies only qualified activations and the local calendar context.
 export class UsageModel {
   private readonly apps = new Map<string, AppAggregate>();
   private latestTime = 0;
 
-  record(id: string, now: number, context: TimeContext): boolean {
+  record(id: string, now: number, context: UsageContext): boolean {
     const index = bucketIndex(context);
     if (id.length === 0 || id.length > HISTORY_ID_LIMIT || index === null || !validTime(now) || now < this.latestTime) return false;
     this.latestTime = now;
@@ -50,11 +92,18 @@ export class UsageModel {
     const factor = previous === undefined ? 0 : decay(now - previous.lastUsedAt);
     const buckets = Array.from({ length: BUCKET_COUNT }, (_, i) =>
       (previous?.buckets[i] ?? 0) * factor + (i === index ? 1 : 0));
+    const previousId = context.previousApp;
+    const transitions = previousId !== null && previousId !== undefined && validRelated(previousId, id)
+      ? [previousId] : [];
+    const running = [...new Set(context.runningApps ?? [])].filter((app) => validRelated(app, id))
+      .toSorted().slice(0, AFFINITY_LIMIT);
     this.apps.delete(id);
     this.apps.set(id, {
       lastUsedAt: now,
       frequency: (previous?.frequency ?? 0) * factor + 1,
       buckets,
+      transitions: updateAffinity(previous?.transitions, transitions, factor),
+      running: updateAffinity(previous?.running, running, factor),
     });
     // The map is in activation order, so oldest entries are evicted first.
     if (this.apps.size > HISTORY_APP_LIMIT) {
@@ -64,11 +113,13 @@ export class UsageModel {
     return true;
   }
 
-  snapshot(now: number, context: TimeContext): ReadonlyMap<string, UsageHistory> {
+  snapshot(now: number, context: UsageContext): ReadonlyMap<string, UsageHistory> {
     const result = new Map<string, UsageHistory>();
     const index = bucketIndex(context);
     if (index === null || !validTime(now) || now < this.latestTime) return result;
     const timeSlot = index % BUCKETS_PER_DAY;
+    const previous = new Set(context.previousApp ? [context.previousApp] : []);
+    const running = new Set(context.runningApps ?? []);
     for (const [id, aggregate] of this.apps) {
       const age = now - aggregate.lastUsedAt;
       if (age > HISTORY_TTL_MS) continue;
@@ -85,6 +136,8 @@ export class UsageModel {
         lastUsedAt: aggregate.lastUsedAt,
         frequency: aggregate.frequency * factor,
         contextFrequency: (0.5 * joint + 0.3 * hourCount + 0.2 * dayCount) * factor,
+        transitionFrequency: matchingAffinity(aggregate.transitions, previous) * factor,
+        runningFrequency: matchingAffinity(aggregate.running, running) * factor,
       });
     }
     return result;
@@ -103,7 +156,7 @@ export class UsageModel {
     if (!validTime(now) || now < this.latestTime) return result;
     for (const [id, aggregate] of this.apps) {
       if (now - aggregate.lastUsedAt <= HISTORY_TTL_MS) {
-        result.set(id, { ...aggregate, buckets: [...aggregate.buckets] });
+        result.set(id, copyAggregate(aggregate));
       }
     }
     return result;
@@ -114,7 +167,7 @@ export class UsageModel {
     const model = new UsageModel();
     for (const [id, aggregate] of [...entries].toSorted((a, b) => a[1].lastUsedAt - b[1].lastUsedAt)
       .slice(-HISTORY_APP_LIMIT)) {
-      model.apps.set(id, { ...aggregate, buckets: [...aggregate.buckets] });
+      model.apps.set(id, copyAggregate(aggregate));
       model.latestTime = Math.max(model.latestTime, aggregate.lastUsedAt);
     }
     return model;

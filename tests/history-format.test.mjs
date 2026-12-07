@@ -44,7 +44,7 @@ test("rejects corrupt documents, unsupported versions and duplicate IDs", () => 
   const doc = JSON.parse(new TextDecoder().decode(encodeHistory(model(), 4, now)));
   assert.equal(decode(new Uint8Array([255])), null);
   assert.equal(decode(new Uint8Array(MAX_HISTORY_BYTES + 1)), null);
-  assert.equal(decode(encode({ ...doc, version: 2 })), null);
+  assert.equal(decode(encode({ ...doc, version: 999 })), null);
   assert.equal(decode(encode({ ...doc, entries: [doc.entries[0], doc.entries[0]] })), null);
   assert.equal(decode(encode({ ...doc, entries: Array(HISTORY_APP_LIMIT + 1).fill(doc.entries[0]) })), null);
   for (const invalid of [
@@ -71,4 +71,21 @@ test("bounds and invalid metadata are respected at encoding", () => {
   assert.equal(encodeHistory(m, 4, NaN), null);
   assert.equal(m.record("x".repeat(513), now, context), false);
   assert.ok(encodeHistory(m, 4, now).byteLength <= MAX_HISTORY_BYTES);
+});
+
+test("v1 documents still restore base evidence; v2 preserves eligible affinities", () => {
+  const m = model();
+  m.record("b.desktop", now, { ...context, previousApp: "a.desktop", runningApps: ["a.desktop", "other.desktop"] });
+  const bytes = encodeHistory(m, 4, now);
+  const ctx = { ...context, previousApp: "a.desktop", runningApps: ["a.desktop"] };
+  const restored = decode(bytes, 4, id => id !== "other.desktop");
+  assert.equal(restored.snapshot(now, ctx).get("b.desktop").transitionFrequency, 1);
+  assert.equal(restored.snapshot(now, ctx).get("b.desktop").runningFrequency, 1);
+  const old = JSON.parse(new TextDecoder().decode(bytes));
+  old.version = 1;
+  for (const entry of old.entries) { delete entry.transitions; delete entry.running; }
+  assert.equal(decode(encode(old)).snapshot(now, ctx).get("b.desktop").transitionFrequency, 0);
+  const doc = JSON.parse(new TextDecoder().decode(bytes));
+  doc.entries.find(entry => entry.id === "b.desktop").transitions = [["a.desktop", 999999]];
+  assert.equal(decode(encode(doc)), null);
 });
