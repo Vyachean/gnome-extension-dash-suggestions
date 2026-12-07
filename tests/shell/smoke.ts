@@ -231,7 +231,7 @@ async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
         const live = new MessageTray.Source({});
         Object.assign(live, {app});
         sources.push(live);
-        Main.messageTray.addNotification(live);
+        Main.messageTray.add(live);
         const liveNotification = addNotification(live);
         await until(() => ids().includes(appId), 'notification-only recommendation');
         settings.set_strv('excluded-apps', [appId]);
@@ -368,7 +368,7 @@ export async function run() {
             await until(() => equalIds(ids(), [...expected, id('delta')]), 'pin does not duplicate app');
             const unpinIcon = iconFor(id('alpha'));
             const unpinMenu = openMenu(unpinIcon);
-            unfavoriteAction(pinMenu).activate(null);
+            favoriteAction(unpinMenu).activate(null);
             unpinIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'unpin through native menu');
             await until(() => equalIds(ids(), expected), 'unpin restores suggestions');
