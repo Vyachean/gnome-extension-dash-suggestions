@@ -40,12 +40,12 @@ async function nextOverview(predicate: () => boolean, description: string): Prom
 
 function assertMarkers(wanted: readonly string[]): void {
     const found: string[] = [];
-    for (const {id, app, icon, item, marker} of markerEntries()) {
+    for (const {id: appId, app, icon, item, marker} of markerEntries()) {
         if (marker === undefined) {
             assert(icon.accessible_name === app.get_name(), 'ordinary tooltip altered');
             continue;
         }
-        found.push(id);
+        found.push(appId);
         assert(!marker.reactive && !marker.can_focus, 'marker intercepts native interaction');
         assert(icon.accessible_name !== app.get_name() &&
             icon.accessible_name?.startsWith(app.get_name()), 'recommendation label absent');
