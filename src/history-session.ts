@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 import { UsageModel, type UsageContext } from "./history.js";
 import { decodeHistory, encodeHistory } from "./history-format.js";
 import type { UsageHistory } from "./recommendations.js";

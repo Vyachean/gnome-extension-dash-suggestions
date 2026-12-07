@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 import Gio from "gi://Gio";
 import GLib from "gi://GLib";
 import { MAX_HISTORY_BYTES } from "./history-format.js";

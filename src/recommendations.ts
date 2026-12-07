@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 // Pure recommendation policy. All time and observations are explicit inputs.
 export interface UsageHistory {
   readonly frequency: number;

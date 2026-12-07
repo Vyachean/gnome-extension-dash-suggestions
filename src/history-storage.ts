@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 // Serializes file operations across reset, restore and save. The caller owns
 // the opt-in policy and coalescing timer; this class never schedules a timer.
 export interface HistoryFile {

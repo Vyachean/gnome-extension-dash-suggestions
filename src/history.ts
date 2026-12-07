@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 import type { UsageHistory } from "./recommendations.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
