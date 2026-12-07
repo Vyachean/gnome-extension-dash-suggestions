@@ -173,7 +173,9 @@ async function checkFocusCollector() {
     await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'overview hidden');
     const collector = observeFocus(appId => accepted.push(appId), () => allowed, () => true);
     try {
+        print('DASH_TEST_STAGE focus-create-window');
         await Scripting.createTestWindow({width: 320, height: 240});
+        print('DASH_TEST_STAGE focus-wait-window');
         await Scripting.waitTestWindows();
         await until(() => tracker.focus_app !== null && global.display.focus_window !== null, 'real test window focus');
         const appId = required(tracker.focus_app, 'missing focus app').get_id();
@@ -196,6 +198,7 @@ async function checkFocusCollector() {
         print('DASH_SUGGESTIONS_FOCUS_OK');
     } finally {
         collector.dispose();
+        print('DASH_TEST_STAGE focus-destroy-window');
         await Scripting.destroyTestWindows();
         await until(() => global.display.focus_window === null, 'test window removed');
     }
@@ -279,7 +282,9 @@ async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
 export async function run() {
     await until(() => state() === ACTIVE, 'initial extension activation');
     await toggle(false);
+    print('DASH_TEST_STAGE storage');
     await checkStorage();
+    print('DASH_TEST_STAGE focus');
     await checkFocusCollector();
 
     const system = Shell.AppSystem.get_default();
@@ -461,18 +466,22 @@ export async function run() {
                 'Favorites changed after disabling');
         };
         // Both cycles operate on the same native session and must run in sequence.
+        print('DASH_TEST_STAGE lifecycle-first');
         await runCycle(0);
+        print('DASH_TEST_STAGE lifecycle-second');
         await runCycle(1);
         // Same process and fixture, baseline -> enabled -> disabled. No
         // wall-time thresholds on shared CI; enforce deterministic no-polling
         // and coalescing invariants, record numerical results for review.
         const reads = () => usageReads;
+        print('DASH_TEST_STAGE performance-baseline');
         await measurePhase('baseline', reads, until, () => equalIds(ids(), [pinned]));
         await toggle(true);
         await until(() => equalIds(ids(), expected), 'performance enabled');
         settings.set_boolean('learn-usage', true);
         settings.set_boolean('use-notifications', true);
         await Scripting.sleep(300);
+        print('DASH_TEST_STAGE performance-enabled');
         await measurePhase('enabled', reads, until, () => equalIds(ids(), expected));
 
         // Actual native icon activation launches an installed fixture desktop
@@ -490,6 +499,7 @@ export async function run() {
         settings.set_boolean('learn-usage', false);
         settings.set_boolean('use-notifications', false);
         await toggle(false);
+        print('DASH_TEST_STAGE performance-disabled');
         await measurePhase('disabled-again', reads, until, () => equalIds(ids(), [pinned]));
         assert(queueRedisplay() === originalQueue, 'performance cleanup restores queue');
         print('DASH_SUGGESTIONS_PERFORMANCE_OK');
