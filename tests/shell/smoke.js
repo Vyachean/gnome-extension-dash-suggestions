@@ -74,6 +74,9 @@ function equalIds(actual, wanted) {
 async function nextOverview(predicate, description) {
     Main.overview.hide();
     await until(() => !Main.overview.visible && !Main.overview.animationInProgress, description + ': hidden');
+    // Allow the queued idle to commit even when the predicate already
+    // matched the previous set (for example after a settings-only change).
+    await Scripting.sleep(100);
     await until(predicate, description + ': committed while hidden');
     Main.overview.show();
     await until(() => Main.overview.visible && !Main.overview.animationInProgress, description + ': shown');
@@ -340,6 +343,8 @@ export async function run() {
                 return [apps[0], apps[4], apps[1], apps[2], apps[3]];
             };
             const beforeRanking = usageReads;
+            const originalItems = Main.overview.dash._box.get_children()
+                .filter(actor => !actor.animatingOut && actor.child?._delegate?.app);
             Main.overview.dash._queueRedisplay();
             await Scripting.sleep(300);
             assert(equalIds(ids(), expected), 'hover must not change recommendation slots');
@@ -356,6 +361,8 @@ export async function run() {
             await Scripting.sleep(300);
             assert(equalIds(ids(), expected), 'ending interaction must not commit visible ranking');
             assert(usageReads === beforeRanking, 'visible redisplay queried ranking');
+            assert(originalItems.every(item => Main.overview.dash._box.get_children().includes(item) &&
+                !item.animatingOut), 'visible rank update recreated a native launcher');
             await nextOverview(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
                 'stronger challenger replaces gamma in its slot');
             usage.get_most_used = normalUsage;

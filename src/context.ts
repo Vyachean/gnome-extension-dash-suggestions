@@ -64,10 +64,10 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
     filterAllowed: (apps) => {
       if (!privacy.get_boolean("remember-app-usage")) return [];
       const excluded = new Set(settings.get_strv("excluded-apps"));
-      return apps.filter((app) => {
+      return apps.flatMap((app) => {
         const id = app.get_id();
         const installed = appSystem.lookup_app(id);
-        return !excluded.has(id) && installed !== null && permitted(installed);
+        return !excluded.has(id) && installed !== null && permitted(installed) ? [installed] : [];
       });
     },
     select: (count, displayed, previousIds) => {

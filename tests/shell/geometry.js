@@ -20,6 +20,15 @@ const until = async (predicate, message) => {
 const ids = () => Main.overview.dash._box.get_children()
     .filter(actor => !actor.animatingOut)
     .map(actor => actor.child?._delegate?.app?.get_id()).filter(Boolean);
+async function nextOverview(predicate, message) {
+    Main.overview.hide();
+    await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'overview not hidden');
+    await Scripting.sleep(100);
+    await until(predicate, message + ' (hidden)');
+    Main.overview.show();
+    await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'overview not shown');
+    await until(predicate, message + ' (shown)');
+}
 export async function run() {
     const extension = Main.extensionManager.lookup(UUID);
     await until(() => extension?.state === ExtensionState.ACTIVE, 'extension not active');
@@ -47,12 +56,16 @@ export async function run() {
         global.settings.set_strv('favorite-apps', pinned);
         favorites.reload();
         settings.set_uint('recommendation-count', 3);
+        // Ensure the initial monitor allocation is established, then commit
+        // the deterministic fixture at the next hidden boundary.
         Main.overview.show();
         await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'overview not shown');
-        await until(() => ids().length === pinned.length + 3 &&
+        await nextOverview(() => ids().length === pinned.length + 3 &&
             pinned.every((id, i) => ids()[i] === id), 'three recommendations not visible');
         settings.set_uint('recommendation-count', 4294967295);
-        await until(() => ids().length > pinned.length + 3, 'large count did not expand');
+        await Scripting.sleep(300);
+        assert(ids().length === pinned.length + 3, 'count expansion changed visible Dash');
+        await nextOverview(() => ids().length > pinned.length + 3, 'large count did not expand');
         await Scripting.waitLeisure();
         const shown = ids();
         const dash = Main.overview.dash;
@@ -87,6 +100,29 @@ export async function run() {
         assert(x >= monitor.x - 1 && x + w <= monitor.x + monitor.width + 1, 'dash overflows monitor');
         assert(shown.length < pinned.length + candidates.length, 'all oversized candidates displayed');
         assert(icons.length === shown.length, 'unexpected texture count');
+        for (const item of dash._box.get_children()) {
+            if (item.animatingOut || !item.child?._delegate?.app) continue;
+            const appId = item.child._delegate.app.get_id();
+            const markers = item.get_children().filter(child => child.name === 'dash-suggestions-marker');
+            assert(markers.length === Number(candidates.includes(appId)), 'incorrect marker at small icon size');
+            if (markers.length === 0) continue;
+            const marker = markers[0];
+            const [left, top] = marker.get_transformed_position();
+            const [width, height] = marker.get_transformed_size();
+            const [itemX, itemY] = item.get_transformed_position();
+            const [itemW, itemH] = item.get_transformed_size();
+            assert(width > 0 && height > 0 && left >= itemX - 1 && top >= itemY - 1 &&
+                left + width <= itemX + itemW + 1 && top + height <= itemY + itemH + 1,
+            'marker clipped or outside native item');
+            const preferred = item.get_preferred_size();
+            marker.hide();
+            try {
+                assert(JSON.stringify(item.get_preferred_size()) === JSON.stringify(preferred),
+                    'marker changes minimum-size item geometry');
+            } finally {
+                marker.show();
+            }
+        }
         assert(icons.every(icon => Number.isFinite(icon.left + icon.width) &&
             icon.width >= 15 && icon.left >= boxX - 1 && icon.right <= boxX + boxWidth + 1),
         'app icon clipped or smaller than native minimum');
@@ -95,7 +131,7 @@ export async function run() {
             'Show Apps outside monitor');
         assert(JSON.stringify(global.settings.get_strv('favorite-apps')) === JSON.stringify(pinned), 'favorites mutated');
         settings.set_uint('recommendation-count', 3);
-        await until(() => ids().length === pinned.length + 3, 'requested count restore failed');
+        await nextOverview(() => ids().length === pinned.length + 3, 'requested count restore failed');
         assert(Main.extensionManager.disableExtension(UUID), 'disable failed');
         await until(() => JSON.stringify(ids()) === JSON.stringify(pinned), 'cleanup failed');
         print('DASH_SUGGESTIONS_GEOMETRY_OK');

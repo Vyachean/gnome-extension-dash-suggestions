@@ -258,16 +258,21 @@ export class NativeDashController<App extends Application> {
       // A recommendation that starts running remains at its projected slot
       // until hidden reconciliation. Native favorites always take precedence.
       const candidates = committed.filter((app) => !realSet.has(app.get_id()));
-      const outside = new Set(displayed);
-      for (const app of candidates) outside.delete(app.get_id());
-      const count = candidates.length === 0 ? 0 : availableCount(actor, outside.size, candidates.length);
-      const suggestions = candidates.slice(0, count);
+      // A running app consumes a native slot whether projected or not.
+      // Only non-running recommendations consume additional capacity.
+      let budget = candidates.length === 0 ? 0 : availableCount(actor, displayed.size, candidates.length);
+      const suggestions = candidates.filter((app) => {
+        if (displayed.has(app.get_id())) return true;
+        if (budget === 0) return false;
+        budget -= 1;
+        return true;
+      });
       const projectedIds = [...realIds, ...suggestions.map((app) => app.get_id())];
       const projectedSet = new Set(projectedIds);
       const expected = [...projectedIds, ...[...displayed].filter((id) => !projectedSet.has(id))];
 
       if (suggestions.length === 0) originalRedisplay.call(dash);
-      else withProjectedFavorites(favorites, suggestions, count,
+      else withProjectedFavorites(favorites, suggestions, suggestions.length,
         () => originalRedisplay.call(dash));
       // Only correct the native multi-item diff when the recommendation
       // projection is active and invisible. Never manually move visible icons.
@@ -314,8 +319,8 @@ export class NativeDashController<App extends Application> {
       cancel();
       for (const signal of overviewSignals) Main.overview.disconnect(signal);
       unsubscribe?.();
-      if (!destroyed) markers.clear();
       if (!destroyed) {
+        markers.clear();
         if (destroySignal !== 0) actor.disconnect(destroySignal);
         if (dash[QUEUE_REDISPLAY] === schedule) {
           if (descriptor === undefined) {
