@@ -5,7 +5,7 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
-import {ACTIVE, assert, required, method, extensionSettings, extension, favorites as nativeFavorites, dash as nativeDash, ids, iconEntries, textureOf, actorProperty} from './native-fixture.js';
+import {ACTIVE, assert, required, method, extensionSettings, extension, favorites as nativeFavorites, dash as nativeDash, ids, iconEntries, textureGeometry, actorProperty} from './native-fixture.js';
 export const METRICS = {};
 const UUID = 'dash-suggestions@vyachean.github.io';
 const until = async (predicate: () => boolean, message: string) => {
@@ -67,9 +67,7 @@ export async function run() {
         const [showX] = actorProperty(dash, '_showAppsIcon').get_transformed_position();
         const [showWidth] = actorProperty(dash, '_showAppsIcon').get_transformed_size();
         const icons = iconEntries().map(({id, icon}) => {
-                const texture = textureOf(icon);
-                const [left] = texture.get_transformed_position();
-                const [width] = texture.get_transformed_size();
+                const {left, width} = textureGeometry(icon);
                 return {id, left, width, right: left + width};
             }).toSorted((a, b) => a.left - b.left);
         print('DASH_SUGGESTIONS_GEOMETRY ' + JSON.stringify({

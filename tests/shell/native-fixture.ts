@@ -89,10 +89,13 @@ export function iconFor(id: string): NativeIcon {
     return required(iconEntries().find(entry => entry.id === id), 'missing icon: ' + id).icon;
 }
 
-export function textureOf(icon: NativeIcon): Clutter.Actor {
+export function textureGeometry(icon: NativeIcon): {left: number; width: number} {
     if (!('icon' in icon) || typeof icon.icon !== 'object' || icon.icon === null)
         throw new Error('missing native base icon');
-    return actorProperty(icon.icon, 'icon');
+    const texture = actorProperty(icon.icon, 'icon');
+    const [left] = texture.get_transformed_position();
+    const [width] = texture.get_transformed_size();
+    return {left, width};
 }
 
 interface Menu {
