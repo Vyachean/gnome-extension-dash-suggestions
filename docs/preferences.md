@@ -1,0 +1,5 @@
+# Preferences validation
+
+The preferences entrypoint supplies the real extension settings and gettext function to a standalone native Adw UI builder. The CI container runs that same compiled builder with actual GTK4/libadwaita widgets, installed desktop entries, compiled schema, and in-memory GSettings under Xvfb; no Shell or settings mocks. The Shell integration remains separate and unchanged. The new test exercises bindings, zero and uint32 counts, learning opt-in/out, reset, context switches, excluded missing applications and external settings changes. It does not test the GNOME D-Bus preferences service or actual translated rendering yet.
+
+The time and app context switches affect ranking, not collection of aggregates; the master learning switch is the collection/privacy control. Both are on by default when learning is enabled. Turning either off restores the corresponding weight to base scoring; no history is lost. No new runtime dependency or periodic work. Additional CI packages are test-only. Pending: validate CI, translations, keyboard accessibility, release packaging and performance.
