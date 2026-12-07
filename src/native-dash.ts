@@ -232,6 +232,19 @@ export class NativeDashController<App extends Application> {
       });
     };
 
+    // Ranking notifications need no native redisplay while the committed
+    // set is visible. Only mandatory eligibility removals bypass that freeze.
+    const refresh = (): void => {
+      if (!active || destroyed) return;
+      if (!Main.overview.visible && !Main.overview.animationInProgress) {
+        schedule();
+      } else if (committed.length > 0 &&
+          (this.source.getRequestedCount() === 0 ||
+           this.source.filterAllowed(committed).length !== committed.length)) {
+        schedule();
+      }
+    };
+
     const dragBegin = (): void => { dragging = true; };
     const dragEnd = (): void => {
       dragging = false;
@@ -265,7 +278,7 @@ export class NativeDashController<App extends Application> {
       overviewSignals.push(Main.overview.connect("window-drag-begin", dragBegin));
       overviewSignals.push(Main.overview.connect("window-drag-end", dragEnd));
       overviewSignals.push(Main.overview.connect("window-drag-cancelled", dragEnd));
-      unsubscribe = this.source.subscribe(schedule);
+      unsubscribe = this.source.subscribe(refresh);
       destroySignal = actor.connect("destroy", () => {
         destroyed = true;
         this.disable();
