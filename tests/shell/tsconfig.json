@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "../../build-tests/shell",
+    "declaration": false
+  },
+  "include": [
+    "*.ts",
+    "../../src/ambient.d.ts"
+  ]
+}
