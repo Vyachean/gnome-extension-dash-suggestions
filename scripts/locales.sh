@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 # Extract the actual shipped UI calls from compiled JavaScript; TS is not
 # passed to the gettext JavaScript parser.
-xgettext --language=JavaScript --from-code=UTF-8 --keyword=_ --sort-output --output=build/messages.pot build/prefs-ui.js build/prefs-exclusions.js
+xgettext --language=JavaScript --from-code=UTF-8 --keyword=_ --sort-output --output=build/messages.pot build/prefs-ui.js build/prefs-exclusions.js build/native-dash.js
 rm -rf build/locale
 for catalog in po/*.po; do
   language="$(basename "$catalog" .po)"

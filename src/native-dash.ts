@@ -3,6 +3,7 @@
 import Clutter from "gi://Clutter";
 import GLib from "gi://GLib";
 import St from "gi://St";
+import { gettext as _ } from "resource:///org/gnome/shell/extensions/extension.js";
 import * as Dash from "resource:///org/gnome/shell/ui/dash.js";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import { type Application, type FavoriteReaders, withProjectedFavorites } from "./projection.js";
@@ -32,6 +33,7 @@ const MIN_ICON_SIZE = 16;
 const SEPARATOR = "_separator";
 type DashActor = InstanceType<typeof Dash.Dash>;
 type NativeIcon = InstanceType<typeof Dash.DashIcon>;
+type NativeItem = InstanceType<typeof Dash.DashItemContainer>;
 
 function boxOf(actor: DashActor): St.Widget | null {
   return BOX in actor && actor[BOX] instanceof St.Widget ? actor[BOX] : null;
@@ -42,6 +44,60 @@ function iconOf(item: Clutter.Actor): NativeIcon | null {
       !(item.child instanceof Dash.DashIcon)) return null;
   if ("animatingOut" in item && item.animatingOut) return null;
   return item.child;
+}
+
+// Only decorate extension-owned recommendations. DashItemContainer already
+// has a native BinLayout, so a small non-reactive label can overlap the icon
+// without wrapping/reparenting the button or touching its running indicator.
+class SuggestionMarkers {
+  private readonly marks = new Map<NativeItem, {
+    marker: St.Label;
+    name: string;
+    destroySignal: number;
+  }>();
+
+  sync(actor: DashActor, ids: ReadonlySet<string>): void {
+    const box = boxOf(actor);
+    if (box === null) { this.clear(); return; }
+    const wanted = new Map<NativeItem, string>();
+    for (const item of box.get_children()) {
+      if (!(item instanceof Dash.DashItemContainer)) continue;
+      const icon = iconOf(item);
+      if (icon === null) continue;
+      const app = Dash.Dash.getAppFromSource(icon);
+      if (app !== null && ids.has(app.get_id())) wanted.set(item, app.get_name());
+    }
+    for (const item of this.marks.keys()) if (!wanted.has(item)) this.remove(item);
+    for (const [item, name] of wanted) {
+      if (this.marks.has(item)) continue;
+      const marker = new St.Label({
+        name: "dash-suggestions-marker",
+        text: "✦",
+        style: "font-size: 9px; font-weight: bold; padding: 0;",
+        reactive: false,
+        can_focus: false,
+        x_align: Clutter.ActorAlign.END,
+        y_align: Clutter.ActorAlign.START,
+      });
+      const destroySignal = item.connect("destroy", () => { this.marks.delete(item); });
+      this.marks.set(item, { marker, name, destroySignal });
+      item.add_child(marker);
+      item.setLabelText(`${name} — ${_("Recommendation")}`);
+    }
+  }
+
+  private remove(item: NativeItem): void {
+    const mark = this.marks.get(item);
+    if (mark === undefined) return;
+    this.marks.delete(item);
+    item.disconnect(mark.destroySignal);
+    mark.marker.destroy();
+    item.setLabelText(mark.name);
+  }
+
+  clear(): void {
+    for (const item of this.marks.keys()) this.remove(item);
+  }
 }
 
 // Native redisplay inserts new actors before removing obsolete ones. When
@@ -160,6 +216,7 @@ export class NativeDashController<App extends Application> {
     let previousIds: readonly string[] = [];
     let committed: readonly App[] = [];
     let initialized = false;
+    const markers = new SuggestionMarkers();
 
     const cancel = (): void => {
       if (idle !== 0) {
@@ -215,6 +272,7 @@ export class NativeDashController<App extends Application> {
       // Only correct the native multi-item diff when the recommendation
       // projection is active and invisible. Never manually move visible icons.
       if (hidden && suggestions.length > 0) restoreOrder(actor, expected, projectedIds.length);
+      markers.sync(actor, new Set(suggestions.map((app) => app.get_id())));
     };
 
     const schedule = (): void => {
@@ -256,6 +314,7 @@ export class NativeDashController<App extends Application> {
       cancel();
       for (const signal of overviewSignals) Main.overview.disconnect(signal);
       unsubscribe?.();
+      if (!destroyed) markers.clear();
       if (!destroyed) {
         if (destroySignal !== 0) actor.disconnect(destroySignal);
         if (dash[QUEUE_REDISPLAY] === schedule) {

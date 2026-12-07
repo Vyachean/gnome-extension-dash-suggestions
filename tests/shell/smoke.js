@@ -39,6 +39,34 @@ function ids() {
         .filter(Boolean);
 }
 
+function assertMarkers(wanted) {
+    const found = [];
+    for (const item of Main.overview.dash._box.get_children()) {
+        if (item.animatingOut) continue;
+        const app = item.child?._delegate?.app;
+        if (!app) continue;
+        const markers = item.get_children().filter(child => child.name === 'dash-suggestions-marker');
+        assert(markers.length <= 1, 'duplicate recommendation marker');
+        if (markers.length === 0) {
+            assert(item.child.accessible_name === app.get_name(), 'ordinary tooltip altered');
+            continue;
+        }
+        const marker = markers[0];
+        found.push(app.get_id());
+        assert(!marker.reactive && !marker.can_focus, 'marker intercepts native interaction');
+        assert(item.child.accessible_name !== app.get_name() &&
+            item.child.accessible_name.startsWith(app.get_name()), 'recommendation label absent');
+        const withMarker = item.get_preferred_size();
+        marker.hide();
+        try {
+            assert(equalIds(item.get_preferred_size(), withMarker), 'marker affects preferred size');
+        } finally {
+            marker.show();
+        }
+    }
+    assert(equalIds(found, wanted), 'incorrect recommendation markers: ' + JSON.stringify(found));
+}
+
 function equalIds(actual, wanted) {
     return JSON.stringify(actual) === JSON.stringify(wanted);
 }
@@ -279,6 +307,8 @@ export async function run() {
         for (let cycle = 0; cycle < 2; cycle++) {
             await toggle(true);
             await until(() => equalIds(ids(), expected), 'recommendations: ' + JSON.stringify(ids()));
+            await Scripting.sleep(300);
+            assertMarkers(expected.slice(1));
             assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]),
                 'Extension wrote favorite-apps');
             assert(equalIds(favorites.getFavorites().map(app => app.get_id()), [pinned]),
@@ -350,6 +380,8 @@ export async function run() {
             pinIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned, id('alpha')]), 'pin suggested app through menu');
             await until(() => equalIds(ids(), expected), 'pin does not duplicate app or refill a visible slot');
+            await Scripting.sleep(300);
+            assertMarkers([id('beta'), id('gamma')]);
             const unpinIcon = Main.overview.dash._box.get_children()
                 .find(actor => !actor.animatingOut && actor.child?._delegate?.app?.get_id() === id('alpha')).child;
             unpinIcon.popupMenu();
@@ -357,6 +389,8 @@ export async function run() {
             unpinIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'unpin through native menu');
             await until(() => equalIds(ids(), expected), 'unpin restores suggestions');
+            await Scripting.sleep(300);
+            assertMarkers(expected.slice(1));
 
             // Native drag/drop target methods, with real Shell.App and actor.
             // This exercises the actual index calculation and scheduled favorite
@@ -398,6 +432,7 @@ export async function run() {
 
             await toggle(false);
             await until(() => equalIds(ids(), [pinned]), 'recommendation cleanup');
+            assertMarkers([]);
             assert(Main.overview.dash._queueRedisplay === originalQueue,
                 'Native queue hook not restored');
             assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]),

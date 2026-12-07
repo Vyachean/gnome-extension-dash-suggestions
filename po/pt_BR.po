@@ -69,3 +69,6 @@ msgstr "Nunca recomendar"
 
 msgid "Excluded apps can still appear as favorites or running apps. This does not delete usage history."
 msgstr "Aplicativos excluídos ainda podem aparecer como favoritos ou em execução. Isso não exclui o histórico de uso."
+
+msgid "Recommendation"
+msgstr "Recomendação"
