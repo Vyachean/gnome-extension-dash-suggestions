@@ -122,7 +122,7 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
             if (learningAllowed()) session.flush().catch(report);
             return GLib.SOURCE_REMOVE;
           });
-        }, canLearn, permitted);
+        }, canLearn, permitted, () => session.forgetPrevious());
         disconnects.push(collector.dispose);
         const reconcileNotifications = (): void => {
           if (notificationAllowed()) {

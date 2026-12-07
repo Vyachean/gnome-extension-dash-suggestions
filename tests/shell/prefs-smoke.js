@@ -78,6 +78,13 @@ assert(!settings.get_strv('excluded-apps').includes('removed-test.desktop'), 're
 settings.set_strv('excluded-apps', ['removed-test.desktop']);
 settle();
 assert(excluded.active, 'external exclusion setting sync');
+settings.set_strv('excluded-apps', ['external-missing.desktop']);
+settle();
+const external = row('external-missing.desktop', Adw.SwitchRow);
+assert(external.active && !excluded.active, 'new missing exclusion appears without reopening');
+external.active = false;
+settle();
+assert(settings.get_strv('excluded-apps').length === 0, 'remove externally added missing exclusion');
 window.close();
 settle();
 print(translated ? 'DASH_SUGGESTIONS_TRANSLATION_OK' : 'DASH_SUGGESTIONS_PREFS_OK');

@@ -94,3 +94,14 @@ test("previous activation is session-local and expires after 30 minutes", async 
   session.forgetPrevious();
   assert.equal(session.snapshot(now, context).get("b").transitionFrequency, 0);
 });
+
+test("interrupted context never creates a transition across the boundary", async () => {
+  const { create } = fixture();
+  const session = create();
+  await session.open(1);
+  session.record("before", now - 1000, context);
+  session.forgetPrevious();
+  session.record("after", now, context);
+  session.record("before", now + 1000, context);
+  assert.equal(session.snapshot(now + 1000, context).get("after").transitionFrequency, 0);
+});
