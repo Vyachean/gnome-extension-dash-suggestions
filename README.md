@@ -8,7 +8,7 @@ Local, adaptive application suggestions for the stock GNOME Dash, inspired by Pi
 
 Use [ExtStream](https://github.com/Vyachean/extstream) as the recommended release manager. Dash Suggestions publishes standard GNOME extension ZIPs in [GitHub Releases](https://github.com/Vyachean/gnome-extension-dash-suggestions/releases), with a stable UUID and asset name.
 
-Use ExtStream 1.0.0 or later (see its [releases](https://github.com/Vyachean/extstream/releases) for availability). The older 0.1.0 preview cannot install or update extensions.
+Use [ExtStream 1.0.0](https://github.com/Vyachean/extstream/releases/tag/v1.0.0) or later. The older 0.1.0 preview cannot install or update extensions.
 
 Install ExtStream following its own documentation, then register this source:
 
