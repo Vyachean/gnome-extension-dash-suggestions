@@ -61,6 +61,15 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
     ]),
     getRequestedCount: () => privacy.get_boolean("remember-app-usage")
       ? settings.get_uint("recommendation-count") : 0,
+    filterAllowed: (apps) => {
+      if (!privacy.get_boolean("remember-app-usage")) return [];
+      const excluded = new Set(settings.get_strv("excluded-apps"));
+      return apps.filter((app) => {
+        const id = app.get_id();
+        const installed = appSystem.lookup_app(id);
+        return !excluded.has(id) && installed !== null && permitted(installed);
+      });
+    },
     select: (count, displayed, previousIds) => {
       if (count <= 0 || !privacy.get_boolean("remember-app-usage")) return [];
       const usage = Shell.AppUsage.get_default().get_most_used();
