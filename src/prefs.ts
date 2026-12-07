@@ -3,6 +3,8 @@ import Gio from "gi://Gio";
 import Gtk from "gi://Gtk";
 import { ExtensionPreferences, gettext as _ } from "resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js";
 
+import { exclusionsPage } from "./prefs-exclusions.js";
+
 type PreferencesWindow = Parameters<ExtensionPreferences["fillPreferencesWindow"]>[0];
 
 export default class DashSuggestionsPreferences extends ExtensionPreferences {
@@ -47,6 +49,13 @@ export default class DashSuggestionsPreferences extends ExtensionPreferences {
     privacy.add(reset);
     page.add(privacy);
     window.add(page);
+    const exclusions = exclusionsPage(settings);
+    window.add(exclusions.page);
+    window.search_enabled = true;
+    window.connect("close-request", () => {
+      exclusions.dispose();
+      return false;
+    });
     return Promise.resolve();
   }
 }

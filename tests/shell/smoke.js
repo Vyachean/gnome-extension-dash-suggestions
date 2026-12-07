@@ -190,6 +190,10 @@ async function checkNotifications(settings, app) {
         Main.messageTray.add(live);
         const liveNotification = add(live);
         await until(() => ids().includes(appId), 'notification-only recommendation');
+        settings.set_strv('excluded-apps', [appId]);
+        await until(() => !ids().includes(appId), 'exclude notification-only candidate');
+        settings.set_strv('excluded-apps', []);
+        await until(() => ids().includes(appId), 'restore notification-only candidate');
         settings.set_boolean('use-notifications', false);
         await until(() => !ids().includes(appId), 'notification opt-out');
         settings.set_boolean('use-notifications', true);
@@ -232,6 +236,7 @@ export async function run() {
     const originalLearn = settings.get_boolean('learn-usage');
     const originalReset = settings.get_uint('history-reset-generation');
     const originalNotifications = settings.get_boolean('use-notifications');
+    const originalExclusions = settings.get_strv('excluded-apps');
 
     // Fixture inputs only: real Shell.App, native Dash and lifecycle remain unmocked.
     // No AccountsService/usage history dependency in the disposable container.
@@ -245,6 +250,7 @@ export async function run() {
     try {
         settings.set_boolean('learn-usage', false);
         settings.set_boolean('use-notifications', false);
+        settings.set_strv('excluded-apps', []);
         settings.set_uint('recommendation-count', 3);
         privacy.set_boolean('remember-app-usage', true);
         global.settings.set_strv('favorite-apps', [pinned]);
@@ -284,6 +290,11 @@ export async function run() {
                 settings.set_uint('recommendation-count', 3);
                 await until(() => equalIds(ids(), expected), 'restore notification fixture');
             }
+            settings.set_strv('excluded-apps', [pinned, id('alpha'), id('alpha')]);
+            await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma'), id('delta')]), 'exclude suggestion but preserve pinned');
+            assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'exclusion modified favorites');
+            settings.set_strv('excluded-apps', []);
+            await until(() => equalIds(ids(), expected), 'restore excluded recommendation');
             const beforeDisabled = usageReads;
             settings.set_uint('recommendation-count', 0);
             await until(() => equalIds(ids(), [pinned]), 'count zero');
@@ -320,6 +331,7 @@ export async function run() {
         settings.set_boolean('learn-usage', originalLearn);
         settings.set_uint('history-reset-generation', originalReset);
         settings.set_boolean('use-notifications', originalNotifications);
+        settings.set_strv('excluded-apps', originalExclusions);
         privacy.set_boolean('remember-app-usage', originalPrivacy);
         favorites.reload();
         Main.overview.hide();

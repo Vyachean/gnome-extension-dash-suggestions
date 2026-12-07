@@ -1,0 +1,55 @@
+import Adw from "gi://Adw";
+import Gio from "gi://Gio";
+import { gettext as _ } from "resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js";
+
+interface AppChoice {
+  readonly id: string;
+  readonly name: string;
+}
+
+function choices(excluded: readonly string[]): AppChoice[] {
+  const apps = new Map<string, string>();
+  for (const app of Gio.AppInfo.get_all()) {
+    const id = app.get_id();
+    if (id !== null && id.length > 0 && app.should_show()) apps.set(id, app.get_display_name());
+  }
+  // Preserve access to saved exclusions even after an application is removed.
+  for (const id of excluded) if (!apps.has(id)) apps.set(id, id);
+  return [...apps].map(([id, name]) => ({ id, name }))
+    .toSorted((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+}
+
+export function exclusionsPage(settings: Gio.Settings): { page: Adw.PreferencesPage; dispose: () => void } {
+  const page = new Adw.PreferencesPage({ title: _("Excluded apps"), icon_name: "view-app-grid-symbolic" });
+  const group = new Adw.PreferencesGroup({
+    title: _("Never recommend"),
+    description: _("Excluded apps can still appear as favorites or running apps. This does not delete usage history."),
+  });
+  const rows = new Map<string, Adw.SwitchRow>();
+  let updating = false;
+  const sync = (): void => {
+    updating = true;
+    try {
+      const excluded = new Set(settings.get_strv("excluded-apps"));
+      for (const [id, row] of rows) row.active = excluded.has(id);
+    } finally {
+      updating = false;
+    }
+  };
+  for (const app of choices(settings.get_strv("excluded-apps"))) {
+    const row = new Adw.SwitchRow({ title: app.name, subtitle: app.id, use_markup: false });
+    rows.set(app.id, row);
+    row.connect("notify::active", () => {
+      if (updating) return;
+      const excluded = new Set(settings.get_strv("excluded-apps"));
+      if (row.active) excluded.add(app.id);
+      else excluded.delete(app.id);
+      if (!settings.set_strv("excluded-apps", [...excluded].toSorted())) sync();
+    });
+    group.add(row);
+  }
+  sync();
+  const signal = settings.connect("changed::excluded-apps", sync);
+  page.add(group);
+  return { page, dispose: () => settings.disconnect(signal) };
+}

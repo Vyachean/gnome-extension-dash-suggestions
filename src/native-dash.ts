@@ -61,7 +61,7 @@ export interface DashSource<App extends Application> {
   readonly favorites: FavoriteReaders<App>;
   readonly getDisplayed: () => ReadonlySet<string>;
   readonly getRequestedCount: () => number;
-  readonly select: (count: number, displayed: ReadonlySet<string>) => readonly App[];
+  readonly select: (count: number, displayed: ReadonlySet<string>, previousIds: readonly string[]) => readonly App[];
   readonly subscribe: (refresh: () => void) => () => void;
 }
 
@@ -89,6 +89,7 @@ export class NativeDashController<App extends Application> {
     let destroySignal = 0;
     let active = true;
     let destroyed = false;
+    let previousIds: readonly string[] = [];
 
     const cancel = (): void => {
       if (idle !== 0) {
@@ -103,9 +104,10 @@ export class NativeDashController<App extends Application> {
       const requested = this.source.getRequestedCount();
       const displayed = this.source.getDisplayed();
       const count = requested === 0 ? 0 : availableCount(actor, displayed.size, requested);
-      const suggestions = count === 0 ? [] : this.source.select(count, displayed);
+      const suggestions = count === 0 ? [] : this.source.select(count, displayed, previousIds);
       withProjectedFavorites(favorites, suggestions, count,
         () => originalRedisplay.call(dash));
+      previousIds = suggestions.map((app) => app.get_id());
     };
 
     const schedule = (): void => {
@@ -138,6 +140,7 @@ export class NativeDashController<App extends Application> {
       schedule();
     };
     const hiding = (): void => {
+      previousIds = [];
       cancel();
       dragging = false;
     };

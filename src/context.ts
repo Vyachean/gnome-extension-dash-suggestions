@@ -59,7 +59,7 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
     ]),
     getRequestedCount: () => privacy.get_boolean("remember-app-usage")
       ? settings.get_uint("recommendation-count") : 0,
-    select: (count, displayed) => {
+    select: (count, displayed, previousIds) => {
       if (count <= 0 || !privacy.get_boolean("remember-app-usage")) return [];
       const usage = Shell.AppUsage.get_default().get_most_used();
       const eligible = new Map<string, Shell.App>();
@@ -77,6 +77,8 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
       return rankRecommendations({
         eligibleIds: [...eligible.keys()],
         displayed,
+        excluded: new Set(settings.get_strv("excluded-apps")),
+        previousIds,
         usagePrior: usage.map((app) => app.get_id()),
         enabled: true,
         history,
@@ -171,6 +173,8 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
           refresh();
         });
         disconnects.push(() => settings.disconnect(notification));
+        const exclusions = settings.connect("changed::excluded-apps", refresh);
+        disconnects.push(() => settings.disconnect(exclusions));
         const learning = settings.connect("changed::learn-usage", changedPolicy);
         disconnects.push(() => settings.disconnect(learning));
         const reset = settings.connect("changed::history-reset-generation", clear);
