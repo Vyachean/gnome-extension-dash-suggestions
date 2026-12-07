@@ -128,6 +128,7 @@ export interface DashSource<App extends Application> {
   readonly favorites: FavoriteReaders<App>;
   readonly getDisplayed: () => ReadonlySet<string>;
   readonly getRequestedCount: () => number;
+  readonly filterAllowed: (apps: readonly App[]) => readonly App[];
   readonly select: (count: number, displayed: ReadonlySet<string>, previousIds: readonly string[]) => readonly App[];
   readonly subscribe: (refresh: () => void) => () => void;
 }
@@ -157,8 +158,8 @@ export class NativeDashController<App extends Application> {
     let active = true;
     let destroyed = false;
     let previousIds: readonly string[] = [];
-    let pending = false;
-    const watched = new Map<NativeIcon, { signals: number[]; menuOpen: boolean }>();
+    let committed: readonly App[] = [];
+    let initialized = false;
 
     const cancel = (): void => {
       if (idle !== 0) {
@@ -167,98 +168,80 @@ export class NativeDashController<App extends Application> {
       }
     };
 
-    const interacting = (): boolean => {
-      for (const [icon, state] of watched) {
-        if (state.menuOpen || icon.get_hover()) return true;
-      }
-      return false;
-    };
-
     const redisplay = (): void => {
-      if (!active || destroyed || dragging || !Main.overview.visible ||
-          Main.overview.animationInProgress || Main.overview.dash !== actor) return;
+      if (!active || destroyed || Main.overview.dash !== actor) return;
+      const hidden = !Main.overview.visible && !Main.overview.animationInProgress;
       const requested = this.source.getRequestedCount();
-      if (requested !== 0 && interacting()) { pending = true; return; }
-      pending = false;
       const displayed = this.source.getDisplayed();
-      const count = requested === 0 ? 0 : availableCount(actor, displayed.size, requested);
-      const suggestions = count === 0 ? [] : this.source.select(count, displayed, previousIds);
       const realIds = Object.keys(favorites.getFavoriteMap());
-      const suggestionIds = suggestions.map((app) => app.get_id());
-      const projectedIds = [...realIds, ...suggestionIds];
+      const realSet = new Set(realIds);
+
+      // Reconcile native state even while visible or during a drag. Only
+      // recommendation selection is frozen, not the native Dash redisplay.
+      // Initial activation with the Overview already open is a one-time
+      // bootstrap; all subsequent ranking commits require a hidden Overview.
+      const bootstrap = !initialized && !Main.overview.animationInProgress &&
+        !dragging && Main.overview.visible;
+      if (requested === 0) {
+        committed = [];
+        previousIds = [];
+        initialized = true;
+      } else if (!dragging && (hidden || bootstrap)) {
+        const count = availableCount(actor, displayed.size, requested);
+        committed = count === 0 ? [] : this.source.select(count, displayed, previousIds);
+        previousIds = committed.map((app) => app.get_id());
+        // Unknown initial allocation may become usable once Overview is shown.
+        if (count > 0 || bootstrap) initialized = true;
+      } else {
+        // Mandatory eligibility removals take precedence over visual stability.
+        // Retain prior slot IDs for the next hidden ranking pass.
+        committed = this.source.filterAllowed(committed);
+      }
+
+      // A recommendation that starts running remains at its projected slot
+      // until hidden reconciliation. Native favorites always take precedence.
+      const candidates = committed.filter((app) => !realSet.has(app.get_id()));
+      const outside = new Set(displayed);
+      for (const app of candidates) outside.delete(app.get_id());
+      const count = candidates.length === 0 ? 0 : availableCount(actor, outside.size, candidates.length);
+      const suggestions = candidates.slice(0, count);
+      const projectedIds = [...realIds, ...suggestions.map((app) => app.get_id())];
       const projectedSet = new Set(projectedIds);
       const expected = [...projectedIds, ...[...displayed].filter((id) => !projectedSet.has(id))];
-      withProjectedFavorites(favorites, suggestions, count,
+
+      if (suggestions.length === 0) originalRedisplay.call(dash);
+      else withProjectedFavorites(favorites, suggestions, count,
         () => originalRedisplay.call(dash));
-      restoreOrder(actor, expected, projectedIds.length);
-      previousIds = suggestionIds;
-      watchIcons();
+      // Only correct the native multi-item diff when the recommendation
+      // projection is active and invisible. Never manually move visible icons.
+      if (hidden && suggestions.length > 0) restoreOrder(actor, expected, projectedIds.length);
     };
 
     const schedule = (): void => {
       if (!active || destroyed) return;
-      if (dragging) { pending = true; return; }
-      if (!Main.overview.visible || Main.overview.dash !== actor) {
-        cancel();
-        originalQueue.call(dash);
-        return;
-      }
       if (idle !== 0) return;
       idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
         idle = 0;
         try {
           redisplay();
         } catch (error) {
-          logError(error, "Dash Suggestions prototype redisplay failed");
+          logError(error, "Dash Suggestions redisplay failed");
           this.disable();
         }
         return GLib.SOURCE_REMOVE;
       });
     };
 
-    const resume = (): void => {
-      if (pending && !interacting()) schedule();
-    };
-    const watchIcons = (): void => {
-      const box = boxOf(actor);
-      if (box === null) return;
-      for (const item of box.get_children()) {
-        const icon = iconOf(item);
-        if (icon === null || watched.has(icon)) continue;
-        const state = { signals: [] as number[], menuOpen: false };
-        watched.set(icon, state);
-        state.signals.push(icon.connect("notify::hover", resume));
-        state.signals.push(icon.connect("menu-state-changed", (_icon, opened) => {
-          state.menuOpen = opened;
-          resume();
-        }));
-        state.signals.push(icon.connect("destroy", () => {
-          watched.delete(icon);
-          resume();
-        }));
-      }
-    };
-    const dragBegin = (): void => {
-      dragging = true;
-      cancel();
-    };
+    const dragBegin = (): void => { dragging = true; };
     const dragEnd = (): void => {
       dragging = false;
       schedule();
-    };
-    const hiding = (): void => {
-      previousIds = [];
-      pending = false;
-      cancel();
-      dragging = false;
     };
 
     this.cleanup = () => {
       active = false;
       cancel();
       for (const signal of overviewSignals) Main.overview.disconnect(signal);
-      for (const [icon, state] of watched) for (const signal of state.signals) icon.disconnect(signal);
-      watched.clear();
       unsubscribe?.();
       if (!destroyed) {
         if (destroySignal !== 0) actor.disconnect(destroySignal);
@@ -275,14 +258,13 @@ export class NativeDashController<App extends Application> {
     try {
       dash[QUEUE_REDISPLAY] = schedule;
       overviewSignals.push(Main.overview.connect("shown", schedule));
-      overviewSignals.push(Main.overview.connect("hiding", hiding));
+      overviewSignals.push(Main.overview.connect("hidden", schedule));
       overviewSignals.push(Main.overview.connect("item-drag-begin", dragBegin));
       overviewSignals.push(Main.overview.connect("item-drag-end", dragEnd));
       overviewSignals.push(Main.overview.connect("item-drag-cancelled", dragEnd));
       overviewSignals.push(Main.overview.connect("window-drag-begin", dragBegin));
       overviewSignals.push(Main.overview.connect("window-drag-end", dragEnd));
       overviewSignals.push(Main.overview.connect("window-drag-cancelled", dragEnd));
-      watchIcons();
       unsubscribe = this.source.subscribe(schedule);
       destroySignal = actor.connect("destroy", () => {
         destroyed = true;
