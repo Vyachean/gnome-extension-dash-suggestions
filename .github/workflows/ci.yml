@@ -62,7 +62,12 @@ jobs:
           docker run --rm --network none -v "$PWD/dist:/input:ro" dash-suggestions-shell-test 2>&1 | tee test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_PREFS_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_TRANSLATION_OK" test-results/shell.log
+          grep -Fx "DASH_SUGGESTIONS_GEOMETRY_OK" test-results/shell.log
+          grep -Fx "DASH_SUGGESTIONS_LAUNCH_OK" test-results/shell.log
+          grep -Fx "DASH_SUGGESTIONS_PERFORMANCE_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_SMOKE_OK" test-results/shell.log
+          sed -n 's/^DASH_SUGGESTIONS_PERF //p' test-results/shell.log > test-results/performance.jsonl
+          test "$(wc -l < test-results/performance.jsonl)" -eq 9
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

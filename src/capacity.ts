@@ -10,7 +10,8 @@ export interface CapacityInput {
 }
 
 // Reserve Show Apps and one icon slot conservatively for a possible separator.
-// GNOME can shrink its icons to the native minimum; never remove real apps.
+// GNOME owns icon sizing; this only bounds the count at its native minimum.
+// No size observer, manual resizing, or preferred-size target; never remove real apps.
 export function fitSuggestions(input: CapacityInput): number {
   const { requested, displayed, width, iconWidth, padding, spacing } = input;
   if (![requested, displayed, width, iconWidth, padding, spacing].every(Number.isFinite) ||
