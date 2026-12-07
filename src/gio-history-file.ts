@@ -37,11 +37,17 @@ function closeStream(stream: Gio.InputStream): Promise<void> {
 }
 
 export class GioHistoryFile implements HistoryFile {
-  constructor(private readonly file: Gio.File) {}
+  constructor(private readonly file: Gio.File, private readonly prepare?: (create: boolean) => boolean) {}
 
   async read(): Promise<Uint8Array | null> {
     let stream: Gio.FileInputStream;
     try {
+      if (this.prepare?.(false) === false) return null;
+      const info = this.file.query_info("standard::type,unix::mode", Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+      if (info.get_file_type() !== Gio.FileType.REGULAR ||
+          (info.get_attribute_uint32("unix::mode") & 0o077) !== 0) {
+        throw new Error("History file is not a private regular file");
+      }
       stream = await openFile(this.file);
     } catch (error) {
       if (missing(error)) return null;
@@ -66,6 +72,7 @@ export class GioHistoryFile implements HistoryFile {
 
   replace(bytes: Uint8Array): Promise<void> {
     if (bytes.byteLength > MAX_HISTORY_BYTES) return Promise.reject(new Error("History is too large"));
+    try { this.prepare?.(true); } catch (error) { return Promise.reject(error); }
     return new Promise((resolve, reject) => {
       this.file.replace_contents_bytes_async(
         new GLib.Bytes(bytes), null, false,
@@ -81,6 +88,7 @@ export class GioHistoryFile implements HistoryFile {
   }
 
   remove(): Promise<void> {
+    try { if (this.prepare?.(false) === false) return Promise.resolve(); } catch (error) { return Promise.reject(error); }
     return new Promise((resolve, reject) => {
       this.file.delete_async(PRIORITY, null, (_source, result) => {
         try {

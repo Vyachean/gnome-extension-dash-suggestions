@@ -9,7 +9,7 @@
     <key name="learn-usage" type="b">
       <default>false</default>
       <summary>Learn from application activations</summary>
-      <description>Opt in to local, session-only learning. Turning this off clears the learned session history.</description>
+      <description>Opt in to local learning across sessions. Turning this off invalidates learned history.</description>
     </key>
     <key name="history-reset-generation" type="u">
       <default>0</default>

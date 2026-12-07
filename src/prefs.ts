@@ -22,13 +22,16 @@ export default class DashSuggestionsPreferences extends ExtensionPreferences {
     const privacy = new Adw.PreferencesGroup({ title: _("Learning and privacy") });
     const learn = new Adw.SwitchRow({
       title: _("Learn from app usage"),
-      subtitle: _("Learn locally during this session. Turning off clears learned history."),
+      subtitle: _("Learn locally across sessions. Turning off invalidates learned history."),
     });
     settings.bind("learn-usage", learn, "active", Gio.SettingsBindFlags.DEFAULT);
+    learn.connect("notify::active", () => {
+      if (!learn.active) settings.set_uint("history-reset-generation", (settings.get_uint("history-reset-generation") + 1) % 4294967296);
+    });
     privacy.add(learn);
     const reset = new Adw.ActionRow({
       title: _("Clear learned history"),
-      subtitle: _("Does not clear GNOME's own application usage statistics."),
+      subtitle: _("Invalidates this extension's history, not GNOME's own usage statistics."),
     });
     const button = new Gtk.Button({ label: _("Clear"), valign: Gtk.Align.CENTER });
     button.connect("clicked", () => {

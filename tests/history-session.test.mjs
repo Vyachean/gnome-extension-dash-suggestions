@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { HistorySession } from "../build/history-session.js";
+import { HistoryStorage } from "../build/history-storage.js";
+const now = 100 * 86400000;
+const context = { weekday: 1, hour: 9 };
+function deferred() {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+}
+function fixture() {
+  let bytes = null;
+  const file = {
+    async read() { return bytes; },
+    async replace(next) { bytes = next; },
+    async remove() { bytes = null; },
+  };
+  const storage = new HistoryStorage(file);
+  const create = () => new HistorySession(storage, () => now, () => true);
+  return { file, storage, create };
+}
+test("dirty close persists before next session restores; no collection before ready", async () => {
+  const { create } = fixture();
+  const first = create();
+  assert.equal(first.record("app", now, context), false);
+  await first.open(1);
+  assert.equal(first.record("app", now, context), true);
+  const closing = first.close();
+  assert.equal(first.ready, false);
+  const second = create();
+  await second.open(1);
+  await closing;
+  assert.equal(second.snapshot(now, context).get("app").frequency, 1);
+});
+test("reset invalidates an in-flight restore", async () => {
+  const { create, file } = fixture();
+  const first = create();
+  await first.open(1);
+  first.record("app", now, context);
+  await first.close();
+  const oldRead = file.read;
+  const gate = deferred();
+  const started = deferred();
+  file.read = async () => {
+    const data = await oldRead();
+    started.resolve();
+    await gate.promise;
+    return data;
+  };
+  const second = create();
+  const opening = second.open(1);
+  await started.promise;
+  const resetting = second.reset(2, true);
+  gate.resolve();
+  await Promise.all([opening, resetting]);
+  assert.equal(second.snapshot(now, context).size, 0);
+  assert.equal(second.ready, true);
+});
+test("opt-out removes persisted history and prevents collection", async () => {
+  const { create, storage } = fixture();
+  const session = create();
+  await session.open(1);
+  session.record("app", now, context);
+  const saving = session.flush();
+  const reset = session.reset(2, false);
+  await Promise.all([saving, reset]);
+  assert.equal(session.record("app", now, context), false);
+  assert.equal(await storage.restore(), null);
+});
+test("generation mismatch discards previous data across instances", async () => {
+  const { create, storage } = fixture();
+  const first = create();
+  await first.open(1);
+  first.record("app", now, context);
+  await first.close();
+  const second = create();
+  await second.open(2);
+  assert.equal(second.snapshot(now, context).size, 0);
+  assert.equal(await storage.restore(), null);
+});
