@@ -9,6 +9,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as AppFavorites from 'resource:///org/gnome/shell/ui/appFavorites.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
+import {measurePhase} from 'file:///opt/dash-test/performance.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 
 const UUID = 'dash-suggestions@vyachean.github.io';
@@ -379,6 +380,48 @@ export async function run() {
             assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]),
                 'Favorites changed after disabling');
         }
+        // Same process and fixture, baseline -> enabled -> disabled. No
+        // wall-time thresholds on shared CI; enforce deterministic no-polling
+        // and coalescing invariants, record numerical results for review.
+        const reads = () => usageReads;
+        await measurePhase('baseline', reads, until, () => equalIds(ids(), [pinned]));
+        await toggle(true);
+        await until(() => equalIds(ids(), expected), 'performance enabled');
+        settings.set_boolean('learn-usage', true);
+        settings.set_boolean('use-notifications', true);
+        await Scripting.sleep(300);
+        await measurePhase('enabled', reads, until, () => equalIds(ids(), expected));
+
+        // Exercise the real Dash geometry entry point, retaining real
+        // favorites when there is no room for suggestions.
+        const dash = Main.overview.dash;
+        const originalWidth = dash._maxWidth;
+        const originalHeight = dash._maxHeight;
+        dash.setMaxSize(1, originalHeight);
+        await until(() => equalIds(ids(), [pinned]), 'narrow dash retains pinned app');
+        dash.setMaxSize(originalWidth, originalHeight);
+        await until(() => equalIds(ids(), expected), 'geometry restored');
+        print('DASH_SUGGESTIONS_GEOMETRY_OK');
+
+        // Actual native icon activation launches an installed fixture desktop
+        // entry, which writes a marker rather than depending on app timing.
+        const marker = Gio.File.new_for_path('/run/user/1000/dash-test-launch');
+        if (marker.query_exists(null)) marker.delete(null);
+        const launchIcon = dash._box.get_children()
+            .find(actor => !actor.animatingOut && actor.child?._delegate?.app?.get_id() === id('alpha')).child;
+        launchIcon.activate(1);
+        await until(() => marker.query_exists(null), 'native application launch');
+        await until(() => !Main.overview.visible, 'launch hides overview');
+        marker.delete(null);
+        assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'launch changed favorites');
+        print('DASH_SUGGESTIONS_LAUNCH_OK');
+
+        settings.set_boolean('learn-usage', false);
+        settings.set_boolean('use-notifications', false);
+        await toggle(false);
+        await measurePhase('disabled-again', reads, until, () => equalIds(ids(), [pinned]));
+        assert(dash._queueRedisplay === originalQueue, 'performance cleanup restores queue');
+        print('DASH_SUGGESTIONS_PERFORMANCE_OK');
         print('DASH_SUGGESTIONS_SMOKE_OK');
     } finally {
         if (state() === ExtensionState.ACTIVE)
