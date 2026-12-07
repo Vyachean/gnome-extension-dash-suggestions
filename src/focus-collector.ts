@@ -13,11 +13,19 @@ export function localTime(now: number): TimeContext {
 
 const monotonic = (): number => GLib.get_monotonic_time() / 1000;
 
+function sessionAllowsFocus(mode: object): boolean {
+  // SessionMode dynamically copies these properties; unknown modes fail closed.
+  return "isLocked" in mode && mode.isLocked === false &&
+    "isGreeter" in mode && mode.isGreeter === false &&
+    "hasWindows" in mode && mode.hasWindows === true;
+}
+
 // One cancellable, one-shot dwell timer. No polling or raw activity log.
 export function observeFocus(
   record: (id: string, now: number, context: TimeContext) => void,
   canLearn: () => boolean,
   eligible: (app: Shell.App) => boolean,
+  onRestrictedSession?: () => void,
 ): { reset: () => void; reconcile: () => void; dispose: () => void } {
   const tracker = Shell.WindowTracker.get_default();
   const gate = new ActivationGate();
@@ -36,13 +44,7 @@ export function observeFocus(
     gate.pause();
   };
   const current = (): string | null => {
-    // SessionMode dynamically copies these properties; generated declarations omit them.
-    // Unknown or restrictive modes fail closed.
-    const mode = Main.sessionMode;
-    if (!active || !canLearn() || Main.overview.visible ||
-        !("isLocked" in mode) || mode.isLocked !== false ||
-        !("isGreeter" in mode) || mode.isGreeter !== false ||
-        !("hasWindows" in mode) || mode.hasWindows !== true) return null;
+    if (!active || !canLearn() || Main.overview.visible || !sessionAllowsFocus(Main.sessionMode)) return null;
     const app = tracker.focus_app;
     return app !== null && eligible(app) ? app.get_id() : null;
   };
@@ -78,7 +80,12 @@ export function observeFocus(
     disconnects.push(() => Main.overview.disconnect(showing));
     const hidden = Main.overview.connect("hidden", observe);
     disconnects.push(() => Main.overview.disconnect(hidden));
-    const session = Main.sessionMode.connect("updated", observe);
+    const session = Main.sessionMode.connect("updated", () => {
+      if (!sessionAllowsFocus(Main.sessionMode)) {
+        reset();
+        onRestrictedSession?.();
+      } else observe();
+    });
     disconnects.push(() => Main.sessionMode.disconnect(session));
   } catch (error) {
     dispose();

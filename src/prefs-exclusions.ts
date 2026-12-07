@@ -28,16 +28,8 @@ export function exclusionsPage(settings: Gio.Settings, _: (message: string) => s
   });
   const rows = new Map<string, Adw.SwitchRow>();
   let updating = false;
-  const sync = (): void => {
-    updating = true;
-    try {
-      const excluded = new Set(settings.get_strv("excluded-apps"));
-      for (const [id, row] of rows) row.active = excluded.has(id);
-    } finally {
-      updating = false;
-    }
-  };
-  for (const app of choices(settings.get_strv("excluded-apps"))) {
+  const addRow = (app: AppChoice): void => {
+    if (rows.has(app.id)) return;
     const row = new Adw.SwitchRow({ title: app.name, subtitle: app.id, use_markup: false });
     rows.set(app.id, row);
     row.connect("notify::active", () => {
@@ -48,9 +40,29 @@ export function exclusionsPage(settings: Gio.Settings, _: (message: string) => s
       if (!settings.set_strv("excluded-apps", [...excluded].toSorted())) sync();
     });
     group.add(row);
-  }
+  };
+  const sync = (): void => {
+    updating = true;
+    try {
+      const excluded = new Set(settings.get_strv("excluded-apps"));
+      // Entries added externally while this window is open remain editable,
+      // even when the corresponding application is no longer installed.
+      for (const id of excluded) if (!rows.has(id)) addRow({ id, name: id });
+      const writable = settings.is_writable("excluded-apps");
+      for (const [id, row] of rows) {
+        row.active = excluded.has(id);
+        row.sensitive = writable;
+      }
+    } finally {
+      updating = false;
+    }
+  };
+  for (const app of choices(settings.get_strv("excluded-apps"))) addRow(app);
   sync();
-  const signal = settings.connect("changed::excluded-apps", sync);
+  const signals = [
+    settings.connect("changed::excluded-apps", sync),
+    settings.connect("writable-changed::excluded-apps", sync),
+  ];
   page.add(group);
-  return { page, dispose: () => settings.disconnect(signal) };
+  return { page, dispose: () => { for (const signal of signals.splice(0)) settings.disconnect(signal); } };
 }
