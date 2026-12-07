@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Vyachean. See NOTICE.
+msgid ""
+msgstr ""
+"Project-Id-Version: Dash Suggestions\n"
+"Report-Msgid-Bugs-To: https://github.com/Vyachean/gnome-extension-dash-suggestions/issues\n"
+"POT-Creation-Date: 2026-12-07 00:00+0000\n"
+"PO-Revision-Date: 2026-12-07 00:00+0000\n"
+"Last-Translator: Dash Suggestions contributors\n"
+"Language-Team: zh_CN\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Recommendations"
+msgstr "推荐"
+
+msgid "Dash"
+msgstr "Dash 栏"
+
+msgid "Number of recommendations"
+msgstr "推荐数量"
+
+msgid "Zero hides recommendations. The number shown adapts to available space."
+msgstr "设为零可隐藏推荐。显示数量会根据可用空间调整。"
+
+msgid "Learning and privacy"
+msgstr "学习与隐私"
+
+msgid "Learn from app usage"
+msgstr "根据应用使用情况学习"
+
+msgid "Learn locally across sessions. Turning off invalidates learned history."
+msgstr "在本地跨会话学习。关闭后，已学习的历史记录将失效。"
+
+msgid "Time and weekday"
+msgstr "时间和星期"
+
+msgid "Consider learned time-of-day and weekday patterns."
+msgstr "考虑已学习的时段和星期规律。"
+
+msgid "Application context"
+msgstr "应用上下文"
+
+msgid "Consider learned transitions and running applications."
+msgstr "考虑已学习的应用切换规律和正在运行的应用。"
+
+msgid "Consider notifications"
+msgstr "考虑通知"
+
+msgid "Use recent unacknowledged notifications, never their contents."
+msgstr "使用近期未确认的通知，绝不读取其内容。"
+
+msgid "Clear learned history"
+msgstr "清除学习历史"
+
+msgid "Invalidates this extension's history, not GNOME's own usage statistics."
+msgstr "使此扩展的历史记录失效，不影响 GNOME 自身的使用统计。"
+
+msgid "Clear"
+msgstr "清除"
+
+msgid "Excluded apps"
+msgstr "排除的应用"
+
+msgid "Never recommend"
+msgstr "永不推荐"
+
+msgid "Excluded apps can still appear as favorites or running apps. This does not delete usage history."
+msgstr "排除的应用仍可作为收藏或正在运行的应用显示。这不会删除使用历史。"

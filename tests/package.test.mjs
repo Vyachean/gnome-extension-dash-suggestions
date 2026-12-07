@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
 
@@ -9,7 +9,11 @@ const archive = "dist/dash-suggestions@vyachean.github.io.shell-extension.zip";
 
 test("archive has only the required top-level files and valid metadata", () => {
   const entries = execFileSync("unzip", ["-Z1", archive], { encoding: "utf8" }).trim().split("\n").sort();
-  assert.deepEqual(entries, ["LICENSE", "NOTICE", "activation.js", "capacity.js", "context.js", "extension.js", "focus-collector.js", "gio-history-file.js", "history-format.js", "history-session.js", "history-storage.js", "history.js", "metadata.json", "native-dash.js", "notification-context.js", "notification-policy.js", "prefs-exclusions.js", "prefs-ui.js", "prefs.js", "projection.js", "recommendations.js", "schemas/gschemas.compiled", "schemas/org.gnome.shell.extensions.dash-suggestions.gschema.xml", "state-history.js"]);
+  const locales = readdirSync("po").filter(file => file.endsWith(".po")).map(file => `locale/${file.slice(0,-3)}/LC_MESSAGES/dash-suggestions.mo`);
+  assert.deepEqual(entries, ["LICENSE", "NOTICE", "activation.js", "capacity.js", "context.js", "extension.js", "focus-collector.js", "gio-history-file.js", "history-format.js", "history-session.js", "history-storage.js", "history.js", "metadata.json", "native-dash.js", "notification-context.js", "notification-policy.js", "prefs-exclusions.js", "prefs-ui.js", "prefs.js", "projection.js", "recommendations.js", "schemas/gschemas.compiled", "schemas/org.gnome.shell.extensions.dash-suggestions.gschema.xml", "state-history.js", ...locales].sort());
+  for (const file of locales) {
+    assert.deepEqual(execFileSync("unzip", ["-p", archive, file]), readFileSync("build/" + file));
+  }
   const packaged = JSON.parse(execFileSync("unzip", ["-p", archive, "metadata.json"], { encoding: "utf8" }));
   const source = JSON.parse(readFileSync("src/metadata.json", "utf8"));
   assert.deepEqual(packaged, source);
