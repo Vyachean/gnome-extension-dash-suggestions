@@ -15,7 +15,7 @@ function fixture() {
     operations,
     file: {
       async read() { operations.push("read"); return value; },
-      async replace(next: Uint8Array) { operations.push("save:" + next[0]); value = next; },
+      async replace(this: void, next: Uint8Array) { operations.push("save:" + next[0]); value = next; },
       async remove() { operations.push("reset"); value = null; },
     },
   };

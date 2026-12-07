@@ -12,7 +12,7 @@ function deferred() {
 function fixture() {
   let bytes: Uint8Array | null = null;
   const file = {
-    async read() { return bytes; },
+    async read(this: void) { return bytes; },
     async replace(next: Uint8Array) { bytes = next; },
     async remove() { bytes = null; },
   };

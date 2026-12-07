@@ -30,8 +30,8 @@ void test("projection preserves originals and counts only distinct suggestions",
 void test("only the map getter projects during redisplay, without mutating real favorites", () => {
   const readers = new Favorites();
   const map = readers.getFavoriteMap();
-  const originalMap = readers.getFavoriteMap;
-  const originalList = readers.getFavorites;
+  const originalMap = Reflect.getOwnPropertyDescriptor(Favorites.prototype, "getFavoriteMap");
+  const originalList = Reflect.getOwnPropertyDescriptor(Favorites.prototype, "getFavorites");
   const result = withProjectedFavorites(readers, [a, b, c], 2, () => {
     assert.deepEqual(readers.getFavorites(), [a]);
     assert.deepEqual(Object.values(readers.getFavoriteMap()), [a, b, c]);
@@ -41,8 +41,9 @@ void test("only the map getter projects during redisplay, without mutating real 
   });
   assert.equal(result, 42);
   assert.equal(readers.getFavoriteMap(), map);
-  assert.equal(readers.getFavoriteMap, originalMap);
-  assert.equal(readers.getFavorites, originalList);
+  assert.deepEqual(Reflect.getOwnPropertyDescriptor(Favorites.prototype, "getFavoriteMap"), originalMap);
+  assert.deepEqual(Reflect.getOwnPropertyDescriptor(Favorites.prototype, "getFavorites"), originalList);
+  assert.equal(Object.hasOwn(readers, "getFavorites"), false);
   assert.equal(Object.hasOwn(readers, "getFavoriteMap"), false);
 });
 

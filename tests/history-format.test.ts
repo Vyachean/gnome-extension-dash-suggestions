@@ -17,18 +17,26 @@ interface FixtureEntry {
   id: string;
   lastUsedAt: number;
   buckets: number[];
-  transitions?: [string, number][];
-  running?: [string, number][];
+  transitions?: unknown;
+  running?: unknown;
 }
 interface FixtureDocument { version: number; generation: number; entries: FixtureEntry[] }
 function parseFixture(bytes: Uint8Array | null): FixtureDocument {
   const value: unknown = JSON.parse(new TextDecoder().decode(required(bytes)));
   assert.ok(value && typeof value === "object" && "version" in value && typeof value.version === "number" && "generation" in value && typeof value.generation === "number" && "entries" in value && Array.isArray(value.entries));
   const entries: unknown[] = value.entries;
-  for (const entry of entries) {
+  const parsed = entries.map((entry): FixtureEntry => {
     assert.ok(entry && typeof entry === "object" && "id" in entry && typeof entry.id === "string" && "lastUsedAt" in entry && typeof entry.lastUsedAt === "number" && "buckets" in entry && Array.isArray(entry.buckets));
-  }
-  return value as FixtureDocument;
+    const raw: unknown[] = entry.buckets;
+    const buckets = raw.map(bucket => {
+      assert.ok(typeof bucket === "number");
+      return bucket;
+    });
+    return { id: entry.id, lastUsedAt: entry.lastUsedAt, buckets,
+      ...("transitions" in entry ? { transitions: entry.transitions } : {}),
+      ...("running" in entry ? { running: entry.running } : {}) };
+  });
+  return {version: value.version, generation: value.generation, entries: parsed};
 }
 const model = () => {
   const m = new UsageModel();
@@ -50,7 +58,7 @@ void test("round trip retains aggregate ranking evidence without raw events", ()
   }
   assert.equal(restored.snapshot(now, context).size, 2);
   const document = parseFixture(bytes);
-  assert.deepEqual(Object.keys(required(document.entries[0])).sort(), ["buckets", "id", "lastUsedAt"]);
+  assert.deepEqual(Object.keys(required(document.entries[0])).toSorted(), ["buckets", "id", "lastUsedAt"]);
 });
 void test("reset generation prevents an old document from being restored", () => {
   const bytes = encodeHistory(model(), 4, now);
