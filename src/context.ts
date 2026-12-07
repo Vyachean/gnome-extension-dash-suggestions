@@ -12,6 +12,10 @@ import { localTime, observeFocus } from "./focus-collector.js";
 
 declare function logError(error: unknown, message: string): void;
 
+function report(error: unknown): void {
+  logError(error, "Dash Suggestions history operation failed");
+}
+
 interface ParentalFilterSignals {
   connect(signal: "app-filter-changed", callback: () => void): number;
   disconnect(id: number): void;
@@ -39,6 +43,8 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
     return app !== null && permitted(app);
   });
   const canLearn = (): boolean => learningAllowed() && session.ready && settings.get_uint("recommendation-count") > 0;
+
+  const generation = (): number => settings.get_uint("history-reset-generation");
 
   return {
     favorites,
@@ -85,11 +91,6 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
           saveTimer = 0;
         }
       };
-      const report = (error: unknown): void => {
-        // No application IDs or history contents in diagnostics.
-        logError(error, "Dash Suggestions history operation failed");
-      };
-      const generation = (): number => settings.get_uint("history-reset-generation");
       const disconnect = (): void => {
         alive = false;
         cancelSave();

@@ -100,10 +100,51 @@ async function checkStorage() {
     }
 }
 
+// Use actual mapped test windows and Shell.WindowTracker; no focus signal mock.
+async function checkFocusCollector() {
+    const extension = Main.extensionManager.lookup(UUID);
+    const {observeFocus} = await import(extension.dir.get_child('focus-collector.js').get_uri());
+    const {MIN_DWELL_MS} = await import(extension.dir.get_child('activation.js').get_uri());
+    const tracker = Shell.WindowTracker.get_default();
+    const accepted = [];
+    let allowed = true;
+    Main.overview.hide();
+    await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'overview hidden');
+    const collector = observeFocus(id => accepted.push(id), () => allowed, () => true);
+    try {
+        await Scripting.createTestWindow({width: 320, height: 240});
+        await Scripting.waitTestWindows();
+        await until(() => tracker.focus_app !== null && global.display.focus_window !== null, 'real test window focus');
+        const appId = tracker.focus_app.get_id();
+        // Start a fresh dwell interval, then interrupt it with the overview.
+        collector.reconcile();
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'overview interrupts dwell');
+        await Scripting.sleep(MIN_DWELL_MS + 200);
+        assert(accepted.length === 0, 'overview interruption learned focus');
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'overview hidden again');
+        await until(() => tracker.focus_app?.get_id() === appId, 'focus restored');
+        await until(() => accepted.length === 1, 'qualified real window focus');
+        assert(accepted[0] === appId, 'wrong focus identity');
+        allowed = false;
+        collector.reset();
+        collector.reconcile();
+        await Scripting.sleep(MIN_DWELL_MS + 200);
+        assert(accepted.length === 1, 'opt-out learned focus');
+        print('DASH_SUGGESTIONS_FOCUS_OK');
+    } finally {
+        collector.dispose();
+        await Scripting.destroyTestWindows();
+        await until(() => global.display.focus_window === null, 'test window removed');
+    }
+}
+
 export async function run() {
     await until(() => state() === ExtensionState.ACTIVE, 'initial extension activation');
     await toggle(false);
     await checkStorage();
+    await checkFocusCollector();
 
     const system = Shell.AppSystem.get_default();
     const apps = ['pinned', 'alpha', 'beta', 'gamma', 'delta', 'hidden']

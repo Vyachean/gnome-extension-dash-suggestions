@@ -8,15 +8,23 @@ const file = Gio.File.new_for_path(directory).get_child("history.json");
 
 // One queue for the path, including across extension enable/disable cycles.
 // Creation of a private directory is a one-time local metadata operation.
-function prepare(): void {
-  if (GLib.mkdir_with_parents(directory, 0o700) !== 0) throw new Error("Cannot create history directory");
-  const info = Gio.File.new_for_path(directory).query_info(
-    "standard::type,unix::mode", Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null,
-  );
+function prepare(create: boolean): boolean {
+  const folder = Gio.File.new_for_path(directory);
+  if (create && GLib.mkdir_with_parents(directory, 0o700) !== 0) throw new Error("Cannot create history directory");
+  let info: Gio.FileInfo;
+  try {
+    info = folder.query_info(
+      "standard::type,unix::mode", Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null,
+    );
+  } catch (error) {
+    if (!create && error instanceof GLib.Error && error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND)) return false;
+    throw error;
+  }
   if (info.get_file_type() !== Gio.FileType.DIRECTORY ||
       (info.get_attribute_uint32("unix::mode") & 0o077) !== 0) {
     throw new Error("History directory is not private");
   }
+  return true;
 }
 
 export const stateHistory = new HistoryStorage(new GioHistoryFile(file, prepare));
