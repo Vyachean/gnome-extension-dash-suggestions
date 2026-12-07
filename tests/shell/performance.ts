@@ -4,6 +4,7 @@ import GLib from 'gi://GLib';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 
+declare const TextDecoder: {new(): {decode(input: Uint8Array): string}};
 const decoder = new TextDecoder();
 function read(path: string): string {
     const [ok, bytes] = GLib.file_get_contents(path);

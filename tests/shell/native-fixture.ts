@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import Shell from 'gi://Shell';
+import * as Dash from 'resource:///org/gnome/shell/ui/dash.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as AppFavorites from 'resource:///org/gnome/shell/ui/appFavorites.js';
+
+export function required<T>(value: T | null | undefined, description: string): T {
+    if (value === null || value === undefined) throw new Error(description);
+    return value;
+}
+
+export function assert(condition: unknown, message: string): void {
+    if (!condition) throw new Error(message);
+}
+
+export function method<T, K extends keyof T>(target: T, key: K): T[K] {
+    return target[key];
+}
+
+export function extension() {
+    return required(Main.extensionManager.lookup('dash-suggestions@vyachean.github.io'), 'extension missing');
+}
+
+export function extensionSettings(): Gio.Settings {
+    const ext = extension();
+    const state: unknown = ext.stateObj;
+    if (typeof state !== 'object' || state === null || !('getSettings' in state) || typeof state.getSettings !== 'function')
+        throw new Error('missing extension settings accessor');
+    const settings: unknown = state.getSettings();
+    if (!(settings instanceof Gio.Settings)) throw new Error('invalid extension settings');
+    return settings;
+}
+
+type NativeDash = InstanceType<typeof Dash.Dash>;
+export function dash(): NativeDash {
+    return Main.overview.dash;
+}
+
+export function queueRedisplay(): () => void {
+    const actor = dash();
+    if (!('_queueRedisplay' in actor) || typeof actor._queueRedisplay !== 'function')
+        throw new Error('missing native queue hook');
+    // The generated private method type is unknown. Capture the exact
+    // reference for restoration checks, not a bound copy.
+    const queue = actor._queueRedisplay;
+    return queue;
+}
+
+export function actorProperty(value: object, key: string): Clutter.Actor {
+    const property: unknown = Reflect.get(value, key);
+    if (!(property instanceof Clutter.Actor)) throw new Error('missing actor: ' + key);
+    return property;
+}
+
+type NativeIcon = InstanceType<typeof Dash.DashIcon>;
+export function iconEntries(): {id: string; icon: NativeIcon}[] {
+    const entries: {id: string; icon: NativeIcon}[] = [];
+    for (const actor of actorProperty(dash(), '_box').get_children()) {
+        if ('animatingOut' in actor && actor.animatingOut) continue;
+        if (!(actor instanceof Dash.DashItemContainer) || !('child' in actor) || !(actor.child instanceof Dash.DashIcon)) continue;
+        const icon = actor.child;
+        const app = Dash.Dash.getAppFromSource(icon);
+        if (app instanceof Shell.App) entries.push({id: app.get_id(), icon});
+    }
+    return entries;
+}
+
+export function ids(): string[] {
+    return iconEntries().map(entry => entry.id);
+}
+
+export function iconFor(id: string): NativeIcon {
+    return required(iconEntries().find(entry => entry.id === id), 'missing icon: ' + id).icon;
+}
+
+export function textureOf(icon: NativeIcon): Clutter.Actor {
+    if (!('icon' in icon) || typeof icon.icon !== 'object' || icon.icon === null)
+        throw new Error('missing native base icon');
+    return actorProperty(icon.icon, 'icon');
+}
+
+interface Menu {
+    readonly isOpen: boolean;
+    close(): void;
+    readonly _toggleFavoriteItem: {readonly visible: boolean; activate(event: null): void};
+}
+
+function isMenu(value: unknown): value is Menu {
+    if (typeof value !== 'object' || value === null || !('isOpen' in value) || typeof value.isOpen !== 'boolean' ||
+        !('close' in value) || typeof value.close !== 'function' || !('_toggleFavoriteItem' in value)) return false;
+    const item = value._toggleFavoriteItem;
+    return typeof item === 'object' && item !== null && 'visible' in item && typeof item.visible === 'boolean' &&
+        'activate' in item && typeof item.activate === 'function';
+}
+
+export function openMenu(icon: NativeIcon): Menu {
+    if (!('popupMenu' in icon) || typeof icon.popupMenu !== 'function') throw new Error('missing native menu action');
+    icon.popupMenu();
+    if (!('_menu' in icon) || !isMenu(icon._menu)) throw new Error('missing native menu');
+    return icon._menu;
+}
+
+interface Favorites {
+    getFavoriteMap(): Record<string, Shell.App>;
+    getFavorites(): Shell.App[];
+    reload(): void;
+    isFavorite(id: string): boolean;
+    removeFavorite(id: string): void;
+}
+function isFavorites(value: unknown): value is Favorites {
+    return typeof value === 'object' && value !== null &&
+        'getFavoriteMap' in value && typeof value.getFavoriteMap === 'function' &&
+        'getFavorites' in value && typeof value.getFavorites === 'function' &&
+        'reload' in value && typeof value.reload === 'function' &&
+        'isFavorite' in value && typeof value.isFavorite === 'function' &&
+        'removeFavorite' in value && typeof value.removeFavorite === 'function';
+}
+
+export function favorites(): Favorites {
+    const value: unknown = AppFavorites.getAppFavorites();
+    if (!isFavorites(value)) throw new Error('missing native favorites API');
+    return value;
+}

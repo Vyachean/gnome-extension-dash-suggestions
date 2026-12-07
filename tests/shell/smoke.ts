@@ -7,23 +7,19 @@ import Shell from 'gi://Shell';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
-import * as AppFavorites from 'resource:///org/gnome/shell/ui/appFavorites.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
-import {measurePhase} from 'file:///opt/dash-test/performance.js';
+import {measurePhase} from './performance.js';
+import {assert, required, method, extension, extensionSettings, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconFor, openMenu, actorProperty} from './native-fixture.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 
 const UUID = 'dash-suggestions@vyachean.github.io';
-const id = name => 'dash-test-' + name + '.desktop';
+const id = (name: string) => 'dash-test-' + name + '.desktop';
 const pinned = id('pinned');
 const expected = [pinned, id('alpha'), id('beta'), id('gamma')];
 export const METRICS = {};
 
-function assert(condition, message) {
-    if (!condition)
-        throw new Error(message);
-}
 
-async function until(predicate, description) {
+async function until(predicate: () => boolean, description: string) {
     for (let i = 0; i < 100; i++) {
         if (predicate())
             return;
@@ -32,14 +28,8 @@ async function until(predicate, description) {
     throw new Error('Timed out: ' + description + '; current dash: ' + JSON.stringify(ids()));
 }
 
-function ids() {
-    return Main.overview.dash._box.get_children()
-        .filter(actor => !actor.animatingOut)
-        .map(actor => actor.child?._delegate?.app?.get_id())
-        .filter(Boolean);
-}
 
-function equalIds(actual, wanted) {
+function equalIds(actual: readonly string[], wanted: readonly string[]) {
     return JSON.stringify(actual) === JSON.stringify(wanted);
 }
 
@@ -47,7 +37,7 @@ function state() {
     return Main.extensionManager.lookup(UUID)?.state;
 }
 
-async function toggle(enabled) {
+async function toggle(enabled: boolean) {
     const ok = enabled
         ? Main.extensionManager.enableExtension(UUID)
         : Main.extensionManager.disableExtension(UUID);
@@ -56,14 +46,56 @@ async function toggle(enabled) {
         'extension state: ' + enabled);
 }
 
+function is_history(value: unknown): value is Pick<typeof import('../../build/history.js'), 'UsageModel'> {
+    return typeof value === 'object' && value !== null && 'UsageModel' in value && typeof value.UsageModel === 'function';
+}
+
+function is_history_format(value: unknown): value is Pick<typeof import('../../build/history-format.js'), 'encodeHistory' | 'decodeHistory' | 'MAX_HISTORY_BYTES'> {
+    return typeof value === 'object' && value !== null && 'encodeHistory' in value && typeof value.encodeHistory === 'function' && 'decodeHistory' in value && typeof value.decodeHistory === 'function' && 'MAX_HISTORY_BYTES' in value && typeof value.MAX_HISTORY_BYTES === 'number';
+}
+
+function is_history_storage(value: unknown): value is Pick<typeof import('../../build/history-storage.js'), 'HistoryStorage'> {
+    return typeof value === 'object' && value !== null && 'HistoryStorage' in value && typeof value.HistoryStorage === 'function';
+}
+
+function is_history_session(value: unknown): value is Pick<typeof import('../../build/history-session.js'), 'HistorySession'> {
+    return typeof value === 'object' && value !== null && 'HistorySession' in value && typeof value.HistorySession === 'function';
+}
+
+function is_gio_history_file(value: unknown): value is Pick<typeof import('../../build/gio-history-file.js'), 'GioHistoryFile'> {
+    return typeof value === 'object' && value !== null && 'GioHistoryFile' in value && typeof value.GioHistoryFile === 'function';
+}
+
+function is_focus_collector(value: unknown): value is Pick<typeof import('../../build/focus-collector.js'), 'observeFocus'> {
+    return typeof value === 'object' && value !== null && 'observeFocus' in value && typeof value.observeFocus === 'function';
+}
+
+function is_activation(value: unknown): value is Pick<typeof import('../../build/activation.js'), 'MIN_DWELL_MS'> {
+    return typeof value === 'object' && value !== null && 'MIN_DWELL_MS' in value && typeof value.MIN_DWELL_MS === 'number';
+}
+
+function is_notification_context(value: unknown): value is Pick<typeof import('../../build/notification-context.js'), 'observeNotifications'> {
+    return typeof value === 'object' && value !== null && 'observeNotifications' in value && typeof value.observeNotifications === 'function';
+}
+
 async function checkStorage() {
-    const extension = Main.extensionManager.lookup(UUID);
-    const moduleUrl = name => extension.dir.get_child(name + '.js').get_uri();
-    const {UsageModel} = await import(moduleUrl('history'));
-    const {encodeHistory, decodeHistory, MAX_HISTORY_BYTES} = await import(moduleUrl('history-format'));
-    const {HistoryStorage} = await import(moduleUrl('history-storage'));
-    const {HistorySession} = await import(moduleUrl('history-session'));
-    const {GioHistoryFile} = await import(moduleUrl('gio-history-file'));
+    const ext = extension();
+    const moduleUrl = (name: string) => ext.dir.get_child(name + '.js').get_uri();
+    const historyModule: unknown = await import(moduleUrl('history'));
+    if (!is_history(historyModule)) throw new Error('missing history exports');
+    const {UsageModel} = historyModule;
+    const history_formatModule: unknown = await import(moduleUrl('history-format'));
+    if (!is_history_format(history_formatModule)) throw new Error('missing history-format exports');
+    const {encodeHistory, decodeHistory, MAX_HISTORY_BYTES} = history_formatModule;
+    const history_storageModule: unknown = await import(moduleUrl('history-storage'));
+    if (!is_history_storage(history_storageModule)) throw new Error('missing history-storage exports');
+    const {HistoryStorage} = history_storageModule;
+    const history_sessionModule: unknown = await import(moduleUrl('history-session'));
+    if (!is_history_session(history_sessionModule)) throw new Error('missing history-session exports');
+    const {HistorySession} = history_sessionModule;
+    const gio_history_fileModule: unknown = await import(moduleUrl('gio-history-file'));
+    if (!is_gio_history_file(gio_history_fileModule)) throw new Error('missing gio-history-file exports');
+    const {GioHistoryFile} = gio_history_fileModule;
     const directory = GLib.dir_make_tmp('dash-suggestions-history-XXXXXX');
     const file = Gio.File.new_for_path(directory).get_child('history.json');
     const storage = new HistoryStorage(new GioHistoryFile(file));
@@ -71,13 +103,13 @@ async function checkStorage() {
     const context = {weekday: 1, hour: 9};
     const model = new UsageModel();
     model.record('dash-test-alpha.desktop', now, context);
-    const bytes = encodeHistory(model, 1, now);
+    const bytes = required(encodeHistory(model, 1, now), 'history encoding failed');
     try {
         assert(await storage.restore() === null, 'missing history not empty');
         await storage.save(bytes);
-        const restored = decodeHistory(await storage.restore(), 1, now, () => true);
+        const restored = decodeHistory(required(await storage.restore(), 'missing saved history'), 1, now, () => true);
         assert(restored?.snapshot(now, context).has('dash-test-alpha.desktop'), 'history roundtrip');
-        assert(decodeHistory(await storage.restore(), 2, now, () => true) === null, 'stale generation');
+        assert(decodeHistory(required(await storage.restore(), 'missing saved history'), 2, now, () => true) === null, 'stale generation');
         const mode = file.query_info('unix::mode', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null)
             .get_attribute_uint32('unix::mode');
         assert((mode & 0o077) === 0, 'history file permissions');
@@ -97,7 +129,7 @@ async function checkStorage() {
         await second.reset(4, false);
         assert(await storage.restore() === null, 'session reset');
         await new GioHistoryFile(file).replace(new Uint8Array(MAX_HISTORY_BYTES));
-        assert((await storage.restore()).length === MAX_HISTORY_BYTES, 'bounded read failed');
+        assert(required(await storage.restore(), 'missing bounded history').length === MAX_HISTORY_BYTES, 'bounded read failed');
     } finally {
         await storage.reset();
         GLib.rmdir(directory);
@@ -107,10 +139,14 @@ async function checkStorage() {
 // Use actual mapped test windows and Shell.WindowTracker; no focus signal mock.
 async function checkFocusCollector() {
     const extension = Main.extensionManager.lookup(UUID);
-    const {observeFocus} = await import(extension.dir.get_child('focus-collector.js').get_uri());
-    const {MIN_DWELL_MS} = await import(extension.dir.get_child('activation.js').get_uri());
+    const focus_collectorModule: unknown = await import(ext.dir.get_child('focus-collector.js').get_uri());
+    if (!is_focus_collector(focus_collectorModule)) throw new Error('missing focus-collector exports');
+    const {observeFocus} = focus_collectorModule;
+    const activationModule: unknown = await import(ext.dir.get_child('activation.js').get_uri());
+    if (!is_activation(activationModule)) throw new Error('missing activation exports');
+    const {MIN_DWELL_MS} = activationModule;
     const tracker = Shell.WindowTracker.get_default();
-    const accepted = [];
+    const accepted: string[] = [];
     let allowed = true;
     Main.overview.hide();
     await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'overview hidden');
@@ -119,7 +155,7 @@ async function checkFocusCollector() {
         await Scripting.createTestWindow({width: 320, height: 240});
         await Scripting.waitTestWindows();
         await until(() => tracker.focus_app !== null && global.display.focus_window !== null, 'real test window focus');
-        const appId = tracker.focus_app.get_id();
+        const appId = required(tracker.focus_app, 'missing focus app').get_id();
         // Start a fresh dwell interval, then interrupt it with the overview.
         collector.reconcile();
         Main.overview.show();
@@ -146,18 +182,20 @@ async function checkFocusCollector() {
 
 // Use actual Shell notification objects and signals; source identity is a
 // fixture representing the fields exposed by the two native notification daemons.
-async function checkNotifications(settings, app) {
+async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
     const extension = Main.extensionManager.lookup(UUID);
-    const {observeNotifications} = await import(extension.dir.get_child('notification-context.js').get_uri());
+    const notification_contextModule: unknown = await import(ext.dir.get_child('notification-context.js').get_uri());
+    if (!is_notification_context(notification_contextModule)) throw new Error('missing notification-context exports');
+    const {observeNotifications} = notification_contextModule;
     let changes = 0;
     const observer = observeNotifications(() => changes++);
     const fdo = new MessageTray.Source({});
     const gtk = new MessageTray.Source({});
     const unknown = new MessageTray.Source({});
-    fdo.app = app;
-    gtk._app = app;
+    Object.assign(fdo, {app});
+    Object.assign(gtk, {_app: app});
     const sources = [fdo, gtk, unknown];
-    const add = source => {
+    const add = (source: InstanceType<typeof MessageTray.Source>) => {
         const n = new MessageTray.Notification({
             source, title: 'Test fixture', urgency: MessageTray.Urgency.LOW,
         });
@@ -188,7 +226,7 @@ async function checkNotifications(settings, app) {
         ignored.destroy();
         settings.set_boolean('use-notifications', true);
         const live = new MessageTray.Source({});
-        live.app = app;
+        Object.assign(live, {app});
         sources.push(live);
         Main.messageTray.add(live);
         const liveNotification = add(live);
@@ -221,20 +259,21 @@ export async function run() {
 
     const system = Shell.AppSystem.get_default();
     const apps = ['pinned', 'alpha', 'beta', 'gamma', 'delta', 'hidden']
-        .map(name => system.lookup_app(id(name)));
+        .map(name => required(system.lookup_app(id(name)), 'missing fixture app: ' + name));
+    const appAt = (index: number) => required(apps[index], 'missing app fixture');
     assert(apps.every(Boolean), 'Test desktop applications missing');
     const usage = Shell.AppUsage.get_default();
     const parental = ParentalControls.getDefault();
-    const favorites = AppFavorites.getAppFavorites();
+    const favorites = nativeFavorites();
     const privacy = new Gio.Settings({schema_id: 'org.gnome.desktop.privacy'});
-    const originalUsage = usage.get_most_used;
-    const originalPolicy = parental.shouldShowApp;
-    const originalMap = favorites.getFavoriteMap;
-    const originalList = favorites.getFavorites;
-    const originalQueue = Main.overview.dash._queueRedisplay;
+    const originalUsage = method(usage, 'get_most_used');
+    const originalPolicy = method(parental, 'shouldShowApp');
+    const originalMap = method(favorites, 'getFavoriteMap');
+    const originalList = method(favorites, 'getFavorites');
+    const originalQueue = queueRedisplay();
     const originalPinned = global.settings.get_strv('favorite-apps');
     const originalPrivacy = privacy.get_boolean('remember-app-usage');
-    const settings = Main.extensionManager.lookup(UUID).stateObj.getSettings();
+    const settings = extensionSettings();
     const originalCount = settings.get_uint('recommendation-count');
     const originalLearn = settings.get_boolean('learn-usage');
     const originalReset = settings.get_uint('history-reset-generation');
@@ -246,7 +285,7 @@ export async function run() {
     let usageReads = 0;
     usage.get_most_used = () => {
         usageReads++;
-        return [apps[0], apps[5], apps[1], apps[1], apps[2], apps[3], apps[4]];
+        return [appAt(0), appAt(5), appAt(1), appAt(1), appAt(2), appAt(3), appAt(4)];
     };
     parental.shouldShowApp = info => info.should_show();
 
@@ -261,7 +300,7 @@ export async function run() {
         Main.overview.show();
         await until(() => Main.overview.visible && !Main.overview.animationInProgress,
             'overview shown');
-        Main.overview.dash._queueRedisplay();
+        queueRedisplay().call(nativeDash());
         await until(() => equalIds(ids(), [pinned]), 'baseline: ' + JSON.stringify(ids()));
 
         for (let cycle = 0; cycle < 2; cycle++) {
@@ -271,7 +310,7 @@ export async function run() {
                 'Extension wrote favorite-apps');
             assert(equalIds(favorites.getFavorites().map(app => app.get_id()), [pinned]),
                 'Real favorites list changed');
-            assert(favorites.getFavoriteMap === originalMap && favorites.getFavorites === originalList,
+            assert(method(favorites, 'getFavoriteMap') === originalMap && method(favorites, 'getFavorites') === originalList,
                 'Favorite getters leaked outside redisplay');
 
             settings.set_boolean('learn-usage', true);
@@ -282,19 +321,18 @@ export async function run() {
                 settings.set_uint('recommendation-count', 5);
                 usage.get_most_used = () => {
                     usageReads++;
-                    return [apps[0], apps[1], apps[2], apps[3]];
+                    return [appAt(0), appAt(1), appAt(2), appAt(3)];
                 };
                 await until(() => equalIds(ids(), expected), 'notification-only baseline');
-                await checkNotifications(settings, apps[4]);
+                await checkNotifications(settings, appAt(4));
                 usage.get_most_used = () => {
                     usageReads++;
-                    return [apps[0], apps[5], apps[1], apps[1], apps[2], apps[3], apps[4]];
+                    return [appAt(0), appAt(5), appAt(1), appAt(1), appAt(2), appAt(3), appAt(4)];
                 };
                 settings.set_uint('recommendation-count', 3);
                 await until(() => equalIds(ids(), expected), 'restore notification fixture');
             }
-            const alphaIcon = Main.overview.dash._box.get_children()
-                .find(actor => actor.child?._delegate?.app?.get_id() === id('alpha')).child;
+            const alphaIcon = iconFor(id('alpha'));
             alphaIcon.set_hover(true);
             settings.set_strv('excluded-apps', [pinned, id('alpha'), id('alpha')]);
             await Scripting.sleep(300);
@@ -304,33 +342,30 @@ export async function run() {
             assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'exclusion modified favorites');
             settings.set_strv('excluded-apps', []);
             await until(() => equalIds(ids(), expected), 'restore excluded recommendation');
-            const menuIcon = Main.overview.dash._box.get_children()
-                .find(actor => actor.child?._delegate?.app?.get_id() === id('alpha')).child;
-            menuIcon.popupMenu();
-            assert(menuIcon._menu.isOpen, 'native app menu opened');
+            const menuIcon = iconFor(id('alpha'));
+            const menu = openMenu(menuIcon);
+            assert(menu.isOpen, 'native app menu opened');
             settings.set_strv('excluded-apps', [id('alpha')]);
             await Scripting.sleep(300);
             assert(equalIds(ids(), expected), 'open menu must defer replacement');
-            menuIcon._menu.close();
+            menu.close();
             menuIcon.set_hover(false);
             await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma'), id('delta')]), 'resume after menu');
             settings.set_strv('excluded-apps', []);
             await until(() => equalIds(ids(), expected), 'restore after menu');
             // Activate the real favorite item in the native menu. Only this
             // explicit user action is allowed to change the favorite setting.
-            const pinIcon = Main.overview.dash._box.get_children()
-                .find(actor => !actor.animatingOut && actor.child?._delegate?.app?.get_id() === id('alpha')).child;
-            pinIcon.popupMenu();
-            assert(pinIcon._menu._toggleFavoriteItem.visible, 'native favorite action visible');
+            const pinIcon = iconFor(id('alpha'));
+            const pinMenu = openMenu(pinIcon);
+            assert(pinMenu._toggleFavoriteItem.visible, 'native favorite action visible');
             assert(!favorites.isFavorite(id('alpha')), 'suggestion falsely considered favorite');
-            pinIcon._menu._toggleFavoriteItem.activate(null);
+            pinMenu._toggleFavoriteItem.activate(null);
             pinIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned, id('alpha')]), 'pin suggested app through menu');
             await until(() => equalIds(ids(), [...expected, id('delta')]), 'pin does not duplicate app');
-            const unpinIcon = Main.overview.dash._box.get_children()
-                .find(actor => !actor.animatingOut && actor.child?._delegate?.app?.get_id() === id('alpha')).child;
-            unpinIcon.popupMenu();
-            unpinIcon._menu._toggleFavoriteItem.activate(null);
+            const unpinIcon = iconFor(id('alpha'));
+            const unpinMenu = openMenu(unpinIcon);
+            unpinMenu._toggleFavoriteItem.activate(null);
             unpinIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'unpin through native menu');
             await until(() => equalIds(ids(), expected), 'unpin restores suggestions');
@@ -338,14 +373,13 @@ export async function run() {
             // Native drag/drop target methods, with real Shell.App and actor.
             // This exercises the actual index calculation and scheduled favorite
             // mutation without depending on a physical pointer device.
-            const dash = Main.overview.dash;
-            const dragIcon = dash._box.get_children()
-                .find(actor => !actor.animatingOut && actor.child?._delegate?.app?.get_id() === id('beta')).child;
+            const dash = nativeDash();
+            const dragIcon = iconFor(id('beta'));
             Main.overview.emit('item-drag-begin', dragIcon);
             try {
-                dash.handleDragOver(dragIcon, dash._box, 0, 0, 0);
-                assert(dash._dragPlaceholder !== null, 'native drag placeholder');
-                assert(dash.acceptDrop(dragIcon, dash._box, 0, 0, 0), 'native drag accepted');
+                dash.handleDragOver(dragIcon, actorProperty(dash, '_box'), 0, 0, 0);
+                assert('_dragPlaceholder' in dash && dash._dragPlaceholder !== null, 'native drag placeholder');
+                assert(dash.acceptDrop(dragIcon, actorProperty(dash, '_box'), 0, 0, 0), 'native drag accepted');
             } finally {
                 Main.overview.emit('item-drag-end', dragIcon);
             }
@@ -375,7 +409,7 @@ export async function run() {
 
             await toggle(false);
             await until(() => equalIds(ids(), [pinned]), 'recommendation cleanup');
-            assert(Main.overview.dash._queueRedisplay === originalQueue,
+            assert(queueRedisplay() === originalQueue,
                 'Native queue hook not restored');
             assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]),
                 'Favorites changed after disabling');
@@ -392,13 +426,11 @@ export async function run() {
         await Scripting.sleep(300);
         await measurePhase('enabled', reads, until, () => equalIds(ids(), expected));
 
-        const dash = Main.overview.dash;
         // Actual native icon activation launches an installed fixture desktop
         // entry, which writes a marker rather than depending on app timing.
         const marker = Gio.File.new_for_path('/run/user/1000/dash-test-launch');
         if (marker.query_exists(null)) marker.delete(null);
-        const launchIcon = dash._box.get_children()
-            .find(actor => !actor.animatingOut && actor.child?._delegate?.app?.get_id() === id('alpha')).child;
+        const launchIcon = iconFor(id('alpha'));
         launchIcon.activate(1);
         await until(() => marker.query_exists(null), 'native application launch');
         await until(() => !Main.overview.visible, 'launch hides overview');
@@ -410,7 +442,7 @@ export async function run() {
         settings.set_boolean('use-notifications', false);
         await toggle(false);
         await measurePhase('disabled-again', reads, until, () => equalIds(ids(), [pinned]));
-        assert(dash._queueRedisplay === originalQueue, 'performance cleanup restores queue');
+        assert(queueRedisplay() === originalQueue, 'performance cleanup restores queue');
         print('DASH_SUGGESTIONS_PERFORMANCE_OK');
         print('DASH_SUGGESTIONS_SMOKE_OK');
     } finally {

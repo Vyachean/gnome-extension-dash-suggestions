@@ -4,39 +4,35 @@ import Gio from 'gi://Gio';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
-import * as AppFavorites from 'resource:///org/gnome/shell/ui/appFavorites.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
+import {assert, required, method, extensionSettings, extension, favorites as nativeFavorites, dash as nativeDash, ids, iconEntries, textureOf, actorProperty} from './native-fixture.js';
 export const METRICS = {};
 const UUID = 'dash-suggestions@vyachean.github.io';
-const assert = (ok, message) => { if (!ok) throw new Error(message); };
-const until = async (predicate, message) => {
+const until = async (predicate: () => boolean, message: string) => {
     for (let i = 0; i < 100; i++) {
         if (predicate()) return;
         await Scripting.sleep(100);
     }
     throw new Error(message);
 };
-const ids = () => Main.overview.dash._box.get_children()
-    .filter(actor => !actor.animatingOut)
-    .map(actor => actor.child?._delegate?.app?.get_id()).filter(Boolean);
 export async function run() {
-    const extension = Main.extensionManager.lookup(UUID);
-    await until(() => extension?.state === ExtensionState.ACTIVE, 'extension not active');
-    const monitor = Main.layoutManager.primaryMonitor;
+    const ext = extension();
+    await until(() => ext.state === ExtensionState.ACTIVE, 'extension not active');
+    const monitor = required(Main.layoutManager.primaryMonitor, 'no primary monitor');
     assert(monitor?.width === 800 && monitor.height === 600, 'unexpected virtual monitor geometry');
-    const favorites = AppFavorites.getAppFavorites();
+    const favorites = nativeFavorites();
     const system = Shell.AppSystem.get_default();
     const usage = Shell.AppUsage.get_default();
     const parental = ParentalControls.getDefault();
-    const settings = extension.stateObj.getSettings();
+    const settings = extensionSettings();
     const privacy = new Gio.Settings({schema_id: 'org.gnome.desktop.privacy'});
     const pinned = Array.from({length: 6}, (_, i) => 'dash-geometry-' + i + '.desktop');
     const candidates = Array.from({length: 80}, (_, i) => 'dash-geometry-' + (i + 6) + '.desktop');
-    const apps = [...pinned, ...candidates].map(id => system.lookup_app(id));
+    const apps = [...pinned, ...candidates].map(id => required(system.lookup_app(id), 'missing fixture app: ' + id));
     assert(apps.every(Boolean), 'missing geometry fixture apps');
-    const oldUsage = usage.get_most_used;
-    const oldPolicy = parental.shouldShowApp;
+    const oldUsage = method(usage, 'get_most_used');
+    const oldPolicy = method(parental, 'shouldShowApp');
     const oldFavorites = global.settings.get_strv('favorite-apps');
     const oldPrivacy = privacy.get_boolean('remember-app-usage');
     const oldCount = settings.get_uint('recommendation-count');
@@ -55,7 +51,7 @@ export async function run() {
         await until(() => ids().length > pinned.length + 3, 'large count did not expand');
         await Scripting.waitLeisure();
         const shown = ids();
-        const dash = Main.overview.dash;
+        const dash = nativeDash();
         assert(pinned.every((id, i) => shown[i] === id), 'favorites displaced');
         assert(new Set(shown).size === shown.length, 'duplicate icons');
         assert(shown.slice(pinned.length).every(id => candidates.includes(id)), 'unexpected app');
@@ -63,25 +59,23 @@ export async function run() {
         // GNOME chooses icon sizes. Only clamp the number if the minimum
         // size would otherwise overflow; 80 candidates exceed even a
         // padding-free 800px monitor at 16px per icon.
-        const [x, y] = dash._dashContainer.get_transformed_position();
-        const [w, h] = dash._dashContainer.get_transformed_size();
-        const [boxX] = dash._box.get_transformed_position();
-        const [boxWidth] = dash._box.get_transformed_size();
-        const [showX] = dash._showAppsIcon.get_transformed_position();
-        const [showWidth] = dash._showAppsIcon.get_transformed_size();
-        const icons = dash._box.get_children()
-            .filter(actor => !actor.animatingOut && actor.child?._delegate?.app)
-            .map(actor => {
-                const texture = actor.child._delegate.icon.icon;
+        const [x, y] = actorProperty(dash, '_dashContainer').get_transformed_position();
+        const [w, h] = actorProperty(dash, '_dashContainer').get_transformed_size();
+        const [boxX] = actorProperty(dash, '_box').get_transformed_position();
+        const [boxWidth] = actorProperty(dash, '_box').get_transformed_size();
+        const [showX] = actorProperty(dash, '_showAppsIcon').get_transformed_position();
+        const [showWidth] = actorProperty(dash, '_showAppsIcon').get_transformed_size();
+        const icons = iconEntries().map(({id, icon}) => {
+                const texture = textureOf(icon);
                 const [left] = texture.get_transformed_position();
                 const [width] = texture.get_transformed_size();
-                return {id: actor.child._delegate.app.get_id(), left, width, right: left + width};
-            }).sort((a, b) => a.left - b.left);
+                return {id, left, width, right: left + width};
+            }).toSorted((a, b) => a.left - b.left);
         print('DASH_SUGGESTIONS_GEOMETRY ' + JSON.stringify({
             monitor: [monitor.width, monitor.height], pinned: pinned.length,
             recommendations: shown.length - pinned.length, iconSize: dash.iconSize,
             container: {x, w}, box: {x: boxX, w: boxWidth}, showApps: {x: showX, w: showWidth},
-            maxWidth: dash._maxWidth, first: icons[0], last: icons.at(-1),
+            maxWidth: '_maxWidth' in dash ? dash._maxWidth : null, first: icons[0], last: icons.at(-1),
         }));
         assert(Number.isFinite(x + y + w + h) && w > 0 && h > 0, 'invalid dash geometry');
         assert(x >= monitor.x - 1 && x + w <= monitor.x + monitor.width + 1, 'dash overflows monitor');
@@ -90,7 +84,7 @@ export async function run() {
         assert(icons.every(icon => Number.isFinite(icon.left + icon.width) &&
             icon.width >= 15 && icon.left >= boxX - 1 && icon.right <= boxX + boxWidth + 1),
         'app icon clipped or smaller than native minimum');
-        assert(icons.every((icon, i) => i === 0 || icon.left >= icons[i - 1].right - 1), 'app icons overlap');
+        assert(icons.every((icon, i) => i === 0 || icon.left >= required(icons[i - 1], 'missing previous icon').right - 1), 'app icons overlap');
         assert(showWidth > 0 && showX >= monitor.x - 1 && showX + showWidth <= monitor.x + monitor.width + 1,
             'Show Apps outside monitor');
         assert(JSON.stringify(global.settings.get_strv('favorite-apps')) === JSON.stringify(pinned), 'favorites mutated');
