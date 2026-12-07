@@ -8,20 +8,30 @@ Local, adaptive application suggestions for the stock GNOME Dash, inspired by Pi
 
 Use [ExtStream](https://github.com/Vyachean/extstream) as the recommended release manager. Dash Suggestions publishes standard GNOME extension ZIPs in [GitHub Releases](https://github.com/Vyachean/gnome-extension-dash-suggestions/releases), with a stable UUID and asset name.
 
-After a stable Dash Suggestions release is available, register its source with ExtStream:
+Use ExtStream 1.0.0 or later (see its [releases](https://github.com/Vyachean/extstream/releases) for availability). The older 0.1.0 preview cannot install or update extensions.
+
+Install ExtStream following its own documentation, then register this source:
 
 ```sh
-extstream add https://github.com/Vyachean/gnome-extension-dash-suggestions 51
+extstream add https://github.com/Vyachean/gnome-extension-dash-suggestions
 extstream check
 ```
 
-ExtStream v0.1.0 preview can validate and register sources and check releases, but cannot install or update extensions. Its development build has offline installation and update commands; follow its current documentation for availability and safety requirements. No project-specific updater is provided. Until ExtStream supports installation in its published version, download the release ZIP and install using GNOME's own tool:
+Review the selected release, UUID and digest before confirmation. Registration alone does not install anything. To preview installation:
 
 ```sh
-gnome-extensions install dash-suggestions@vyachean.github.io.shell-extension.zip
+extstream install dash-suggestions@vyachean.github.io --dry-run
 ```
 
-Log out and back in if GNOME does not yet recognize the extension, then enable or configure it with GNOME's Extensions app. For removal use GNOME's Extensions app; disable learning and clear history first if desired. See [persistence](docs/persistence.md) for retained data and reset limitations.
+Follow ExtStream's host/session requirements: log out of GNOME completely, close extension preferences and log in as the same non-root user in a local text console. Then review and confirm the actual installation:
+
+```sh
+extstream install dash-suggestions@vyachean.github.io
+```
+
+Log back into GNOME and enable or configure the extension with GNOME's Extensions app. For subsequent updates, use `extstream check` and `extstream update dash-suggestions@vyachean.github.io` under the same offline-session requirements. ExtStream handles recovery and rollback; no project-specific updater is provided. Consult its [CLI contract](https://github.com/Vyachean/extstream/blob/main/docs/cli-contract.md) before applying changes.
+
+GNOME's native installer remains an alternative for the release ZIP. For removal use GNOME's Extensions app; disable learning and clear history first if desired. See [persistence](docs/persistence.md) for retained data and reset limitations.
 
 ## Features
 
