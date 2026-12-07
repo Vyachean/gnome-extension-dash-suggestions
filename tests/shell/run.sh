@@ -14,4 +14,7 @@ trap 'rm -rf "$prefs_dir"' EXIT
 unzip -q "$archive" -d "$prefs_dir"
 timeout --kill-after=5s 30s dbus-run-session -- env LC_ALL=C.UTF-8 GSETTINGS_BACKEND=memory GDK_BACKEND=x11 xvfb-run -a gjs -m /opt/dash-test/prefs-smoke.js "$prefs_dir"
 timeout --kill-after=5s 30s dbus-run-session -- env LC_ALL=ru_RU.UTF-8 LANGUAGE=ru GSETTINGS_BACKEND=memory GDK_BACKEND=x11 xvfb-run -a gjs -m /opt/dash-test/prefs-smoke.js "$prefs_dir" ru
-timeout --kill-after=10s 120s dbus-run-session -- gnome-shell-test-tool --headless --disable-animations --extension "$archive" /opt/dash-test/smoke.js
+export DASH_TEST_CLK_TCK="$(getconf CLK_TCK)"
+timeout --kill-after=10s 150s dbus-run-session -- gnome-shell-test-tool --headless --disable-animations --extension "$archive" /opt/dash-test/smoke.js
+
+timeout --kill-after=10s 60s dbus-run-session -- gnome-shell-test-tool --headless --disable-animations --wrap /opt/dash-test/small-monitor.sh --extension "$archive" /opt/dash-test/geometry.js
