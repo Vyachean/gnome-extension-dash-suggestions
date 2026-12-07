@@ -1,3 +1,4 @@
+import Clutter from "gi://Clutter";
 import GLib from "gi://GLib";
 import St from "gi://St";
 import * as Dash from "resource:///org/gnome/shell/ui/dash.js";
@@ -26,6 +27,53 @@ const MAX_WIDTH = "_maxWidth";
 const BOX = "_box";
 const MAX_HEIGHT = "_maxHeight";
 const MIN_ICON_SIZE = 16;
+const SEPARATOR = "_separator";
+type DashActor = InstanceType<typeof Dash.Dash>;
+type NativeIcon = InstanceType<typeof Dash.DashIcon>;
+
+function boxOf(actor: DashActor): St.Widget | null {
+  return BOX in actor && actor[BOX] instanceof St.Widget ? actor[BOX] : null;
+}
+
+function iconOf(item: Clutter.Actor): NativeIcon | null {
+  if (!(item instanceof Dash.DashItemContainer) || !("child" in item) ||
+      !(item.child instanceof Dash.DashIcon)) return null;
+  if ("animatingOut" in item && item.animatingOut === true) return null;
+  return item.child;
+}
+
+// Native redisplay inserts new actors before removing obsolete ones. When
+// membership changes at several positions, correct active actor order in place
+// without recreating launchers or touching outgoing animation actors.
+function restoreOrder(actor: DashActor, expected: readonly string[], favoriteCount: number): void {
+  const box = boxOf(actor);
+  if (box === null) return;
+  const children = box.get_children();
+  const items = new Map<string, Clutter.Actor>();
+  for (const child of children) {
+    const icon = iconOf(child);
+    if (icon === null) continue;
+    const app = Dash.Dash.getAppFromSource(icon);
+    if (app === null || items.has(app.get_id())) return;
+    items.set(app.get_id(), child);
+  }
+  if (items.size !== expected.length) return;
+  const ordered: Clutter.Actor[] = [];
+  for (const id of expected) {
+    const item = items.get(id);
+    if (item === undefined) return;
+    ordered.push(item);
+  }
+  const separator = SEPARATOR in actor && actor[SEPARATOR] instanceof St.Widget
+    ? actor[SEPARATOR] : null;
+  if (separator !== null) ordered.splice(favoriteCount, 0, separator);
+  const movable = new Set(ordered);
+  let index = 0;
+  const desired = children.map((child) => movable.has(child) ? ordered[index++] ?? child : child);
+  for (const [position, child] of desired.entries()) {
+    if (box.get_child_at_index(position) !== child) box.set_child_at_index(child, position);
+  }
+}
 
 function availableCount(actor: InstanceType<typeof Dash.Dash>, displayed: number, requested: number): number {
   if (!(MAX_WIDTH in actor) || typeof actor[MAX_WIDTH] !== "number" ||
@@ -38,7 +86,7 @@ function availableCount(actor: InstanceType<typeof Dash.Dash>, displayed: number
   let verticalPadding = button.get_theme_node().get_vertical_padding();
   // Theme extents are stable during icon size animations, unlike preferred texture sizes.
   for (const item of actor[BOX].get_children()) {
-    if (item instanceof St.Bin && item.child instanceof St.Widget) {
+    if (item instanceof Dash.DashItemContainer && "child" in item && item.child instanceof St.Widget) {
       const itemTheme = item.child.get_theme_node();
       padding = Math.max(padding, itemTheme.get_horizontal_padding());
       verticalPadding = Math.max(verticalPadding, itemTheme.get_vertical_padding());
@@ -90,6 +138,8 @@ export class NativeDashController<App extends Application> {
     let active = true;
     let destroyed = false;
     let previousIds: readonly string[] = [];
+    let pending = false;
+    const watched = new Map<NativeIcon, { signals: number[]; menuOpen: boolean }>();
 
     const cancel = (): void => {
       if (idle !== 0) {
@@ -98,21 +148,37 @@ export class NativeDashController<App extends Application> {
       }
     };
 
+    const interacting = (): boolean => {
+      for (const [icon, state] of watched) {
+        if (state.menuOpen || icon.get_hover()) return true;
+      }
+      return false;
+    };
+
     const redisplay = (): void => {
       if (!active || destroyed || dragging || !Main.overview.visible ||
           Main.overview.animationInProgress || Main.overview.dash !== actor) return;
       const requested = this.source.getRequestedCount();
+      if (requested !== 0 && interacting()) { pending = true; return; }
+      pending = false;
       const displayed = this.source.getDisplayed();
       const count = requested === 0 ? 0 : availableCount(actor, displayed.size, requested);
       const suggestions = count === 0 ? [] : this.source.select(count, displayed, previousIds);
+      const realIds = Object.keys(favorites.getFavoriteMap());
+      const suggestionIds = suggestions.map((app) => app.get_id());
+      const projectedIds = [...realIds, ...suggestionIds];
+      const projectedSet = new Set(projectedIds);
+      const expected = [...projectedIds, ...[...displayed].filter((id) => !projectedSet.has(id))];
       withProjectedFavorites(favorites, suggestions, count,
         () => originalRedisplay.call(dash));
-      previousIds = suggestions.map((app) => app.get_id());
+      restoreOrder(actor, expected, projectedIds.length);
+      previousIds = suggestionIds;
+      watchIcons();
     };
 
     const schedule = (): void => {
       if (!active || destroyed) return;
-      if (dragging) return;
+      if (dragging) { pending = true; return; }
       if (!Main.overview.visible || Main.overview.dash !== actor) {
         cancel();
         originalQueue.call(dash);
@@ -131,6 +197,28 @@ export class NativeDashController<App extends Application> {
       });
     };
 
+    const resume = (): void => {
+      if (pending && !interacting()) schedule();
+    };
+    const watchIcons = (): void => {
+      const box = boxOf(actor);
+      if (box === null) return;
+      for (const item of box.get_children()) {
+        const icon = iconOf(item);
+        if (icon === null || watched.has(icon)) continue;
+        const state = { signals: [] as number[], menuOpen: false };
+        watched.set(icon, state);
+        state.signals.push(icon.connect("notify::hover", resume));
+        state.signals.push(icon.connect("menu-state-changed", (_icon, opened) => {
+          state.menuOpen = opened;
+          resume();
+        }));
+        state.signals.push(icon.connect("destroy", () => {
+          watched.delete(icon);
+          resume();
+        }));
+      }
+    };
     const dragBegin = (): void => {
       dragging = true;
       cancel();
@@ -141,6 +229,7 @@ export class NativeDashController<App extends Application> {
     };
     const hiding = (): void => {
       previousIds = [];
+      pending = false;
       cancel();
       dragging = false;
     };
@@ -149,6 +238,8 @@ export class NativeDashController<App extends Application> {
       active = false;
       cancel();
       for (const signal of overviewSignals) Main.overview.disconnect(signal);
+      for (const [icon, state] of watched) for (const signal of state.signals) icon.disconnect(signal);
+      watched.clear();
       unsubscribe?.();
       if (!destroyed) {
         if (destroySignal !== 0) actor.disconnect(destroySignal);
@@ -172,6 +263,7 @@ export class NativeDashController<App extends Application> {
       overviewSignals.push(Main.overview.connect("window-drag-begin", dragBegin));
       overviewSignals.push(Main.overview.connect("window-drag-end", dragEnd));
       overviewSignals.push(Main.overview.connect("window-drag-cancelled", dragEnd));
+      watchIcons();
       unsubscribe = this.source.subscribe(schedule);
       destroySignal = actor.connect("destroy", () => {
         destroyed = true;
