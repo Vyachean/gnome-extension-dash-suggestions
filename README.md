@@ -79,4 +79,8 @@ Proposed defaults: strict TypeScript, Oxlint, minimal build tooling, unit tests 
 - [Dash to Panel](https://github.com/home-sweet-gnome/dash-to-panel)
 - [Desktop notification categories (optional)](https://specifications.freedesktop.org/notification/latest/categories.html)
 
-License and precise release policy are pending project decisions.
+## License
+
+Dash Suggestions is free software under the [GNU General Public License, version 3 or later](LICENSE) (GPL-3.0-or-later). The original author is [Vyachean](https://github.com/Vyachean). The [NOTICE](NOTICE) contains the original copyright and the author-attribution term under GPLv3 section 7(b).
+
+Redistribution of modified or compiled versions must comply with the GPL, including provision of the corresponding source code and preservation of applicable notices. Private modifications do not have to be published. The release policy remains pending.
