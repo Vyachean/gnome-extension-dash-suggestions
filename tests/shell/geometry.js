@@ -32,7 +32,7 @@ export async function run() {
     const settings = extension.stateObj.getSettings();
     const privacy = new Gio.Settings({schema_id: 'org.gnome.desktop.privacy'});
     const pinned = Array.from({length: 6}, (_, i) => 'dash-geometry-' + i + '.desktop');
-    const candidates = Array.from({length: 40}, (_, i) => 'dash-geometry-' + (i + 6) + '.desktop');
+    const candidates = Array.from({length: 80}, (_, i) => 'dash-geometry-' + (i + 6) + '.desktop');
     const apps = [...pinned, ...candidates].map(id => system.lookup_app(id));
     assert(apps.every(Boolean), 'missing geometry fixture apps');
     const oldUsage = usage.get_most_used;
@@ -56,22 +56,44 @@ export async function run() {
         await Scripting.waitLeisure();
         const shown = ids();
         const dash = Main.overview.dash;
-        assert(shown.length < pinned.length + candidates.length, 'capacity not applied');
         assert(pinned.every((id, i) => shown[i] === id), 'favorites displaced');
         assert(new Set(shown).size === shown.length, 'duplicate icons');
         assert(shown.slice(pinned.length).every(id => candidates.includes(id)), 'unexpected app');
         assert(dash.iconSize >= 16, 'below native minimum icon size');
-        // Compare actual allocated extents of the native icon container,
-        // including Show Apps, to the available monitor allocation.
+        // GNOME chooses icon sizes. Only clamp the number if the minimum
+        // size would otherwise overflow; 80 candidates exceed even a
+        // padding-free 800px monitor at 16px per icon.
         const [x, y] = dash._dashContainer.get_transformed_position();
         const [w, h] = dash._dashContainer.get_transformed_size();
-        assert(Number.isFinite(x + y + w + h) && w > 0 && h > 0, 'invalid dash geometry');
-        assert(x >= monitor.x - 1 && x + w <= monitor.x + monitor.width + 1, 'dash overflows monitor');
-        assert(JSON.stringify(global.settings.get_strv('favorite-apps')) === JSON.stringify(pinned), 'favorites mutated');
+        const [boxX] = dash._box.get_transformed_position();
+        const [boxWidth] = dash._box.get_transformed_size();
+        const [showX] = dash._showAppsIcon.get_transformed_position();
+        const [showWidth] = dash._showAppsIcon.get_transformed_size();
+        const icons = dash._box.get_children()
+            .filter(actor => !actor.animatingOut && actor.child?._delegate?.app)
+            .map(actor => {
+                const texture = actor.child._delegate.icon.icon;
+                const [left] = texture.get_transformed_position();
+                const [width] = texture.get_transformed_size();
+                return {id: actor.child._delegate.app.get_id(), left, width, right: left + width};
+            }).sort((a, b) => a.left - b.left);
         print('DASH_SUGGESTIONS_GEOMETRY ' + JSON.stringify({
             monitor: [monitor.width, monitor.height], pinned: pinned.length,
-            recommendations: shown.length - pinned.length, iconSize: dash.iconSize, width: w,
+            recommendations: shown.length - pinned.length, iconSize: dash.iconSize,
+            container: {x, w}, box: {x: boxX, w: boxWidth}, showApps: {x: showX, w: showWidth},
+            maxWidth: dash._maxWidth, first: icons[0], last: icons.at(-1),
         }));
+        assert(Number.isFinite(x + y + w + h) && w > 0 && h > 0, 'invalid dash geometry');
+        assert(x >= monitor.x - 1 && x + w <= monitor.x + monitor.width + 1, 'dash overflows monitor');
+        assert(shown.length < pinned.length + candidates.length, 'all oversized candidates displayed');
+        assert(icons.length === shown.length, 'unexpected texture count');
+        assert(icons.every(icon => Number.isFinite(icon.left + icon.width) &&
+            icon.width >= 15 && icon.left >= boxX - 1 && icon.right <= boxX + boxWidth + 1),
+        'app icon clipped or smaller than native minimum');
+        assert(icons.every((icon, i) => i === 0 || icon.left >= icons[i - 1].right - 1), 'app icons overlap');
+        assert(showWidth > 0 && showX >= monitor.x - 1 && showX + showWidth <= monitor.x + monitor.width + 1,
+            'Show Apps outside monitor');
+        assert(JSON.stringify(global.settings.get_strv('favorite-apps')) === JSON.stringify(pinned), 'favorites mutated');
         settings.set_uint('recommendation-count', 3);
         await until(() => ids().length === pinned.length + 3, 'requested count restore failed');
         assert(Main.extensionManager.disableExtension(UUID), 'disable failed');
