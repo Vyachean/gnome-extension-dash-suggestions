@@ -32,9 +32,10 @@ function parseFixture(bytes: Uint8Array | null): FixtureDocument {
       assert.ok(typeof bucket === "number");
       return bucket;
     });
-    return { id: entry.id, lastUsedAt: entry.lastUsedAt, buckets,
-      ...("transitions" in entry ? { transitions: entry.transitions } : {}),
-      ...("running" in entry ? { running: entry.running } : {}) };
+    const result: FixtureEntry = { id: entry.id, lastUsedAt: entry.lastUsedAt, buckets };
+    if ("transitions" in entry) result.transitions = entry.transitions;
+    if ("running" in entry) result.running = entry.running;
+    return result;
   });
   return {version: value.version, generation: value.generation, entries: parsed};
 }
