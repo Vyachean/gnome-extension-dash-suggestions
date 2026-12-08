@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 import Clutter from "gi://Clutter";
 import GLib from "gi://GLib";
+import GObject from "gi://GObject";
 import St from "gi://St";
 import { gettext as _ } from "resource:///org/gnome/shell/extensions/extension.js";
 import * as Dash from "resource:///org/gnome/shell/ui/dash.js";
@@ -211,6 +212,11 @@ export class NativeDashController<App extends Application> {
     const overviewSignals: number[] = [];
     const overviewGroup = Main.layoutManager.overviewGroup;
     let entrySignal = 0;
+    // GNOME 51 owns the swipe tracker; observe its existing begin signal,
+    // without replacing gesture methods or creating another gesture handler.
+    const tracker: unknown = Reflect.get(Main.overview, "_swipeTracker");
+    const swipeTracker = tracker instanceof GObject.Object ? tracker : null;
+    let swipeSignal = 0;
     let dragging = false;
     let destroySignal = 0;
     let active = true;
@@ -313,9 +319,14 @@ export class NativeDashController<App extends Application> {
     // setting Overview.visible/animationInProgress and starting animation.
     // The synchronous actor notification is before any rendered frame.
     // Re-sample even without an invalidation (time, AppUsage, TTL changes).
-    // Gesture entry sets Overview.visible earlier; do not mutate that transition.
+    // Gesture entry sets Overview.visible earlier, so its begin signal
+    // samples while still hidden, before the first progress update.
     const onEntry = (): void => {
       if (overviewGroup.visible && !Main.overview.visible && !Main.overview.animationInProgress) onHidden();
+    };
+
+    const onSwipeBegin = (): void => {
+      if (!Main.overview.visible && !Main.overview.animationInProgress) onHidden();
     };
 
     // Ranking notifications need no native redisplay while the committed
@@ -342,6 +353,7 @@ export class NativeDashController<App extends Application> {
       cancel();
       for (const signal of overviewSignals) Main.overview.disconnect(signal);
       if (entrySignal !== 0) overviewGroup.disconnect(entrySignal);
+      if (swipeSignal !== 0) swipeTracker?.disconnect(swipeSignal);
       unsubscribe?.();
       if (!destroyed) {
         markers.clear();
@@ -361,6 +373,7 @@ export class NativeDashController<App extends Application> {
       overviewSignals.push(Main.overview.connect("shown", schedule));
       overviewSignals.push(Main.overview.connect("hidden", onHidden));
       entrySignal = overviewGroup.connect("notify::visible", onEntry);
+      if (swipeTracker !== null) swipeSignal = swipeTracker.connect("begin", onSwipeBegin);
       overviewSignals.push(Main.overview.connect("item-drag-begin", dragBegin));
       overviewSignals.push(Main.overview.connect("item-drag-end", dragEnd));
       overviewSignals.push(Main.overview.connect("item-drag-cancelled", dragEnd));

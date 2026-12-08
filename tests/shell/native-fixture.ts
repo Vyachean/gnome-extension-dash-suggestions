@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import GObject from 'gi://GObject';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
@@ -177,4 +178,12 @@ export function assertMarkerSize(item: Clutter.Actor, marker: St.Label): void {
     } finally {
         marker.show();
     }
+}
+
+// Emit the native tracker signals, not a mocked Overview method. This
+// exercises the Shell's gesture state machine, not physical input hardware.
+export function overviewSwipeTracker(): GObject.Object {
+    const tracker: unknown = Reflect.get(Main.overview, '_swipeTracker');
+    if (!(tracker instanceof GObject.Object)) throw new Error('missing native Overview swipe tracker');
+    return tracker;
 }

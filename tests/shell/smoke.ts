@@ -9,7 +9,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
 import {measurePhase} from './performance.js';
-import {ACTIVE, INACTIVE, assert, required, method, extension, extensionSettings, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconFor, openMenu, favoriteAction, actorProperty, iconEntries, markerEntries, assertMarkerSize, nextOverview as commitOverview} from './native-fixture.js';
+import {ACTIVE, INACTIVE, assert, required, method, extension, extensionSettings, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconFor, openMenu, favoriteAction, actorProperty, iconEntries, markerEntries, assertMarkerSize, overviewSwipeTracker, nextOverview as commitOverview} from './native-fixture.js';
 
 const UUID = 'dash-suggestions@vyachean.github.io';
 const id = (name: string) => 'dash-test-' + name + '.desktop';
@@ -318,6 +318,57 @@ async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
     }
 }
 
+async function checkLearningToDash(settings: Gio.Settings, usageReads: () => number): Promise<void> {
+    const tracker = Shell.WindowTracker.get_default();
+    const system = Shell.AppSystem.get_default();
+    const first = 'org.gnome.DashTest.Alpha';
+    const second = 'org.gnome.DashTest.Beta';
+    const firstId = first + '.desktop';
+    const secondId = second + '.desktop';
+    assert(system.lookup_app(firstId) !== null && system.lookup_app(secondId) !== null, 'missing learning desktop fixtures');
+    const processes: Gio.Subprocess[] = [];
+    const file = Gio.File.new_for_path(GLib.build_filenamev([GLib.get_user_state_dir(), 'dash-suggestions', 'history.json']));
+    try {
+        settings.set_boolean('learn-usage', true);
+        await toggle(true);
+        await nextOverview(() => equalIds(ids(), expected), 'learning baseline');
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'learning hidden');
+        const qualify = async (appId: string, desktopId: string): Promise<Gio.Subprocess> => {
+            const process = Gio.Subprocess.new(['gjs', '-m', '/opt/dash-test/learning-window.js', appId], Gio.SubprocessFlags.NONE);
+            processes.push(process);
+            await until(() => tracker.focus_app?.get_id() === desktopId, 'fixture focus: ' + desktopId);
+            // Let the app-state redisplay settle before sampling usage reads.
+            await Scripting.waitLeisure();
+            await Scripting.sleep(300);
+            const before = usageReads();
+            await until(() => usageReads() > before, 'qualified activation invalidated hidden rank: ' + desktopId);
+            return process;
+        };
+        const firstProcess = await qualify(first, firstId);
+        const secondProcess = await qualify(second, secondId);
+        assert(!file.query_exists(null), 'learning saved before coalescing interval');
+        firstProcess.force_exit();
+        secondProcess.force_exit();
+        await until(() => !system.get_running().some(app => [firstId, secondId].includes(app.get_id())), 'learning fixtures stopped');
+        await until(() => ids().includes(firstId) && ids().includes(secondId), 'learned applications recommended while hidden');
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'learning first reopen');
+        assert(ids().includes(firstId) && ids().includes(secondId), 'first reopen missed learned apps');
+        settings.set_boolean('learn-usage', false);
+        await nextOverview(() => equalIds(ids(), expected), 'learning opt-out restores cold start');
+        await until(() => !file.query_exists(null), 'learning history removed');
+        print('DASH_SUGGESTIONS_LEARNING_OK');
+    } finally {
+        for (const process of processes) process.force_exit();
+        settings.set_boolean('learn-usage', false);
+        if (state() === ACTIVE) await toggle(false);
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'restore after learning test');
+        await until(() => equalIds(ids(), [pinned]), 'learning test cleanup');
+    }
+}
+
 export async function run() {
     await until(() => state() === ACTIVE, 'initial extension activation');
     await toggle(false);
@@ -415,6 +466,26 @@ export async function run() {
                 await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'fresh usage first reopen');
                 usage.get_most_used = normalUsage;
                 await nextOverview(() => equalIds(ids(), expected), 'restore usage freshness fixture');
+                Main.overview.hide();
+                await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'hidden gesture fixture');
+                const beforeGesture = usageReads;
+                usage.get_most_used = () => {
+                    usageReads++;
+                    return [appAt(0), appAt(4), appAt(1), appAt(2), appAt(3)];
+                };
+                const swipe = overviewSwipeTracker();
+                swipe.emit('begin', 0);
+                assert(usageReads > beforeGesture, 'gesture begin did not sample current usage');
+                assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'gesture begins with stale ranking');
+                const beforeProgress = usageReads;
+                swipe.emit('update', 0.5);
+                swipe.emit('end', 0, 1);
+                await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'gesture overview shown');
+                assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'gesture transition changed membership');
+                assert(usageReads === beforeProgress, 'gesture progress queried ranking');
+                usage.get_most_used = normalUsage;
+                await nextOverview(() => equalIds(ids(), expected), 'restore gesture freshness fixture');
+                print('DASH_SUGGESTIONS_GESTURE_OK');
             }
             const alphaIcon = iconFor(id('alpha'));
             alphaIcon.set_hover(true);
@@ -528,6 +599,8 @@ export async function run() {
         // wall-time thresholds on shared CI; enforce deterministic no-polling
         // and coalescing invariants, record numerical results for review.
         const reads = () => usageReads;
+        print('DASH_TEST_STAGE learning-to-dash');
+        await checkLearningToDash(settings, () => usageReads);
         print('DASH_TEST_STAGE performance-baseline');
         await measurePhase('baseline', reads, until, () => equalIds(ids(), [pinned]));
         await toggle(true);
