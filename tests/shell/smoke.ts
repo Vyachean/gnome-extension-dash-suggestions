@@ -9,7 +9,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
 import {measurePhase} from './performance.js';
-import {ACTIVE, INACTIVE, assert, required, method, extension, extensionSettings, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconFor, openMenu, favoriteAction, actorProperty} from './native-fixture.js';
+import {ACTIVE, INACTIVE, assert, required, method, extension, extensionSettings, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconFor, openMenu, favoriteAction, actorProperty, iconEntries, markerEntries, assertMarkerSize, overviewSwipeTracker, nextOverview as commitOverview} from './native-fixture.js';
 
 const UUID = 'dash-suggestions@vyachean.github.io';
 const id = (name: string) => 'dash-test-' + name + '.desktop';
@@ -32,6 +32,26 @@ async function until(predicate: () => boolean, description: string) {
 
 function equalIds(actual: readonly string[], wanted: readonly string[]) {
     return JSON.stringify(actual) === JSON.stringify(wanted);
+}
+
+async function nextOverview(predicate: () => boolean, description: string): Promise<void> {
+    await commitOverview(predicate, description, until);
+}
+
+function assertMarkers(wanted: readonly string[]): void {
+    const found: string[] = [];
+    for (const {id: appId, app, icon, item, marker} of markerEntries()) {
+        if (marker === undefined) {
+            assert(icon.accessible_name === app.get_name(), 'ordinary tooltip altered');
+            continue;
+        }
+        found.push(appId);
+        assert(!marker.reactive && !marker.can_focus, 'marker intercepts native interaction');
+        assert(icon.accessible_name !== app.get_name() &&
+            icon.accessible_name?.startsWith(app.get_name()), 'recommendation label absent');
+        assertMarkerSize(item, marker);
+    }
+    assert(equalIds(found, wanted), 'incorrect recommendation markers: ' + JSON.stringify(found));
 }
 
 function state() {
@@ -236,17 +256,58 @@ async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
         sources.push(live);
         Main.messageTray.add(live);
         const liveNotification = addNotification(live);
-        await until(() => ids().includes(appId), 'notification-only recommendation');
+        await Scripting.sleep(300);
+        assert(!ids().includes(appId), 'notification changed visible Dash');
+        await nextOverview(() => ids().includes(appId), 'notification-only recommendation');
         settings.set_strv('excluded-apps', [appId]);
         await until(() => !ids().includes(appId), 'exclude notification-only candidate');
         settings.set_strv('excluded-apps', []);
-        await until(() => ids().includes(appId), 'restore notification-only candidate');
+        await nextOverview(() => ids().includes(appId), 'restore notification-only candidate');
         settings.set_boolean('use-notifications', false);
-        await until(() => !ids().includes(appId), 'notification opt-out');
+        await nextOverview(() => !ids().includes(appId), 'notification opt-out');
         settings.set_boolean('use-notifications', true);
-        await until(() => ids().includes(appId), 'notification opt-in');
+        await nextOverview(() => ids().includes(appId), 'notification opt-in');
         liveNotification.destroy();
-        await until(() => !ids().includes(appId), 'notification removal in Dash');
+        await nextOverview(() => !ids().includes(appId), 'notification removal in Dash');
+        // Hidden evidence must be committed without a second Overview cycle
+        // or a native app-state/favorite update.
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'notification hidden fixture');
+        const hiddenSource = new MessageTray.Source({});
+        Object.assign(hiddenSource, {app});
+        sources.push(hiddenSource);
+        Main.messageTray.add(hiddenSource);
+        const hiddenNotification = addNotification(hiddenSource);
+        await until(() => ids().includes(appId), 'hidden notification committed');
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'first reopen after notification');
+        assert(ids().includes(appId), 'first reopen missed hidden notification');
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'hidden acknowledgement fixture');
+        hiddenNotification.acknowledged = true;
+        await until(() => !ids().includes(appId), 'hidden acknowledgement committed');
+        hiddenNotification.acknowledged = false;
+        await until(() => ids().includes(appId), 'hidden unacknowledged notification committed');
+        hiddenNotification.destroy();
+        await until(() => !ids().includes(appId), 'hidden notification removal committed');
+        const expirySource = new MessageTray.Source({});
+        Object.assign(expirySource, {app});
+        sources.push(expirySource);
+        Main.messageTray.add(expirySource);
+        // Set the timestamp near the TTL boundary rather than waiting 30 minutes.
+        const expiring = new MessageTray.Notification({
+            source: expirySource, title: 'Expiry fixture', urgency: MessageTray.Urgency.LOW,
+            datetime: required(GLib.DateTime.new_from_unix_local(Math.floor(Date.now() / 1000) - 1800 + 5),
+                'invalid expiry fixture timestamp'),
+        });
+        expirySource.addNotification(expiring);
+        await until(() => ids().includes(appId), 'near-expiry notification committed');
+        await until(() => !ids().includes(appId), 'hidden notification expired without another event');
+        assert(!expiring.acknowledged, 'expiry fixture was acknowledged instead of expiring');
+        expiring.destroy();
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'reopen after hidden removal');
+        assert(!ids().includes(appId), 'first reopen retained removed notification');
         print('DASH_SUGGESTIONS_NOTIFICATIONS_OK');
     } finally {
         observer.dispose();
@@ -254,6 +315,57 @@ async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
         for (const source of sources) {
             if (Main.messageTray.contains(source)) Reflect.apply(method(source, 'destroy'), source, []);
         }
+    }
+}
+
+async function checkLearningToDash(settings: Gio.Settings, usageReads: () => number): Promise<void> {
+    const tracker = Shell.WindowTracker.get_default();
+    const system = Shell.AppSystem.get_default();
+    const first = 'org.gnome.DashTest.Alpha';
+    const second = 'org.gnome.DashTest.Beta';
+    const firstId = first + '.desktop';
+    const secondId = second + '.desktop';
+    assert(system.lookup_app(firstId) !== null && system.lookup_app(secondId) !== null, 'missing learning desktop fixtures');
+    const processes: Gio.Subprocess[] = [];
+    const file = Gio.File.new_for_path(GLib.build_filenamev([GLib.get_user_state_dir(), 'dash-suggestions', 'history.json']));
+    try {
+        settings.set_boolean('learn-usage', true);
+        await toggle(true);
+        await nextOverview(() => equalIds(ids(), expected), 'learning baseline');
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'learning hidden');
+        const qualify = async (appId: string, desktopId: string): Promise<Gio.Subprocess> => {
+            const process = Gio.Subprocess.new(['gjs', '-m', '/opt/dash-test/learning-window.js', appId], Gio.SubprocessFlags.NONE);
+            processes.push(process);
+            await until(() => tracker.focus_app?.get_id() === desktopId, 'fixture focus: ' + desktopId);
+            // Let the app-state redisplay settle before sampling usage reads.
+            await Scripting.waitLeisure();
+            await Scripting.sleep(300);
+            const before = usageReads();
+            await until(() => usageReads() > before, 'qualified activation invalidated hidden rank: ' + desktopId);
+            return process;
+        };
+        const firstProcess = await qualify(first, firstId);
+        const secondProcess = await qualify(second, secondId);
+        assert(!file.query_exists(null), 'learning saved before coalescing interval');
+        firstProcess.force_exit();
+        secondProcess.force_exit();
+        await until(() => !system.get_running().some(app => [firstId, secondId].includes(app.get_id())), 'learning fixtures stopped');
+        await until(() => ids().includes(firstId) && ids().includes(secondId), 'learned applications recommended while hidden');
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'learning first reopen');
+        assert(ids().includes(firstId) && ids().includes(secondId), 'first reopen missed learned apps');
+        settings.set_boolean('learn-usage', false);
+        await nextOverview(() => equalIds(ids(), expected), 'learning opt-out restores cold start');
+        await until(() => !file.query_exists(null), 'learning history removed');
+        print('DASH_SUGGESTIONS_LEARNING_OK');
+    } finally {
+        for (const process of processes) process.force_exit();
+        settings.set_boolean('learn-usage', false);
+        if (state() === ACTIVE) await toggle(false);
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'restore after learning test');
+        await until(() => equalIds(ids(), [pinned]), 'learning test cleanup');
     }
 }
 
@@ -291,10 +403,11 @@ export async function run() {
     // Fixture inputs only: real Shell.App, native Dash and lifecycle remain unmocked.
     // No AccountsService/usage history dependency in the disposable container.
     let usageReads = 0;
-    usage.get_most_used = () => {
+    const normalUsage = () => {
         usageReads++;
         return [appAt(0), appAt(5), appAt(1), appAt(1), appAt(2), appAt(3), appAt(4)];
     };
+    usage.get_most_used = normalUsage;
     parental.shouldShowApp = info => info.should_show();
 
     try {
@@ -314,6 +427,8 @@ export async function run() {
         const runCycle = async (cycle: number): Promise<void> => {
             await toggle(true);
             await until(() => equalIds(ids(), expected), 'recommendations: ' + JSON.stringify(ids()));
+            await Scripting.sleep(300);
+            assertMarkers(expected.slice(1));
             assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]),
                 'Extension wrote favorite-apps');
             assert(equalIds(favorites.getFavorites().map(app => app.get_id()), [pinned]),
@@ -331,36 +446,84 @@ export async function run() {
                     usageReads++;
                     return [appAt(0), appAt(1), appAt(2), appAt(3)];
                 };
-                await until(() => equalIds(ids(), expected), 'notification-only baseline');
+                await nextOverview(() => equalIds(ids(), expected), 'notification-only baseline');
                 await checkNotifications(settings, appAt(4));
+                usage.get_most_used = normalUsage;
+                settings.set_uint('recommendation-count', 3);
+                await nextOverview(() => equalIds(ids(), expected), 'restore notification fixture');
+                Main.overview.hide();
+                await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'hidden usage freshness fixture');
+                const readsBeforeEntry = usageReads;
                 usage.get_most_used = () => {
                     usageReads++;
-                    return [appAt(0), appAt(5), appAt(1), appAt(1), appAt(2), appAt(3), appAt(4)];
+                    return [appAt(0), appAt(4), appAt(1), appAt(2), appAt(3)];
                 };
-                settings.set_uint('recommendation-count', 3);
-                await until(() => equalIds(ids(), expected), 'restore notification fixture');
+                // No queueRedisplay or settings event: the normal entry boundary
+                // must read current usage before the first transition frame.
+                Main.overview.show();
+                assert(usageReads > readsBeforeEntry, 'entry did not sample current usage');
+                assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'entry retained stale ranking');
+                await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'fresh usage first reopen');
+                usage.get_most_used = normalUsage;
+                await nextOverview(() => equalIds(ids(), expected), 'restore usage freshness fixture');
+                Main.overview.hide();
+                await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'hidden gesture fixture');
+                const beforeGesture = usageReads;
+                usage.get_most_used = () => {
+                    usageReads++;
+                    return [appAt(0), appAt(4), appAt(1), appAt(2), appAt(3)];
+                };
+                const swipe = overviewSwipeTracker();
+                swipe.emit('begin', 0);
+                assert(usageReads > beforeGesture, 'gesture begin did not sample current usage');
+                assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'gesture begins with stale ranking');
+                const beforeProgress = usageReads;
+                swipe.emit('update', 0.5);
+                swipe.emit('end', 0, 1);
+                await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'gesture overview shown');
+                assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'gesture transition changed membership');
+                assert(usageReads === beforeProgress, 'gesture progress queried ranking');
+                usage.get_most_used = normalUsage;
+                await nextOverview(() => equalIds(ids(), expected), 'restore gesture freshness fixture');
+                print('DASH_SUGGESTIONS_GESTURE_OK');
             }
             const alphaIcon = iconFor(id('alpha'));
             alphaIcon.set_hover(true);
-            settings.set_strv('excluded-apps', [pinned, id('alpha'), id('alpha')]);
+            usage.get_most_used = () => {
+                usageReads++;
+                return [appAt(0), appAt(4), appAt(1), appAt(2), appAt(3)];
+            };
+            const beforeRanking = usageReads;
+            const originalItems = iconEntries().map(entry => entry.icon);
+            queueRedisplay().call(nativeDash());
             await Scripting.sleep(300);
-            assert(equalIds(ids(), expected), 'hover must defer recommendation replacement');
+            assert(equalIds(ids(), expected), 'hover must not change recommendation slots');
             alphaIcon.set_hover(false);
-            await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma'), id('delta')]), 'exclude suggestion but preserve pinned');
-            assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'exclusion modified favorites');
-            settings.set_strv('excluded-apps', []);
-            await until(() => equalIds(ids(), expected), 'restore excluded recommendation');
             const menuIcon = iconFor(id('alpha'));
             const menu = openMenu(menuIcon);
             assert(menu.isOpen, 'native app menu opened');
-            settings.set_strv('excluded-apps', [id('alpha')]);
+            queueRedisplay().call(nativeDash());
             await Scripting.sleep(300);
-            assert(equalIds(ids(), expected), 'open menu must defer replacement');
+            assert(equalIds(ids(), expected), 'open menu must not change recommendation slots');
             menu.close();
             menuIcon.set_hover(false);
-            await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma'), id('delta')]), 'resume after menu');
+            await Scripting.sleep(300);
+            assert(equalIds(ids(), expected), 'ending interaction must not commit visible ranking');
+            assert(usageReads === beforeRanking, 'visible redisplay queried ranking');
+            assert(originalItems.every(item => iconEntries().some(entry => entry.icon === item)), 'visible rank update recreated a native launcher');
+            await nextOverview(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
+                'stronger challenger replaces gamma in its slot');
+            usage.get_most_used = normalUsage;
+            await nextOverview(() => equalIds(ids(), expected), 'restore normal ranking');
+
+            settings.set_strv('excluded-apps', [pinned, id('alpha'), id('alpha')]);
+            await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma')]),
+                'explicit exclusion removes suggestion without replacing it while visible');
+            assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'exclusion modified favorites');
+            await nextOverview(() => equalIds(ids(), [pinned, id('delta'), id('beta'), id('gamma')]),
+                'fill excluded slot while hidden');
             settings.set_strv('excluded-apps', []);
-            await until(() => equalIds(ids(), expected), 'restore after menu');
+            await nextOverview(() => equalIds(ids(), expected), 'restore excluded recommendation');
             // Activate the real favorite item in the native menu. Only this
             // explicit user action is allowed to change the favorite setting.
             const pinIcon = iconFor(id('alpha'));
@@ -370,13 +533,17 @@ export async function run() {
             favoriteAction(pinMenu).activate(null);
             pinIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned, id('alpha')]), 'pin suggested app through menu');
-            await until(() => equalIds(ids(), [...expected, id('delta')]), 'pin does not duplicate app');
+            await until(() => equalIds(ids(), expected), 'pin does not duplicate app or refill a visible slot');
+            await Scripting.sleep(300);
+            assertMarkers([id('beta'), id('gamma')]);
             const unpinIcon = iconFor(id('alpha'));
             const unpinMenu = openMenu(unpinIcon);
             favoriteAction(unpinMenu).activate(null);
             unpinIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'unpin through native menu');
             await until(() => equalIds(ids(), expected), 'unpin restores suggestions');
+            await Scripting.sleep(300);
+            assertMarkers(expected.slice(1));
 
             // Native drag/drop target methods, with real Shell.App and actor.
             // This exercises the actual index calculation and scheduled favorite
@@ -393,7 +560,7 @@ export async function run() {
             }
             dragIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [id('beta'), pinned]), 'drag pins at requested position');
-            await until(() => equalIds(ids(), [id('beta'), pinned, id('alpha'), id('gamma'), id('delta')]), 'drag pin preserves recommendation count');
+            await until(() => equalIds(ids(), [id('beta'), pinned, id('alpha'), id('gamma')]), 'drag pin preserves native order without visible refill');
             favorites.removeFavorite(id('beta'));
             await until(() => equalIds(ids(), expected), 'restore after explicit drag pin');
             print('DASH_SUGGESTIONS_INTERACTION_OK');
@@ -402,21 +569,22 @@ export async function run() {
             await until(() => equalIds(ids(), [pinned]), 'count zero');
             assert(usageReads === beforeDisabled, 'Usage read while count is zero');
             settings.set_uint('recommendation-count', 1);
-            await until(() => equalIds(ids(), [pinned, id('alpha')]), 'count one');
+            await nextOverview(() => equalIds(ids(), [pinned, id('alpha')]), 'count one');
             settings.set_uint('recommendation-count', 4294967295);
-            await until(() => equalIds(ids(), [...expected, id('delta')]), 'large count');
+            await nextOverview(() => equalIds(ids(), [...expected, id('delta')]), 'large count');
             settings.set_uint('recommendation-count', 3);
-            await until(() => equalIds(ids(), expected), 'restore count');
+            await nextOverview(() => equalIds(ids(), expected), 'restore count');
 
             const beforePrivacy = usageReads;
             privacy.set_boolean('remember-app-usage', false);
             await until(() => equalIds(ids(), [pinned]), 'privacy opt-out');
             assert(usageReads === beforePrivacy, 'Usage read while privacy disabled');
             privacy.set_boolean('remember-app-usage', true);
-            await until(() => equalIds(ids(), expected), 'privacy opt-in');
+            await nextOverview(() => equalIds(ids(), expected), 'privacy opt-in');
 
             await toggle(false);
             await until(() => equalIds(ids(), [pinned]), 'recommendation cleanup');
+            assertMarkers([]);
             assert(queueRedisplay() === originalQueue,
                 'Native queue hook not restored');
             assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]),
@@ -431,6 +599,8 @@ export async function run() {
         // wall-time thresholds on shared CI; enforce deterministic no-polling
         // and coalescing invariants, record numerical results for review.
         const reads = () => usageReads;
+        print('DASH_TEST_STAGE learning-to-dash');
+        await checkLearningToDash(settings, () => usageReads);
         print('DASH_TEST_STAGE performance-baseline');
         await measurePhase('baseline', reads, until, () => equalIds(ids(), [pinned]));
         await toggle(true);

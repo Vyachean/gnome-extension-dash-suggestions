@@ -2,7 +2,10 @@
 // Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import GObject from 'gi://GObject';
 import Shell from 'gi://Shell';
+import St from 'gi://St';
+import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as Dash from 'resource:///org/gnome/shell/ui/dash.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
@@ -141,4 +144,46 @@ export function favorites(): Favorites {
     const value: unknown = AppFavorites.getAppFavorites();
     if (!isFavorites(value)) throw new Error('missing native favorites API');
     return value;
+}
+
+export async function nextOverview(predicate: () => boolean, description: string,
+    until: (predicate: () => boolean, description: string) => Promise<void>): Promise<void> {
+    Main.overview.hide();
+    await until(() => !Main.overview.visible && !Main.overview.animationInProgress, description + ': hidden');
+    await Scripting.sleep(100);
+    await until(predicate, description + ': committed while hidden');
+    Main.overview.show();
+    await until(() => Main.overview.visible && !Main.overview.animationInProgress, description + ': shown');
+    await until(predicate, description + ': retained when shown');
+}
+
+export function markerEntries() {
+    return iconEntries().map(({id, icon}) => {
+        const item = required(icon.get_parent(), 'missing native item');
+        const app = required(Dash.Dash.getAppFromSource(icon), 'missing native app');
+        const markers = item.get_children().filter(child => child.name === 'dash-suggestions-marker');
+        assert(markers.length <= 1, 'duplicate recommendation marker');
+        const marker = markers[0];
+        if (marker !== undefined && !(marker instanceof St.Label)) throw new Error('invalid recommendation marker');
+        return {id, icon, item, app, marker};
+    });
+}
+
+export function assertMarkerSize(item: Clutter.Actor, marker: St.Label): void {
+    const preferred = item.get_preferred_size();
+    marker.hide();
+    try {
+        assert(JSON.stringify(item.get_preferred_size()) === JSON.stringify(preferred),
+            'marker changes native item preferred size');
+    } finally {
+        marker.show();
+    }
+}
+
+// Emit the native tracker signals, not a mocked Overview method. This
+// exercises the Shell's gesture state machine, not physical input hardware.
+export function overviewSwipeTracker(): GObject.Object {
+    const tracker: unknown = Reflect.get(Main.overview, '_swipeTracker');
+    if (!(tracker instanceof GObject.Object)) throw new Error('missing native Overview swipe tracker');
+    return tracker;
 }

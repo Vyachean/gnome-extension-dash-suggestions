@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 import Clutter from "gi://Clutter";
 import GLib from "gi://GLib";
+import GObject from "gi://GObject";
 import St from "gi://St";
+import { gettext as _ } from "resource:///org/gnome/shell/extensions/extension.js";
 import * as Dash from "resource:///org/gnome/shell/ui/dash.js";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import { type Application, type FavoriteReaders, withProjectedFavorites } from "./projection.js";
@@ -32,6 +34,7 @@ const MIN_ICON_SIZE = 16;
 const SEPARATOR = "_separator";
 type DashActor = InstanceType<typeof Dash.Dash>;
 type NativeIcon = InstanceType<typeof Dash.DashIcon>;
+type NativeItem = InstanceType<typeof Dash.DashItemContainer>;
 
 function boxOf(actor: DashActor): St.Widget | null {
   return BOX in actor && actor[BOX] instanceof St.Widget ? actor[BOX] : null;
@@ -42,6 +45,60 @@ function iconOf(item: Clutter.Actor): NativeIcon | null {
       !(item.child instanceof Dash.DashIcon)) return null;
   if ("animatingOut" in item && item.animatingOut) return null;
   return item.child;
+}
+
+// Only decorate extension-owned recommendations. DashItemContainer already
+// has a native BinLayout, so a small non-reactive label can overlap the icon
+// without wrapping/reparenting the button or touching its running indicator.
+class SuggestionMarkers {
+  private readonly marks = new Map<NativeItem, {
+    marker: St.Label;
+    name: string;
+    destroySignal: number;
+  }>();
+
+  sync(actor: DashActor, ids: ReadonlySet<string>): void {
+    const box = boxOf(actor);
+    if (box === null) { this.clear(); return; }
+    const wanted = new Map<NativeItem, string>();
+    for (const item of box.get_children()) {
+      if (!(item instanceof Dash.DashItemContainer)) continue;
+      const icon = iconOf(item);
+      if (icon === null) continue;
+      const app = Dash.Dash.getAppFromSource(icon);
+      if (app !== null && ids.has(app.get_id())) wanted.set(item, app.get_name());
+    }
+    for (const item of this.marks.keys()) if (!wanted.has(item)) this.remove(item);
+    for (const [item, name] of wanted) {
+      if (this.marks.has(item)) continue;
+      const marker = new St.Label({
+        name: "dash-suggestions-marker",
+        text: "✦",
+        style: "font-size: 9px; font-weight: bold; padding: 0;",
+        reactive: false,
+        can_focus: false,
+        x_align: Clutter.ActorAlign.END,
+        y_align: Clutter.ActorAlign.START,
+      });
+      const destroySignal = item.connect("destroy", () => { this.marks.delete(item); });
+      this.marks.set(item, { marker, name, destroySignal });
+      item.add_child(marker);
+      item.setLabelText(`${name} — ${_("Recommendation")}`);
+    }
+  }
+
+  private remove(item: NativeItem): void {
+    const mark = this.marks.get(item);
+    if (mark === undefined) return;
+    this.marks.delete(item);
+    item.disconnect(mark.destroySignal);
+    mark.marker.destroy();
+    item.setLabelText(mark.name);
+  }
+
+  clear(): void {
+    for (const item of this.marks.keys()) this.remove(item);
+  }
 }
 
 // Native redisplay inserts new actors before removing obsolete ones. When
@@ -128,6 +185,7 @@ export interface DashSource<App extends Application> {
   readonly favorites: FavoriteReaders<App>;
   readonly getDisplayed: () => ReadonlySet<string>;
   readonly getRequestedCount: () => number;
+  readonly filterAllowed: (apps: readonly App[]) => readonly App[];
   readonly select: (count: number, displayed: ReadonlySet<string>, previousIds: readonly string[]) => readonly App[];
   readonly subscribe: (refresh: () => void) => () => void;
 }
@@ -152,13 +210,21 @@ export class NativeDashController<App extends Application> {
     let unsubscribe: (() => void) | null = null;
     let idle = 0;
     const overviewSignals: number[] = [];
+    const overviewGroup = Main.layoutManager.overviewGroup;
+    let entrySignal = 0;
+    // GNOME 51 owns the swipe tracker; observe its existing begin signal,
+    // without replacing gesture methods or creating another gesture handler.
+    const tracker: unknown = Reflect.get(Main.overview, "_swipeTracker");
+    const swipeTracker = tracker instanceof GObject.Object ? tracker : null;
+    let swipeSignal = 0;
     let dragging = false;
     let destroySignal = 0;
     let active = true;
     let destroyed = false;
     let previousIds: readonly string[] = [];
-    let pending = false;
-    const watched = new Map<NativeIcon, { signals: number[]; menuOpen: boolean }>();
+    let committed: readonly App[] = [];
+    let initialized = false;
+    const markers = new SuggestionMarkers();
 
     const cancel = (): void => {
       if (idle !== 0) {
@@ -167,100 +233,130 @@ export class NativeDashController<App extends Application> {
       }
     };
 
-    const interacting = (): boolean => {
-      for (const [icon, state] of watched) {
-        if (state.menuOpen || icon.get_hover()) return true;
-      }
-      return false;
-    };
-
     const redisplay = (): void => {
-      if (!active || destroyed || dragging || !Main.overview.visible ||
-          Main.overview.animationInProgress || Main.overview.dash !== actor) return;
+      if (!active || destroyed || Main.overview.dash !== actor) return;
+      const hidden = !Main.overview.visible && !Main.overview.animationInProgress;
       const requested = this.source.getRequestedCount();
-      if (requested !== 0 && interacting()) { pending = true; return; }
-      pending = false;
       const displayed = this.source.getDisplayed();
-      const count = requested === 0 ? 0 : availableCount(actor, displayed.size, requested);
-      const suggestions = count === 0 ? [] : this.source.select(count, displayed, previousIds);
       const realIds = Object.keys(favorites.getFavoriteMap());
-      const suggestionIds = suggestions.map((app) => app.get_id());
-      const projectedIds = [...realIds, ...suggestionIds];
+      const realSet = new Set(realIds);
+
+      // Reconcile native state even while visible or during a drag. Only
+      // recommendation selection is frozen, not the native Dash redisplay.
+      // Initial activation with the Overview already open is a one-time
+      // bootstrap; all subsequent ranking commits require a hidden Overview.
+      const bootstrap = !initialized && !Main.overview.animationInProgress &&
+        !dragging && Main.overview.visible;
+      if (requested === 0) {
+        committed = [];
+        previousIds = [];
+        initialized = true;
+      } else if (!dragging && (hidden || bootstrap)) {
+        const count = availableCount(actor, displayed.size, requested);
+        committed = count === 0 ? [] : this.source.select(count, displayed, previousIds);
+        previousIds = committed.map((app) => app.get_id());
+        // Unknown initial allocation may become usable once Overview is shown.
+        if (count > 0 || bootstrap) initialized = true;
+      } else {
+        // Mandatory eligibility removals take precedence over visual stability.
+        // Retain prior slot IDs for the next hidden ranking pass.
+        committed = this.source.filterAllowed(committed);
+      }
+
+      // A recommendation that starts running remains at its projected slot
+      // until hidden reconciliation. Native favorites always take precedence.
+      const candidates = committed.filter((app) => !realSet.has(app.get_id()));
+      // A running app consumes a native slot whether projected or not.
+      // Only non-running recommendations consume additional capacity.
+      let budget = candidates.length === 0 ? 0 : availableCount(actor, displayed.size, candidates.length);
+      const suggestions = candidates.filter((app) => {
+        if (displayed.has(app.get_id())) return true;
+        if (budget === 0) return false;
+        budget -= 1;
+        return true;
+      });
+      const projectedIds = [...realIds, ...suggestions.map((app) => app.get_id())];
       const projectedSet = new Set(projectedIds);
       const expected = [...projectedIds, ...[...displayed].filter((id) => !projectedSet.has(id))];
-      withProjectedFavorites(favorites, suggestions, count,
+
+      if (suggestions.length === 0) originalRedisplay.call(dash);
+      else withProjectedFavorites(favorites, suggestions, suggestions.length,
         () => originalRedisplay.call(dash));
-      restoreOrder(actor, expected, projectedIds.length);
-      previousIds = suggestionIds;
-      watchIcons();
+      // Only correct the native multi-item diff when the recommendation
+      // projection is active and invisible. Never manually move visible icons.
+      if (hidden && suggestions.length > 0) restoreOrder(actor, expected, projectedIds.length);
+      markers.sync(actor, new Set(suggestions.map((app) => app.get_id())));
+    };
+
+    const reconcile = (): void => {
+      try {
+        redisplay();
+      } catch (error) {
+        logError(error, "Dash Suggestions redisplay failed");
+        this.disable();
+      }
     };
 
     const schedule = (): void => {
       if (!active || destroyed) return;
-      if (dragging) { pending = true; return; }
-      if (!Main.overview.visible || Main.overview.dash !== actor) {
-        cancel();
-        originalQueue.call(dash);
-        return;
-      }
       if (idle !== 0) return;
       idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
         idle = 0;
-        try {
-          redisplay();
-        } catch (error) {
-          logError(error, "Dash Suggestions prototype redisplay failed");
-          this.disable();
-        }
+        reconcile();
         return GLib.SOURCE_REMOVE;
       });
     };
 
-    const resume = (): void => {
-      if (pending && !interacting()) schedule();
+    // GNOME can emit hidden and immediately begin a queued reopening in
+    // the same stack. Commit here, before the next transition, not at idle.
+    const onHidden = (): void => {
+      if (!active || destroyed) return;
+      cancel();
+      reconcile();
     };
-    const watchIcons = (): void => {
-      const box = boxOf(actor);
-      if (box === null) return;
-      for (const item of box.get_children()) {
-        const icon = iconOf(item);
-        if (icon === null || watched.has(icon)) continue;
-        const state = { signals: [] as number[], menuOpen: false };
-        watched.set(icon, state);
-        state.signals.push(icon.connect("notify::hover", resume));
-        state.signals.push(icon.connect("menu-state-changed", (_icon, opened) => {
-          state.menuOpen = opened;
-          resume();
-        }));
-        state.signals.push(icon.connect("destroy", () => {
-          watched.delete(icon);
-          resume();
-        }));
+
+    // GNOME 51's normal show path makes the overview group visible before
+    // setting Overview.visible/animationInProgress and starting animation.
+    // The synchronous actor notification is before any rendered frame.
+    // Re-sample even without an invalidation (time, AppUsage, TTL changes).
+    // Gesture entry sets Overview.visible earlier, so its begin signal
+    // samples while still hidden, before the first progress update.
+    const onEntry = (): void => {
+      if (overviewGroup.visible && !Main.overview.visible && !Main.overview.animationInProgress) onHidden();
+    };
+
+    const onSwipeBegin = (): void => {
+      if (!Main.overview.visible && !Main.overview.animationInProgress) onHidden();
+    };
+
+    // Ranking notifications need no native redisplay while the committed
+    // set is visible. Only mandatory eligibility removals bypass that freeze.
+    const refresh = (): void => {
+      if (!active || destroyed) return;
+      if (!Main.overview.visible && !Main.overview.animationInProgress) {
+        schedule();
+      } else if (committed.length > 0 &&
+          (this.source.getRequestedCount() === 0 ||
+           this.source.filterAllowed(committed).length !== committed.length)) {
+        schedule();
       }
     };
-    const dragBegin = (): void => {
-      dragging = true;
-      cancel();
-    };
+
+    const dragBegin = (): void => { dragging = true; };
     const dragEnd = (): void => {
       dragging = false;
       schedule();
-    };
-    const hiding = (): void => {
-      previousIds = [];
-      pending = false;
-      cancel();
-      dragging = false;
     };
 
     this.cleanup = () => {
       active = false;
       cancel();
       for (const signal of overviewSignals) Main.overview.disconnect(signal);
-      for (const [icon, state] of watched) for (const signal of state.signals) icon.disconnect(signal);
-      watched.clear();
+      if (entrySignal !== 0) overviewGroup.disconnect(entrySignal);
+      if (swipeSignal !== 0) swipeTracker?.disconnect(swipeSignal);
       unsubscribe?.();
       if (!destroyed) {
+        markers.clear();
         if (destroySignal !== 0) actor.disconnect(destroySignal);
         if (dash[QUEUE_REDISPLAY] === schedule) {
           if (descriptor === undefined) {
@@ -275,15 +371,16 @@ export class NativeDashController<App extends Application> {
     try {
       dash[QUEUE_REDISPLAY] = schedule;
       overviewSignals.push(Main.overview.connect("shown", schedule));
-      overviewSignals.push(Main.overview.connect("hiding", hiding));
+      overviewSignals.push(Main.overview.connect("hidden", onHidden));
+      entrySignal = overviewGroup.connect("notify::visible", onEntry);
+      if (swipeTracker !== null) swipeSignal = swipeTracker.connect("begin", onSwipeBegin);
       overviewSignals.push(Main.overview.connect("item-drag-begin", dragBegin));
       overviewSignals.push(Main.overview.connect("item-drag-end", dragEnd));
       overviewSignals.push(Main.overview.connect("item-drag-cancelled", dragEnd));
       overviewSignals.push(Main.overview.connect("window-drag-begin", dragBegin));
       overviewSignals.push(Main.overview.connect("window-drag-end", dragEnd));
       overviewSignals.push(Main.overview.connect("window-drag-cancelled", dragEnd));
-      watchIcons();
-      unsubscribe = this.source.subscribe(schedule);
+      unsubscribe = this.source.subscribe(refresh);
       destroySignal = actor.connect("destroy", () => {
         destroyed = true;
         this.disable();

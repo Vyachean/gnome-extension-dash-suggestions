@@ -61,6 +61,15 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
     ]),
     getRequestedCount: () => privacy.get_boolean("remember-app-usage")
       ? settings.get_uint("recommendation-count") : 0,
+    filterAllowed: (apps) => {
+      if (!privacy.get_boolean("remember-app-usage")) return [];
+      const excluded = new Set(settings.get_strv("excluded-apps"));
+      return apps.flatMap((app) => {
+        const id = app.get_id();
+        const installed = appSystem.lookup_app(id);
+        return !excluded.has(id) && installed !== null && permitted(installed) ? [installed] : [];
+      });
+    },
     select: (count, displayed, previousIds) => {
       if (count <= 0 || !privacy.get_boolean("remember-app-usage")) return [];
       const usage = Shell.AppUsage.get_default().get_most_used();
@@ -115,7 +124,10 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
       };
       try {
         const collector = observeFocus((id, now, time) => {
-          if (!canLearn() || !session.record(id, now, { ...time, runningApps: runningApps() }) || saveTimer !== 0) return;
+          if (!canLearn() || !session.record(id, now, { ...time, runningApps: runningApps() })) return;
+          // Ranking invalidation is independent of persistence throttling.
+          refresh();
+          if (saveTimer !== 0) return;
           // Coalesce activations into one write, at most once per 30 seconds.
           saveTimer = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 30, () => {
             saveTimer = 0;

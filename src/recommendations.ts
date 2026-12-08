@@ -90,14 +90,29 @@ export function rankRecommendations(input: RankingInput): string[] {
     return { id, score: baseWeight * baseScore + contextWeight * contextual +
       transitionWeight * transition + runningWeight * running + boost };
   });
-  const previous = new Map<string, number>();
-  const priorOrder = input.previousIds ?? [];
-  for (const [index, id] of priorOrder.entries()) {
-    if (!previous.has(id)) previous.set(id, STABILITY_MARGIN * (1 - index / priorOrder.length));
-  }
-  return scored.filter(({ score }) => score > 0)
-    .map(({ id, score }) => ({ id, score: score + (previous.get(id) ?? 0) }))
-    .toSorted((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  const priorOrder = [...new Set(input.previousIds ?? [])];
+  const previous = new Set(priorOrder);
+  const selected = scored.filter(({ score }) => score > 0)
+    .map(({ id, score }) => ({ id, score: score + (previous.has(id) ? STABILITY_MARGIN : 0) }))
+    .toSorted((a, b) => b.score - a.score ||
+      Number(previous.has(b.id)) - Number(previous.has(a.id)) ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     .slice(0, count)
     .map(({ id }) => id);
+
+  // Membership follows the score, but slot order is independent of rank.
+  // Preserve incumbents at their original indices wherever capacity permits.
+  const remaining = new Set(selected);
+  const slots: (string | undefined)[] = Array.from({ length: selected.length });
+  for (const [index, id] of priorOrder.entries()) {
+    if (index < slots.length && remaining.delete(id)) slots[index] = id;
+  }
+  const replacements = [...remaining];
+  let next = 0;
+  const result: string[] = [];
+  for (const slot of slots) {
+    const id = slot ?? replacements[next++];
+    if (id !== undefined) result.push(id);
+  }
+  return result;
 }
