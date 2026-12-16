@@ -51,7 +51,7 @@ npm ci --ignore-scripts
 npm run check
 ```
 
-Strict TypeScript, Oxlint, unit tests, reproducible archive checks, Extstream package verification and real GNOME Shell/GTK integration run in GitHub Actions. See [development](docs/development.md) and [releasing](docs/releasing.md). Project plans are maintained in GitHub Issues.
+GitHub Actions selects checks by changed paths: documentation checks, package/verifier checks, or the full suite (strict TypeScript, Oxlint, unit tests, reproducible archives, Extstream package verification and real GNOME Shell/GTK integration). Releases always require the full suite. See [development](docs/development.md) and [releasing](docs/releasing.md). Project plans are maintained in GitHub Issues.
 
 ## License
 
