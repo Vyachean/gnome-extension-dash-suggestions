@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.svg" alt="Dash Suggestions logo" width="128" height="128">
+</p>
+
 # Dash Suggestions
 
 Local, adaptive application suggestions for the stock GNOME Dash, inspired by Pixel Launcher.
