@@ -114,12 +114,19 @@ void test("probation decays, reset clears it, and restore starts with empty prob
     return model;
   };
   const decaying = seeded();
-  for (let i = 0; i < 8; i++) decaying.record("target", now + 12 + i, { ...time, runningApps: ["challenger"] });
-  assert.ok(!persistedRunning(decaying, now + 19).some(([id]) => id === "challenger"));
+  for (let i = 0; i < 8; i++) decaying.record("target", now + 12 + i, { ...time, runningApps: ["z-challenger"] });
+  assert.ok(!persistedRunning(decaying, now + 19).some(([id]) => id === "z-challenger"));
   decaying.record("target", now + 12 + halfLife, { ...time, runningApps: [] });
-  assert.ok(!persistedRunning(decaying, now + 12 + halfLife).some(([id]) => id === "challenger"));
-  for (let i = 0; i < 9; i++) decaying.record("target", now + 13 + halfLife + i, { ...time, runningApps: ["challenger"] });
-  assert.ok(persistedRunning(decaying, now + 21 + halfLife).some(([id]) => id === "challenger"));
+  assert.ok(!persistedRunning(decaying, now + 12 + halfLife).some(([id]) => id === "z-challenger"));
+  // At half-life the challenger has about 4 probation points versus about 6
+  // for the weakest retained counter. Two more observations are still below
+  // that threshold; the third crosses it and should promote.
+  for (let i = 0; i < 2; i++) {
+    decaying.record("target", now + 13 + halfLife + i, { ...time, runningApps: ["z-challenger"] });
+  }
+  assert.ok(!persistedRunning(decaying, now + 14 + halfLife).some(([id]) => id === "z-challenger"));
+  decaying.record("target", now + 15 + halfLife, { ...time, runningApps: ["z-challenger"] });
+  assert.ok(persistedRunning(decaying, now + 15 + halfLife).some(([id]) => id === "z-challenger"));
 
   const reset = seeded();
   for (let i = 0; i < 8; i++) reset.record("target", now + 12 + i, { ...time, runningApps: ["challenger"] });
@@ -171,6 +178,44 @@ void test("probation overflow preserves stronger tracked evidence and drops an i
   assert.ok(running.some(([id]) => id === "known"));
   assert.ok(!running.some(([id]) => id.startsWith("u")));
   assert.ok(running.length <= AFFINITY_LIMIT);
+});
+
+void test("vacant persisted slots learn a cold-start batch larger than probation capacity", () => {
+  const model = new UsageModel();
+  const batch = Array.from({ length: 17 }, (_, i) => `cold-${String(i).padStart(2, "0")}`);
+  model.record("target", now, { ...time, runningApps: batch });
+  assert.equal(persistedRunning(model, now).length, AFFINITY_LIMIT);
+  assert.deepEqual(persistedRunning(model, now).map(([id]) => id), batch.slice(0, AFFINITY_LIMIT));
+
+  model.record("target", now + 1, { ...time, runningApps: batch });
+  assert.equal(persistedRunning(model, now + 1).length, AFFINITY_LIMIT);
+});
+
+void test("a partially vacant model fills only its available slots before overflow cancellation", () => {
+  const model = new UsageModel();
+  model.record("target", now, { ...time, runningApps: ["a-retained"] });
+  const batch = Array.from({ length: 17 }, (_, i) => `z-cold-${String(i).padStart(2, "0")}`);
+  model.record("target", now + 1, { ...time, runningApps: batch });
+  const running = persistedRunning(model, now + 1);
+  assert.equal(running.length, AFFINITY_LIMIT);
+  assert.ok(running.some(([id]) => id === "a-retained"));
+  assert.deepEqual(running.filter(([id]) => id.startsWith("z-cold-")).map(([id]) => id), batch.slice(0, 3));
+});
+
+void test("renaming one candidate in a full-slot overflow tie gives the same conservative outcome", () => {
+  const outcomes = ["a-candidate", "z-candidate"].map((candidate) => {
+    const model = new UsageModel();
+    const retained = ["old0", "old1", "old2", "old3"];
+    for (let i = 0; i < 5; i++) model.record("target", now + i, { ...time, runningApps: retained });
+    model.record("target", now + 5, {
+      ...time,
+      runningApps: [candidate, ...Array.from({ length: 16 }, (_, i) => `transient-${String(i).padStart(2, "0")}`)],
+    });
+    return persistedRunning(model, now + 5).map(([id, score]) => [id.startsWith("a-") || id.startsWith("z-") ? "candidate" : id, score]);
+  });
+  assert.deepEqual(outcomes[0], outcomes[1]);
+  assert.equal(outcomes[0]?.length, AFFINITY_LIMIT);
+  assert.ok(outcomes[0]?.every(([id]) => id.toString().startsWith("old")));
 });
 
 void test("renaming a repeated challenger does not change overflow promotion", () => {
