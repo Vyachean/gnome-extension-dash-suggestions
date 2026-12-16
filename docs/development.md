@@ -1,6 +1,6 @@
 # Development
 
-Dash Suggestions targets GNOME Shell 51. See the README for current features, privacy controls and Extstream installation. All handwritten application and test code is TypeScript; the build emits JavaScript for GJS. Tests of the compiled product use Node 24 native type stripping, and the GJS integration fixtures compile to a separate directory.
+Dash Suggestions targets GNOME Shell 51. See the README for current features, privacy controls and Extstream installation. Application code and GNOME/Node tests are TypeScript; the CI policy and its unit tests use Python. The build emits JavaScript for GJS. Tests of the compiled product use Node 24 native type stripping, and the GJS integration fixtures compile to a separate directory.
 
 Use Node 24, gettext, zip/unzip and glib-compile-schemas on Linux:
 
