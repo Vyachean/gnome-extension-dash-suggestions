@@ -72,7 +72,7 @@ assert(secondLearn.active, 'second observer receives opt-in');
 const generation = settings.get_uint('history-reset-generation');
 settings.set_boolean('learn-usage', false);
 settle();
-assert(settings.get_uint('history-reset-generation') === generation, 'external settings opt-out is not treated as a user action');
+assert(settings.get_uint('history-reset-generation') === (generation + 1) % 4294967296, 'external opt-out invalidates while preferences are open');
 assert(!learn.active && !secondLearn.active, 'both observers receive external opt-out');
 settings.set_boolean('learn-usage', true);
 settle();

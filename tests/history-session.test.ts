@@ -57,6 +57,30 @@ void test("reset invalidates an in-flight restore", async () => {
   assert.equal(second.snapshot(now, context).size, 0);
   assert.equal(second.ready, true);
 });
+void test("duplicate opt-out resets reject a stale restore but perform both deletions", async () => {
+  let bytes: Uint8Array | null = null;
+  let removals = 0;
+  const file = {
+    async read() { return bytes; },
+    async replace(next: Uint8Array) { bytes = next; },
+    async remove() { removals += 1; bytes = null; },
+  };
+  const storage = new HistoryStorage(file);
+  const session = new HistorySession(storage, () => now, () => true);
+  await session.open(8);
+  session.record("private-app", now, context);
+  await session.flush();
+
+  // A preference observer and Shell policy observer may both reset for one
+  // off transition. Each reset queues a physical deletion; safety is logical.
+  const opening = session.open(10);
+  const firstReset = session.reset(11, false);
+  const secondReset = session.reset(12, false);
+  await Promise.all([opening, firstReset, secondReset]);
+  assert.equal(session.snapshot(now, context).size, 0);
+  assert.equal(await storage.restore(), null);
+  assert.equal(removals, 2);
+});
 void test("opt-out removes persisted history and prevents collection", async () => {
   const { create, storage } = fixture();
   const session = create();
