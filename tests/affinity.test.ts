@@ -2,10 +2,11 @@
 // Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { UsageModel, AFFINITY_LIMIT, HISTORY_HALF_LIFE_MS } from "../build/history.js";
+import { UsageModel, AFFINITY_LIMIT, HISTORY_HALF_LIFE_MS, HISTORY_TTL_MS } from "../build/history.js";
 import { rankRecommendations } from "../build/recommendations.js";
 const now = 100 * 86400000;
 const time = { weekday: 1, hour: 9 };
+const persistedRunning = (model: UsageModel, at: number) => model.exportAggregates(at).get("target")?.running ?? [];
 void test("transition and running evidence distinguish equally used applications", () => {
   const model = new UsageModel();
   for (let i = 0; i < 20; i++) {
@@ -106,24 +107,41 @@ void test("transition challengers promote and equal evidence uses deterministic 
 
 void test("probation decays, reset clears it, and restore starts with empty probation", () => {
   const halfLife = HISTORY_HALF_LIFE_MS;
-  const decaying = new UsageModel();
-  for (let i = 0; i < 4; i++) decaying.record("target", now + i, { ...time, runningApps: ["challenger"] });
-  decaying.record("target", now + 4 + halfLife, { ...time, runningApps: ["other"] });
-  for (let i = 0; i < 3; i++) decaying.record("target", now + 5 + halfLife + i, { ...time, runningApps: ["challenger"] });
-  assert.ok(decaying.exportAggregates(now + 7 + halfLife).get("target")?.running?.some(([id]) => id === "challenger"));
+  const seeded = () => {
+    const model = new UsageModel();
+    const strong = ["old0", "old1", "old2", "old3"];
+    for (let i = 0; i < 12; i++) model.record("target", now + i, { ...time, runningApps: strong });
+    return model;
+  };
+  const decaying = seeded();
+  for (let i = 0; i < 8; i++) decaying.record("target", now + 12 + i, { ...time, runningApps: ["challenger"] });
+  assert.ok(!persistedRunning(decaying, now + 19).some(([id]) => id === "challenger"));
+  decaying.record("target", now + 12 + halfLife, { ...time, runningApps: [] });
+  assert.ok(!persistedRunning(decaying, now + 12 + halfLife).some(([id]) => id === "challenger"));
+  for (let i = 0; i < 9; i++) decaying.record("target", now + 13 + halfLife + i, { ...time, runningApps: ["challenger"] });
+  assert.ok(persistedRunning(decaying, now + 21 + halfLife).some(([id]) => id === "challenger"));
 
-  const reset = new UsageModel();
-  for (let i = 0; i < 4; i++) reset.record("target", now + i, { ...time, runningApps: ["challenger"] });
+  const reset = seeded();
+  for (let i = 0; i < 8; i++) reset.record("target", now + 12 + i, { ...time, runningApps: ["challenger"] });
   reset.clear();
-  reset.record("target", now + 10, { ...time, runningApps: ["challenger"] });
-  assert.equal(reset.exportAggregates(now + 10).get("target")?.running?.find(([id]) => id === "challenger")?.[1], 1);
+  for (let i = 0; i < 12; i++) reset.record("target", now + 20 + i, { ...time, runningApps: ["old0", "old1", "old2", "old3"] });
+  for (let i = 0; i < 5; i++) reset.record("target", now + 32 + i, { ...time, runningApps: ["challenger"] });
+  assert.ok(!persistedRunning(reset, now + 36).some(([id]) => id === "challenger"));
 
-  const restored = UsageModel.fromAggregates(new Map([["target", {
-    lastUsedAt: now, frequency: 8, buckets: Array(42).fill(0),
-    running: [["old0", 8.5], ["old1", 8.5], ["old2", 8.5], ["old3", 8.5]],
-  }]]));
-  for (let i = 0; i < 9; i++) restored.record("target", now, { ...time, runningApps: ["challenger"] });
-  assert.ok(restored.exportAggregates(now).get("target")?.running?.some(([id]) => id === "challenger"));
+  const uninterrupted = seeded();
+  for (let i = 0; i < 10; i++) uninterrupted.record("target", now + 12 + i, { ...time, runningApps: ["challenger"] });
+  const restored = UsageModel.fromAggregates(uninterrupted.exportAggregates(now + 21));
+  for (let i = 0; i < 3; i++) {
+    uninterrupted.record("target", now + 22 + i, { ...time, runningApps: ["challenger"] });
+    restored.record("target", now + 22 + i, { ...time, runningApps: ["challenger"] });
+  }
+  assert.ok(persistedRunning(uninterrupted, now + 24).some(([id]) => id === "challenger"));
+  assert.ok(!persistedRunning(restored, now + 24).some(([id]) => id === "challenger"));
+
+  const ttl = seeded();
+  ttl.record("target", now + 12, { ...time, runningApps: ["challenger"] });
+  ttl.prune(now + 12 + HISTORY_TTL_MS + 1);
+  assert.equal(ttl.exportAggregates(now + 12 + HISTORY_TTL_MS + 1).size, 0);
 });
 
 void test("overflow batches credit tracked candidates before deterministic bounded admission", () => {
@@ -143,12 +161,24 @@ void test("overflow batches credit tracked candidates before deterministic bound
   assert.ok(first.exportAggregates(now + 15).get("target")?.running?.some(([id]) => id === "persistent"));
 });
 
+void test("probation overflow preserves stronger tracked evidence and drops an indistinguishable boundary tie", () => {
+  const model = new UsageModel();
+  for (let i = 0; i < 5; i++) model.record("target", now + i, { ...time, runningApps: ["known"] });
+  for (let i = 0; i < 2; i++) {
+    model.record("target", now + 5 + i, { ...time, runningApps: ["known", ...Array.from({ length: 17 }, (_, n) => `u${n}`)] });
+  }
+  const running = model.exportAggregates(now + 6).get("target")?.running ?? [];
+  assert.ok(running.some(([id]) => id === "known"));
+  assert.ok(!running.some(([id]) => id.startsWith("u")));
+  assert.ok(running.length <= AFFINITY_LIMIT);
+});
+
 void test("renaming a repeated challenger does not change overflow promotion", () => {
   const outcomes = ["a", "z"].map((candidate) => {
-    const model = UsageModel.fromAggregates(new Map([["target", {
-      lastUsedAt: now, frequency: 10, buckets: Array(42).fill(0),
-      running: [["old0", 8.5], ["old1", 8.5], ["old2", 8.5], ["old3", 8.5]],
-    }]]));
+    const model = new UsageModel();
+    const oldIds = ["old0", "old1", "old2", "old3"];
+    for (let i = 0; i < 17; i++) model.record("target", now - HISTORY_HALF_LIFE_MS, { ...time, runningApps: oldIds });
+    model.record("target", now, { ...time, runningApps: [] });
     for (let i = 0; i < 10; i++) {
       const transient = Array.from({ length: 9 }, (_, j) => `m${String(j).padStart(2, "0")}-${String(i).padStart(2, "0")}`);
       model.record("target", now, { ...time, runningApps: [candidate, ...transient] });

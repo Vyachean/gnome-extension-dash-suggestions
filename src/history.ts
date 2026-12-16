@@ -79,7 +79,15 @@ function updateAffinity(
   for (const id of newcomers) probation.set(id, 1);
   const probationOrder = (a: Affinity, b: Affinity): number =>
     b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
-  const admitted = [...probation].toSorted(probationOrder).slice(0, AFFINITY_PROBATION_LIMIT);
+  const rankedProbation = [...probation].toSorted(probationOrder);
+  // A tie at the capacity boundary is unresolved evidence. Drop the whole
+  // boundary group instead of letting an ID sort order choose the survivors.
+  const cutoff = rankedProbation.length > AFFINITY_PROBATION_LIMIT
+    ? rankedProbation[AFFINITY_PROBATION_LIMIT - 1]?.[1]
+    : undefined;
+  const admitted = cutoff === undefined
+    ? rankedProbation
+    : rankedProbation.filter(([, score]) => score > cutoff);
   probation.clear();
   for (const [id, count] of admitted) probation.set(id, count);
 
