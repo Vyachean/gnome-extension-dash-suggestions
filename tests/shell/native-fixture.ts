@@ -182,8 +182,16 @@ export function assertMarkerSize(item: Clutter.Actor, marker: St.Label): void {
 
 // Emit the native tracker signals, not a mocked Overview method. This
 // exercises the Shell's gesture state machine, not physical input hardware.
-export function overviewSwipeTracker(): GObject.Object {
+export function overviewSwipeTracker(): {
+    emit(signal: 'begin' | 'update', value: number): void;
+    emit(signal: 'end', duration: number, progress: number): void;
+} {
     const tracker: unknown = Reflect.get(Main.overview, '_swipeTracker');
     if (!(tracker instanceof GObject.Object)) throw new Error('missing native Overview swipe tracker');
-    return tracker;
+    return {
+        emit(signal: 'begin' | 'update' | 'end', ...args: number[]): void {
+            // The GObject base declaration does not list SwipeTracker signals.
+            Reflect.apply(tracker.emit, tracker, [signal, ...args]);
+        },
+    };
 }

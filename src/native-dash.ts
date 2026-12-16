@@ -373,7 +373,13 @@ export class NativeDashController<App extends Application> {
       overviewSignals.push(Main.overview.connect("shown", schedule));
       overviewSignals.push(Main.overview.connect("hidden", onHidden));
       entrySignal = overviewGroup.connect("notify::visible", onEntry);
-      if (swipeTracker !== null) swipeSignal = swipeTracker.connect("begin", onSwipeBegin);
+      if (swipeTracker !== null) {
+        // The generated base GObject declaration lacks the verified GNOME 51
+        // SwipeTracker signal. Validate the returned native handler ID.
+        const signal: unknown = Reflect.apply(swipeTracker.connect, swipeTracker, ["begin", onSwipeBegin]);
+        if (typeof signal !== "number" || signal <= 0) throw new Error("Cannot observe Overview swipe begin");
+        swipeSignal = signal;
+      }
       overviewSignals.push(Main.overview.connect("item-drag-begin", dragBegin));
       overviewSignals.push(Main.overview.connect("item-drag-end", dragEnd));
       overviewSignals.push(Main.overview.connect("item-drag-cancelled", dragEnd));
