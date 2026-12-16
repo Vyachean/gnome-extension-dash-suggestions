@@ -6,32 +6,27 @@ Local, adaptive application suggestions for the stock GNOME Dash, inspired by Pi
 
 ## Installation and updates
 
-Use [ExtStream](https://github.com/Vyachean/extstream) as the recommended release manager. Dash Suggestions publishes standard GNOME extension ZIPs in [GitHub Releases](https://github.com/Vyachean/gnome-extension-dash-suggestions/releases), with a stable UUID and asset name.
+Use [Extstream](https://github.com/Vyachean/extstream) as the recommended release manager. Dash Suggestions publishes standard GNOME extension ZIPs in [GitHub Releases](https://github.com/Vyachean/gnome-extension-dash-suggestions/releases), with a stable UUID and asset name.
 
-Use [ExtStream 1.0.0](https://github.com/Vyachean/extstream/releases/tag/v1.0.0) or later. The older 0.1.0 preview cannot install or update extensions.
+Install or upgrade to the current stable Extstream using its [installation guide](https://github.com/Vyachean/extstream#install). These instructions use the guided installation and native delivery available since 1.1.1; CI verifies packages with [Extstream 1.1.3](https://github.com/Vyachean/extstream/releases/tag/v1.1.3).
 
-Install ExtStream following its own documentation, then register this source:
-
-```sh
-extstream add https://github.com/Vyachean/gnome-extension-dash-suggestions
-extstream check
-```
-
-Review the selected release, UUID and digest before confirmation. Registration alone does not install anything. To preview installation:
+In a supported GNOME 51 Wayland session, install directly from this repository as your normal user (no sudo):
 
 ```sh
-extstream install dash-suggestions@vyachean.github.io --dry-run
+extstream install https://github.com/Vyachean/gnome-extension-dash-suggestions
 ```
 
-Follow ExtStream's host/session requirements: log out of GNOME completely, close extension preferences and log in as the same non-root user in a local text console. Then review and confirm the actual installation:
+Review the verified release and choose notifications (recommended) or explicitly authorize automatic delivery. Periodic checks are separately optional. For a non-mutating preview with exact release identifiers and digest, append `--dry-run`. After installation, log out and back in normally if needed, then enable or configure the extension through GNOME's Extensions app. Extstream never activates extensions automatically.
+
+For manual updates in the supported graphical session:
 
 ```sh
-extstream install dash-suggestions@vyachean.github.io
+extstream update dash-suggestions@vyachean.github.io
 ```
 
-Log back into GNOME and enable or configure the extension with GNOME's Extensions app. For subsequent updates, use `extstream check` and `extstream update dash-suggestions@vyachean.github.io` under the same offline-session requirements. ExtStream handles recovery and rollback; no project-specific updater is provided. Consult its [CLI contract](https://github.com/Vyachean/extstream/blob/main/docs/cli-contract.md) before applying changes.
+A queued update is not yet installed: GNOME applies the package at a later Shell startup, normally after logout/login. Native delivery creates no new Extstream rollback backup. Use `extstream list --details` and `extstream status` to inspect recorded source and scheduler state. See the [Extstream user guide](https://github.com/Vyachean/extstream/blob/main/docs/user-guide.md) for existing installations, update modes, host requirements, legacy offline operations and recovery. No project-specific updater is provided.
 
-GNOME's native installer remains an alternative for the release ZIP. For removal use GNOME's Extensions app; disable learning and clear history first if desired. See [persistence](docs/persistence.md) for retained data and reset limitations.
+GNOME's native installer remains an alternative for the release ZIP. For removal, stop Extstream tracking if applicable (`extstream remove dash-suggestions@vyachean.github.io`; see its user guide for retained backup restrictions), then uninstall through GNOME's Extensions app. Stopping tracking does not uninstall the extension. Disable learning and clear history first if desired; see [persistence](docs/persistence.md) for retained data and reset limitations.
 
 ## Features
 
@@ -56,7 +51,7 @@ npm ci --ignore-scripts
 npm run check
 ```
 
-Strict TypeScript, Oxlint, unit tests, reproducible archive checks, ExtStream package verification and real GNOME Shell/GTK integration run in GitHub Actions. See [development](docs/development.md) and [releasing](docs/releasing.md). Project plans are maintained in GitHub Issues.
+Strict TypeScript, Oxlint, unit tests, reproducible archive checks, Extstream package verification and real GNOME Shell/GTK integration run in GitHub Actions. See [development](docs/development.md) and [releasing](docs/releasing.md). Project plans are maintained in GitHub Issues.
 
 ## License
 
