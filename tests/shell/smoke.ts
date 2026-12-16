@@ -595,12 +595,17 @@ export async function run() {
         await runCycle(0);
         print('DASH_TEST_STAGE lifecycle-second');
         await runCycle(1);
+        // GNOME 51's PerfHelper exits after 30 seconds without a D-Bus call.
+        // Keep the real test-window fixture alive across the longer learning
+        // and performance phases so runPerfScript can perform its orderly Exit.
+        await Scripting.waitTestWindows();
         // Same process and fixture, baseline -> enabled -> disabled. No
         // wall-time thresholds on shared CI; enforce deterministic no-polling
         // and coalescing invariants, record numerical results for review.
         const reads = () => usageReads;
         print('DASH_TEST_STAGE learning-to-dash');
         await checkLearningToDash(settings, () => usageReads);
+        await Scripting.waitTestWindows();
         print('DASH_TEST_STAGE performance-baseline');
         await measurePhase('baseline', reads, until, () => equalIds(ids(), [pinned]));
         await toggle(true);
