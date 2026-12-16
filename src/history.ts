@@ -5,6 +5,9 @@ import type { UsageHistory } from "./recommendations.js";
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const HISTORY_HALF_LIFE_MS = 30 * DAY_MS;
 export const HISTORY_TTL_MS = 90 * DAY_MS;
+// A common timeline shift is defensible only for small, ordinary clock
+// corrections. Larger jumps require a fresh session/model restore.
+export const HISTORY_ROLLBACK_LIMIT_MS = 7 * DAY_MS;
 export const HISTORY_APP_LIMIT = 256;
 const HOURS_PER_BUCKET = 4;
 const BUCKETS_PER_DAY = 24 / HOURS_PER_BUCKET;
@@ -150,9 +153,23 @@ export class UsageModel {
   private readonly runningProbation = new Map<string, Map<string, number>>();
   private latestTime = 0;
 
+  private reconcile(now: number): boolean {
+    if (!validTime(now)) return false;
+    if (now >= this.latestTime) return true;
+    const shift = this.latestTime - now;
+    if (shift > HISTORY_ROLLBACK_LIMIT_MS) return false;
+    // Shift the whole retained timeline by the same amount. This preserves
+    // relative ages and ordering without manufacturing observations.
+    for (const [id, aggregate] of this.apps) {
+      this.apps.set(id, { ...aggregate, lastUsedAt: aggregate.lastUsedAt - shift });
+    }
+    this.latestTime = now;
+    return true;
+  }
+
   record(id: string, now: number, context: UsageContext): boolean {
     const index = bucketIndex(context);
-    if (id.length === 0 || id.length > HISTORY_ID_LIMIT || index === null || !validTime(now) || now < this.latestTime) return false;
+    if (id.length === 0 || id.length > HISTORY_ID_LIMIT || index === null || !this.reconcile(now)) return false;
     this.latestTime = now;
     this.prune(now);
     const previous = this.apps.get(id);
@@ -199,7 +216,7 @@ export class UsageModel {
   snapshot(now: number, context: UsageContext): ReadonlyMap<string, UsageHistory> {
     const result = new Map<string, UsageHistory>();
     const index = bucketIndex(context);
-    if (index === null || !validTime(now) || now < this.latestTime) return result;
+    if (index === null || !this.reconcile(now)) return result;
     const timeSlot = index % BUCKETS_PER_DAY;
     const previous = new Set(context.previousApp ? [context.previousApp] : []);
     const running = new Set(context.runningApps ?? []);
@@ -227,7 +244,7 @@ export class UsageModel {
   }
 
   prune(now: number): void {
-    if (!validTime(now) || now < this.latestTime) return;
+    if (!this.reconcile(now)) return;
     for (const [id, aggregate] of this.apps) {
       if (now - aggregate.lastUsedAt > HISTORY_TTL_MS) {
         this.apps.delete(id);
@@ -238,8 +255,13 @@ export class UsageModel {
 
   // A detached copy; the storage boundary never receives mutable model internals.
   exportAggregates(now: number): ReadonlyMap<string, AppAggregate> {
+    return this.exportForStorage(now) ?? new Map<string, AppAggregate>();
+  }
+
+  // Null distinguishes an unsafe/unavailable timeline from a valid empty model.
+  exportForStorage(now: number): ReadonlyMap<string, AppAggregate> | null {
     const result = new Map<string, AppAggregate>();
-    if (!validTime(now) || now < this.latestTime) return result;
+    if (!this.reconcile(now)) return null;
     for (const [id, aggregate] of this.apps) {
       if (now - aggregate.lastUsedAt <= HISTORY_TTL_MS) {
         result.set(id, copyAggregate(aggregate));

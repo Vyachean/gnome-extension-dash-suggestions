@@ -13,6 +13,7 @@ export class HistorySession {
   private available = false;
   private dirty = false;
   private previous: { id: string; at: number } | null = null;
+  private lastObservedTime: number | null = null;
 
   constructor(
     private readonly storage: HistoryStorage,
@@ -29,6 +30,7 @@ export class HistorySession {
     this.dirty = false;
     this.model.clear();
     this.previous = null;
+    this.lastObservedTime = null;
   }
 
   async open(generation: number): Promise<void> {
@@ -60,6 +62,8 @@ export class HistorySession {
   forgetPrevious(): void { this.previous = null; }
 
   record(id: string, now: number, context: UsageContext): boolean {
+    if (this.lastObservedTime !== null && now < this.lastObservedTime) this.previous = null;
+    this.lastObservedTime = now;
     if (!this.available || !this.eligible(id) || !this.model.record(id, now, this.contextualize(now, context))) return false;
     this.previous = { id, at: now };
     this.dirty = true;

@@ -81,12 +81,22 @@ void test("rejects corrupt documents, unsupported versions and duplicate IDs", (
   assert.equal(decode(encode({ ...doc, entries: Array.from({length: HISTORY_APP_LIMIT + 1}, () => required(doc.entries[0])) })), null);
   for (const invalid of [
     { ...required(doc.entries[0]), id: "" },
-    { ...required(doc.entries[0]), lastUsedAt: now + 1 },
     { ...required(doc.entries[0]), buckets: [1] },
     { ...required(doc.entries[0]), buckets: Array.from({length: 42}, () => -1) },
     { ...required(doc.entries[0]), buckets: Array.from({length: 42}, () => "1") },
     { ...required(doc.entries[0]), buckets: Array.from({length: 42}, () => 0) },
   ]) assert.equal(decode(encode({ ...doc, entries: [required(doc.entries[1]), invalid] })), null);
+});
+void test("future timestamp within rollback bound restores through a common timeline shift; unsafe outlier is isolated", () => {
+  const doc = parseFixture(encodeHistory(model(), 4, now));
+  const a = required(doc.entries.find(entry => entry.id === "a.desktop"));
+  a.lastUsedAt = now + 1000;
+  const restored = required(decode(encode(doc)));
+  assert.equal(restored.snapshot(now, context).size, 2);
+  const unsafe = parseFixture(encodeHistory(model(), 4, now));
+  required(unsafe.entries.find(entry => entry.id === "a.desktop")).lastUsedAt = now + 8 * 86400000;
+  const partial = required(decode(encode(unsafe)));
+  assert.deepEqual([...partial.snapshot(now, context).keys()], ["b.desktop"]);
 });
 void test("serialization and restoration detach mutable arrays", () => {
   const m = model();

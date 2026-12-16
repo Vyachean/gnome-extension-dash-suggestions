@@ -7,6 +7,7 @@ import {
   HISTORY_APP_LIMIT,
   HISTORY_BUCKET_COUNT,
   HISTORY_ID_LIMIT,
+  HISTORY_ROLLBACK_LIMIT_MS,
   HISTORY_TTL_MS,
   UsageModel,
 } from "./history.js";
@@ -70,13 +71,13 @@ function parseAffinity(raw: unknown, target: string, frequency: number, eligible
   return result;
 }
 
-function parseEntry(value: unknown, now: number, eligible: (id: string) => boolean): [string, AppAggregate] | null {
+function parseEntry(value: unknown, eligible: (id: string) => boolean): [string, AppAggregate] | null {
   if (!isRecord(value)) return null;
   const id = value["id"];
   const lastUsedAt = value["lastUsedAt"];
   const raw = value["buckets"];
   if (typeof id !== "string" || id.length === 0 || id.length > HISTORY_ID_LIMIT ||
-      !validClock(lastUsedAt) || lastUsedAt > now ||
+      !validClock(lastUsedAt) ||
       !Array.isArray(raw) || raw.length !== HISTORY_BUCKET_COUNT) return null;
   const buckets: number[] = [];
   for (const item of raw as unknown[]) {
@@ -108,10 +109,14 @@ export function decodeHistory(
     const entries = new Map<string, AppAggregate>();
     const seen = new Set<string>();
     for (const value of raw["entries"] as unknown[]) {
-      const entry = parseEntry(value, now, isEligible);
+      const entry = parseEntry(value, isEligible);
       if (entry === null || seen.has(entry[0])) return null;
       const [id, aggregate] = entry;
       seen.add(id);
+      // A small future offset is reconciled as one common timeline shift by
+      // UsageModel. An implausibly future-dated entry is isolated and dropped;
+      // its timestamp cannot invalidate otherwise sound entries.
+      if (aggregate.lastUsedAt - now > HISTORY_ROLLBACK_LIMIT_MS) continue;
       if (now - aggregate.lastUsedAt <= HISTORY_TTL_MS && isEligible(id)) entries.set(id, aggregate);
     }
     return UsageModel.fromAggregates(entries);
@@ -132,7 +137,9 @@ function encodeAffinity(values: readonly Affinity[] | undefined, frequency: numb
 export function encodeHistory(model: UsageModel, generation: number, now: number): Uint8Array | null {
   if (!validGeneration(generation) || !validClock(now)) return null;
   const entries: StoredEntry[] = [];
-  for (const [id, aggregate] of model.exportAggregates(now)) {
+  const exported = model.exportForStorage(now);
+  if (exported === null) return null;
+  for (const [id, aggregate] of exported) {
     const buckets = aggregate.buckets.map((count) => Math.round(count * PRECISION) / PRECISION);
     const frequency = buckets.reduce((sum, count) => sum + count, 0);
     if (!validCount(frequency) || frequency <= 0) continue;

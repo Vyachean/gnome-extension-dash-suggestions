@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { UsageModel, HISTORY_APP_LIMIT, HISTORY_HALF_LIFE_MS, HISTORY_TTL_MS } from "../build/history.js";
+import { UsageModel, HISTORY_APP_LIMIT, HISTORY_HALF_LIFE_MS, HISTORY_TTL_MS, HISTORY_ROLLBACK_LIMIT_MS } from "../build/history.js";
 import { rankRecommendations } from "../build/recommendations.js";
 
 const day = 86400000;
@@ -59,15 +59,33 @@ void test("bounded memory evicts least recently activated application", () => {
   assert.equal(snapshot.has("app-1"), false);
 });
 
-void test("invalid time, context and reversed clocks cannot add observations", () => {
+void test("small rollback rebases the whole timeline and resumes learning", () => {
+  const model = new UsageModel();
+  model.record("a", day * 100, morning);
+  assert.equal(model.record("b", day * 100 - day, morning), true);
+  assert.equal(model.snapshot(day * 100 - day, morning).get("a")?.frequency, 1);
+  assert.equal(model.snapshot(day * 100 - day, morning).get("b")?.frequency, 1);
+  assert.equal(model.record("c", day * 100 - day * 2, morning), true);
+  assert.equal(model.record("d", day * 100 - day * 2 - HISTORY_ROLLBACK_LIMIT_MS - 1, morning), false);
+});
+
+void test("storage export distinguishes valid empty history from an unsafe timeline", () => {
+  const empty = new UsageModel();
+  assert.equal(empty.exportForStorage(day) instanceof Map, true);
+  const learned = new UsageModel();
+  learned.record("a", day * 100, morning);
+  assert.equal(learned.exportForStorage(day * 100 - HISTORY_ROLLBACK_LIMIT_MS - 1), null);
+});
+
+void test("invalid time and context cannot add observations", () => {
   const model = new UsageModel();
   assert.equal(model.record("", day, morning), false);
   assert.equal(model.record("a", NaN, morning), false);
   assert.equal(model.record("a", day, { weekday: 7, hour: 9 }), false);
   assert.equal(model.record("a", day, { weekday: 1, hour: 24 }), false);
   model.record("a", day, morning);
-  assert.equal(model.record("b", day - 1, morning), false);
-  assert.equal(model.snapshot(day - 1, morning).size, 0);
+  assert.equal(model.record("b", day - 1, morning), true);
+  assert.equal(model.snapshot(day - 1, morning).size, 2);
   model.clear();
   assert.equal(model.snapshot(day, morning).size, 0);
   assert.equal(model.record("b", day - 1, morning), true);

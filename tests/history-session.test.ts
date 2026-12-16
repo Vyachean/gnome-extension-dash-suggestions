@@ -11,14 +11,15 @@ function deferred() {
 }
 function fixture() {
   let bytes: Uint8Array | null = null;
+  let currentTime = now;
   const file = {
     async read(this: void) { return bytes; },
     async replace(next: Uint8Array) { bytes = next; },
     async remove() { bytes = null; },
   };
   const storage = new HistoryStorage(file);
-  const create = () => new HistorySession(storage, () => now, () => true);
-  return { file, storage, create };
+  const create = () => new HistorySession(storage, () => currentTime, () => true);
+  return { file, storage, create, setTime: (value: number) => { currentTime = value; } };
 }
 void test("dirty close persists before next session restores; no collection before ready", async () => {
   const { create } = fixture();
@@ -102,4 +103,21 @@ void test("interrupted context never creates a transition across the boundary", 
   session.record("after", now, context);
   session.record("before", now + 1000, context);
   assert.equal(session.snapshot(now + 1000, context).get("after")?.transitionFrequency, 0);
+});
+
+void test("dirty flush during rollback preserves and rebases history without a transition", async () => {
+  const { create, storage, setTime } = fixture();
+  const session = create();
+  await session.open(1);
+  session.record("before", now, context);
+  await session.flush();
+  setTime(now - 86400000);
+  assert.equal(session.record("after", now - 86400000, context), true);
+  await session.flush();
+  const restored = await storage.restore();
+  assert.ok(restored);
+  const second = create();
+  await second.open(1);
+  assert.equal(second.snapshot(now - 86400000, context).size, 2);
+  assert.equal(second.snapshot(now - 86400000, context).get("after")?.transitionFrequency, 0);
 });
