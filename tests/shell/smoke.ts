@@ -323,10 +323,14 @@ export async function run() {
 
             settings.set_boolean('learn-usage', true);
             await until(() => settings.get_boolean('learn-usage'), 'learning enabled');
-            const beforeOptOut = settings.get_uint('history-reset-generation');
+            // Exercise the real uint boundary rather than only comparing a
+            // modulo expression against an ordinary generation value.
+            settings.set_uint('history-reset-generation', 4294967295);
+            await until(() => settings.get_uint('history-reset-generation') === 4294967295,
+                'generation at uint maximum');
             settings.set_boolean('learn-usage', false);
-            await until(() => settings.get_uint('history-reset-generation') === (beforeOptOut + 1) % 4294967296,
-                'single opt-out invalidation');
+            await until(() => settings.get_uint('history-reset-generation') === 0,
+                'single opt-out invalidation wraps uint maximum');
             await until(() => equalIds(ids(), expected), 'learning controls retain cold start');
             if (cycle === 0) {
                 settings.set_uint('recommendation-count', 5);

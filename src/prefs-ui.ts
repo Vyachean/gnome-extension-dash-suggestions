@@ -24,7 +24,28 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
     title: _("Learn from app usage"),
     subtitle: _("Learn locally across sessions. Turning off invalidates learned history."),
   });
-  settings.bind("learn-usage", learn, "active", Gio.SettingsBindFlags.DEFAULT);
+  // Gio.Settings.bind() propagates external changes through the same property
+  // notification as user input. Keep this binding explicit so only an active
+  // change made in this window owns the durable opt-out invalidation.
+  let syncingLearning = false;
+  const syncLearning = (): void => {
+    syncingLearning = true;
+    learn.active = settings.get_boolean("learn-usage");
+    syncingLearning = false;
+  };
+  syncLearning();
+  const learningChanged = settings.connect("changed::learn-usage", syncLearning);
+  learn.connect("notify::active", () => {
+    if (syncingLearning) return;
+    const active = learn.active;
+    syncingLearning = true;
+    settings.set_boolean("learn-usage", active);
+    if (!active) {
+      const generation = settings.get_uint("history-reset-generation");
+      settings.set_uint("history-reset-generation", (generation + 1) % 4294967296);
+    }
+    syncingLearning = false;
+  });
   privacy.add(learn);
   const time = new Adw.SwitchRow({
     title: _("Time and weekday"),
@@ -60,6 +81,7 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
   window.add(exclusions.page);
   window.search_enabled = true;
   window.connect("close-request", () => {
+    settings.disconnect(learningChanged);
     exclusions.dispose();
     return false;
   });

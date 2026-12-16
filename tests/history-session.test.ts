@@ -80,6 +80,22 @@ void test("generation mismatch discards previous data across instances", async (
   assert.equal(await storage.restore(), null);
 });
 
+void test("disabled-extension preference opt-out generation rejects old history after opt-in", async () => {
+  const { create, storage } = fixture();
+  const learned = create();
+  await learned.open(41);
+  learned.record("private-app", now, context);
+  await learned.close();
+
+  // Preferences durably advance the generation while Shell is disabled. A
+  // later opt-in changes policy only; it cannot make generation 41 readable.
+  const preferenceGeneration = 42;
+  const optedIn = create();
+  await optedIn.open(preferenceGeneration);
+  assert.equal(optedIn.snapshot(now, context).size, 0);
+  assert.equal(await storage.restore(), null);
+});
+
 void test("previous activation is session-local and expires after 30 minutes", async () => {
   const { create } = fixture();
   const session = create();
