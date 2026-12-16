@@ -12,6 +12,8 @@ export const HISTORY_BUCKET_COUNT = 7 * BUCKETS_PER_DAY;
 export const HISTORY_ID_LIMIT = 512;
 const BUCKET_COUNT = HISTORY_BUCKET_COUNT;
 export const AFFINITY_LIMIT = 4;
+// Ephemeral Misra-Gries probation counters per target and affinity type.
+const AFFINITY_PROBATION_LIMIT = 8;
 export type Affinity = readonly [string, number];
 
 export interface TimeContext {
@@ -50,13 +52,54 @@ function validRelated(id: string, target: string): boolean {
   return id.length > 0 && id.length <= HISTORY_ID_LIMIT && id !== target;
 }
 
-function updateAffinity(old: readonly Affinity[] | undefined, ids: readonly string[], factor: number): Affinity[] {
+function orderAffinity(values: readonly Affinity[]): Affinity[] {
+  return [...values].toSorted((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+}
+
+function updateAffinity(
+  old: readonly Affinity[] | undefined,
+  ids: readonly string[],
+  factor: number,
+  probation: Map<string, number>,
+): Affinity[] {
   const counts = new Map((old ?? []).map(([id, count]) => [id, count * factor]));
-  for (const id of new Set(ids)) counts.set(id, (counts.get(id) ?? 0) + 1);
-  // Keep the strongest aggregate evidence. Equal counters are genuine ties;
-  // use the ID only to make the fixed-capacity choice reproducible.
-  return [...counts].toSorted((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
-    .slice(0, AFFINITY_LIMIT);
+  for (const [id, count] of probation) probation.set(id, count * factor);
+  const observed = [...new Set(ids)].toSorted();
+  const retained = new Set(counts.keys());
+  for (const id of observed) {
+    if (retained.has(id)) counts.set(id, (counts.get(id) ?? 0) + 1);
+    else if (probation.has(id)) probation.set(id, (probation.get(id) ?? 0) + 1);
+    else if (probation.size < AFFINITY_PROBATION_LIMIT) probation.set(id, 1);
+    else {
+      // Misra-Gries decrement: a one-off cannot displace a retained counter.
+      // Sorted batch processing makes simultaneous observations order-independent.
+      for (const [candidate, count] of probation) {
+        if (count <= 1) probation.delete(candidate);
+        else probation.set(candidate, count - 1);
+      }
+      if (probation.size < AFFINITY_PROBATION_LIMIT) probation.set(id, 1);
+    }
+  }
+
+  // Fill unused slots immediately; otherwise admit a heavy hitter only after
+  // its lower-bound score beats the weakest retained aggregate. Probation score
+  // is never added to another counter: it is conservative evidence, not a boost.
+  let ordered = orderAffinity([...counts]);
+  for (const [id, score] of [...probation].toSorted((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
+    if (ordered.length < AFFINITY_LIMIT) {
+      counts.set(id, score);
+      probation.delete(id);
+    } else {
+      const weakest = ordered.at(-1);
+      if (weakest && (score > weakest[1] || (score === weakest[1] && id < weakest[0]))) {
+        counts.delete(weakest[0]);
+        counts.set(id, score);
+        probation.delete(id);
+      }
+    }
+    ordered = orderAffinity([...counts]);
+  }
+  return ordered.slice(0, AFFINITY_LIMIT);
 }
 
 function matchingAffinity(values: readonly Affinity[] | undefined, ids: ReadonlySet<string>): number {
@@ -80,6 +123,8 @@ function copyAggregate(aggregate: AppAggregate): AppAggregate {
 // The caller supplies only qualified activations and the local calendar context.
 export class UsageModel {
   private readonly apps = new Map<string, AppAggregate>();
+  private readonly transitionProbation = new Map<string, Map<string, number>>();
+  private readonly runningProbation = new Map<string, Map<string, number>>();
   private latestTime = 0;
 
   record(id: string, now: number, context: UsageContext): boolean {
@@ -100,15 +145,32 @@ export class UsageModel {
       lastUsedAt: now,
       frequency: (previous?.frequency ?? 0) * factor + 1,
       buckets,
-      transitions: updateAffinity(previous?.transitions, transitions, factor),
-      running: updateAffinity(previous?.running, running, factor),
+      transitions: updateAffinity(previous?.transitions, transitions, factor, this.probation(this.transitionProbation, id)),
+      running: updateAffinity(previous?.running, running, factor, this.probation(this.runningProbation, id)),
     });
     // The map is in activation order, so oldest entries are evicted first.
     if (this.apps.size > HISTORY_APP_LIMIT) {
       const oldest = this.apps.keys().next().value;
-      if (oldest !== undefined) this.apps.delete(oldest);
+      if (oldest !== undefined) {
+        this.apps.delete(oldest);
+        this.forget(oldest);
+      }
     }
     return true;
+  }
+
+  private probation(store: Map<string, Map<string, number>>, id: string): Map<string, number> {
+    let counters = store.get(id);
+    if (!counters) {
+      counters = new Map();
+      store.set(id, counters);
+    }
+    return counters;
+  }
+
+  private forget(id: string): void {
+    this.transitionProbation.delete(id);
+    this.runningProbation.delete(id);
   }
 
   snapshot(now: number, context: UsageContext): ReadonlyMap<string, UsageHistory> {
@@ -144,7 +206,10 @@ export class UsageModel {
   prune(now: number): void {
     if (!validTime(now) || now < this.latestTime) return;
     for (const [id, aggregate] of this.apps) {
-      if (now - aggregate.lastUsedAt > HISTORY_TTL_MS) this.apps.delete(id);
+      if (now - aggregate.lastUsedAt > HISTORY_TTL_MS) {
+        this.apps.delete(id);
+        this.forget(id);
+      }
     }
   }
 
@@ -173,6 +238,8 @@ export class UsageModel {
 
   clear(): void {
     this.apps.clear();
+    this.transitionProbation.clear();
+    this.runningProbation.clear();
     this.latestTime = 0;
   }
 }

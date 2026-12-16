@@ -43,25 +43,28 @@ void test("bounded associations adapt to new contexts and clear with history", (
   assert.equal(model.snapshot(now, time).size, 0);
 });
 
-void test("running evidence counts the whole set independent of order and duplicates", () => {
+void test("more than four simultaneous valid IDs are order-independent and tracked beyond lexical cutoff", () => {
   const first = new UsageModel();
   const second = new UsageModel();
-  const oneOffs = ["a-app", "b-app", "c-app", "d-app"];
+  const initial = ["a-app", "b-app", "c-app", "d-app"];
   for (let i = 0; i < 6; i++) {
-    const extra = oneOffs[i];
-    const extras = extra === undefined ? [] : [extra];
-    first.record("target", now + i, { ...time, runningApps: ["z-app", ...extras, "z-app", "target", "", "x".repeat(513)] });
-    second.record("target", now + i, { ...time, runningApps: [...extras, "z-app"] });
+    first.record("target", now + i, { ...time, runningApps: initial });
+    second.record("target", now + i, { ...time, runningApps: initial.toReversed() });
   }
-  const firstEvidence = first.exportAggregates(now + 6).get("target")?.running;
-  const secondEvidence = second.exportAggregates(now + 6).get("target")?.running;
+  for (let i = 0; i < 12; i++) {
+    const simultaneous = [`transient-${i}-a`, `transient-${i}-b`, `transient-${i}-c`, `transient-${i}-d`, "z-app"];
+    first.record("target", now + 6 + i, { ...time, runningApps: [...simultaneous, "z-app", "target", "", "x".repeat(513)] });
+    second.record("target", now + 6 + i, { ...time, runningApps: simultaneous.toReversed() });
+  }
+  const firstEvidence = first.exportAggregates(now + 18).get("target")?.running;
+  const secondEvidence = second.exportAggregates(now + 18).get("target")?.running;
   assert.deepEqual(firstEvidence, secondEvidence);
   assert.equal(firstEvidence?.length, AFFINITY_LIMIT);
   assert.ok(firstEvidence?.some(([id]) => id === "z-app"));
   assert.ok(!firstEvidence?.some(([id]) => id === "target" || id === "" || id.length > 512));
 });
 
-void test("strong running associations survive transient candidates and stronger challengers can enter", () => {
+void test("repeated challengers eventually displace entrenched associations while transients do not", () => {
   const model = new UsageModel();
   for (let i = 0; i < 8; i++) {
     model.record("target", now + i, { ...time, runningApps: ["steady", "one", "two", "three", "four"] });
@@ -74,7 +77,29 @@ void test("strong running associations survive transient candidates and stronger
     model.record("target", now + 10 + i, { ...time, runningApps: ["challenger"] });
   }
   running = model.exportAggregates(now + 21).get("target")?.running ?? [];
-  // A candidate that loses its only aggregate slot cannot build evidence later.
-  // Under the four-counter bound it must first win a deterministic tie for admission.
-  assert.ok(!running.some(([id]) => id === "challenger"));
+  assert.ok(running.some(([id]) => id === "challenger"));
+  assert.ok(!running.some(([id]) => id === "transient"));
+  const aggregate = model.exportAggregates(now + 21).get("target");
+  assert.ok(aggregate);
+  assert.ok(running.every(([, count]) => count <= aggregate.frequency));
+});
+
+void test("transition challengers promote and equal evidence uses deterministic ID ties", () => {
+  const model = new UsageModel();
+  const established = ["steady", "old-a", "old-b", "old-c"];
+  for (let i = 0; i < 32; i++) {
+    model.record("target", now + i, { ...time, previousApp: established[i % established.length] ?? "steady" });
+  }
+  model.record("target", now + 32, { ...time, previousApp: "one-off" });
+  for (let i = 0; i < 12; i++) model.record("target", now + 33 + i, { ...time, previousApp: "challenger" });
+  const transitions = model.exportAggregates(now + 44).get("target")?.transitions ?? [];
+  assert.ok(transitions.some(([id]) => id === "challenger"));
+  assert.ok(!transitions.some(([id]) => id === "one-off"));
+  const aggregate = model.exportAggregates(now + 44).get("target");
+  assert.ok(aggregate);
+  assert.ok(transitions.every(([, count]) => count <= aggregate.frequency));
+
+  const ties = new UsageModel();
+  ties.record("target", now, { ...time, runningApps: ["d", "c", "b", "a", "e"] });
+  assert.deepEqual(ties.exportAggregates(now).get("target")?.running?.map(([id]) => id), ["a", "b", "c", "d"]);
 });
