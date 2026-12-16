@@ -24,19 +24,46 @@ jobs:
   validate:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
+    outputs:
+      scope: ${{ steps.scope.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Determine CI scope
+        id: scope
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+        run: |
+          set -euo pipefail
+          mode=$(python3 scripts/ci_checks.py scope "$BASE_SHA" "$GITHUB_SHA")
+          case "$mode" in docs|verifier|full) ;; *) exit 1 ;; esac
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "CI scope: $mode"
+      - name: Verify CI policy and documentation
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_ci_checks.py'
+          python3 scripts/ci_checks.py docs
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: steps.scope.outputs.mode != 'docs'
         with:
           node-version: "24"
           cache: npm
       - name: Ensure gettext build tools
+        if: steps.scope.outputs.mode != 'docs'
         run: command -v msgfmt >/dev/null && command -v xgettext >/dev/null && command -v msgcmp >/dev/null || (sudo apt-get update && sudo apt-get install -y gettext)
       - run: npm ci --ignore-scripts
+        if: steps.scope.outputs.mode != 'docs'
       - run: npm run check
-      - name: Verify repeatable package bytes and ExtStream compatibility
+        if: steps.scope.outputs.mode == 'full'
+      - run: npm run package
+        if: steps.scope.outputs.mode == 'verifier'
+      - name: Verify repeatable package bytes and Extstream compatibility
+        if: steps.scope.outputs.mode != 'docs'
         shell: bash
         run: |
           set -euo pipefail
@@ -45,15 +72,21 @@ jobs:
           rm -rf build
           npm run package
           cmp "$RUNNER_TEMP/first.zip" "$asset"
+          jq -e 'type == "object" and (keys == ["sha256", "version"])' .github/extstream.json >/dev/null
+          version=$(jq -er '.version | strings' .github/extstream.json)
+          digest=$(jq -er '.sha256 | strings' .github/extstream.json)
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
           curl --fail --silent --show-error --location --retry 3 --proto '=https' \
             -o "$RUNNER_TEMP/extstream.tar.gz" \
-            https://github.com/Vyachean/extstream/releases/download/v1.0.0/extstream-1.0.0-linux-x86_64.tar.gz
-          echo "2b135958737f66864564eaa368639743cdb27fc01a324b71680b693689c27e5c  $RUNNER_TEMP/extstream.tar.gz" | sha256sum -c -
+            "https://github.com/Vyachean/extstream/releases/download/v$version/extstream-$version-linux-x86_64.tar.gz"
+          echo "$digest  $RUNNER_TEMP/extstream.tar.gz" | sha256sum -c -
           tar -xOzf "$RUNNER_TEMP/extstream.tar.gz" extstream > "$RUNNER_TEMP/extstream"
           chmod 0755 "$RUNNER_TEMP/extstream"
-          [[ "$("$RUNNER_TEMP/extstream" --version)" == "extstream 1.0.0" ]]
+          [[ "$("$RUNNER_TEMP/extstream" --version)" == "extstream $version" ]]
           "$RUNNER_TEMP/extstream" verify-package "$asset" "sha256:$(sha256sum "$asset" | cut -d' ' -f1)" dash-suggestions@vyachean.github.io 51
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.scope.outputs.mode == 'full'
         with:
           name: dash-suggestions-development
           path: dist/*.shell-extension.zip
@@ -61,6 +94,7 @@ jobs:
           retention-days: 7
           compression-level: 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.scope.outputs.mode == 'full'
         with:
           name: dash-suggestions-shell-tests
           path: build-tests/shell/*.js
@@ -68,6 +102,7 @@ jobs:
           retention-days: 7
   shell-integration:
     needs: validate
+    if: needs.validate.outputs.scope == 'full'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -121,7 +156,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' && needs.validate.outputs.scope == 'full' && needs.validate.result == 'success' && needs.shell-integration.result == 'success'
     needs: [validate, shell-integration]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
