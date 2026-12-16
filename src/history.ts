@@ -52,14 +52,11 @@ function validRelated(id: string, target: string): boolean {
 
 function updateAffinity(old: readonly Affinity[] | undefined, ids: readonly string[], factor: number): Affinity[] {
   const counts = new Map((old ?? []).map(([id, count]) => [id, count * factor]));
-  for (const id of ids) {
-    if (!counts.has(id) && counts.size >= AFFINITY_LIMIT) {
-      const weakest = [...counts].toSorted((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1))[0];
-      if (weakest !== undefined) counts.delete(weakest[0]);
-    }
-    counts.set(id, (counts.get(id) ?? 0) + 1);
-  }
-  return [...counts];
+  for (const id of new Set(ids)) counts.set(id, (counts.get(id) ?? 0) + 1);
+  // Keep the strongest aggregate evidence. Equal counters are genuine ties;
+  // use the ID only to make the fixed-capacity choice reproducible.
+  return [...counts].toSorted((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .slice(0, AFFINITY_LIMIT);
 }
 
 function matchingAffinity(values: readonly Affinity[] | undefined, ids: ReadonlySet<string>): number {
@@ -97,8 +94,7 @@ export class UsageModel {
     const previousId = context.previousApp;
     const transitions = previousId !== null && previousId !== undefined && validRelated(previousId, id)
       ? [previousId] : [];
-    const running = [...new Set(context.runningApps ?? [])].filter((app) => validRelated(app, id))
-      .toSorted().slice(0, AFFINITY_LIMIT);
+    const running = [...new Set(context.runningApps ?? [])].filter((app) => validRelated(app, id));
     this.apps.delete(id);
     this.apps.set(id, {
       lastUsedAt: now,
