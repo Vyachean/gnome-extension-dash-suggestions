@@ -191,7 +191,9 @@ export function overviewSwipeTracker(): {
     return {
         emit(signal: 'begin' | 'update' | 'end', ...args: number[]): void {
             // The GObject base declaration does not list SwipeTracker signals.
-            Reflect.apply(tracker.emit, tracker, [signal, ...args]);
+            const emit: unknown = Reflect.get(tracker, 'emit');
+            if (typeof emit !== 'function') throw new Error('missing native swipe signal emitter');
+            Reflect.apply(emit, tracker, [signal, ...args]);
         },
     };
 }

@@ -376,7 +376,9 @@ export class NativeDashController<App extends Application> {
       if (swipeTracker !== null) {
         // The generated base GObject declaration lacks the verified GNOME 51
         // SwipeTracker signal. Validate the returned native handler ID.
-        const signal: unknown = Reflect.apply(swipeTracker.connect, swipeTracker, ["begin", onSwipeBegin]);
+        const connect: unknown = Reflect.get(swipeTracker, "connect");
+        if (typeof connect !== "function") throw new Error("Missing native swipe signal connection");
+        const signal: unknown = Reflect.apply(connect, swipeTracker, ["begin", onSwipeBegin]);
         if (typeof signal !== "number" || signal <= 0) throw new Error("Cannot observe Overview swipe begin");
         swipeSignal = signal;
       }
