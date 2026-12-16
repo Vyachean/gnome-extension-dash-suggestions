@@ -322,8 +322,11 @@ export async function run() {
                 'Favorite getters leaked outside redisplay');
 
             settings.set_boolean('learn-usage', true);
-            settings.set_uint('history-reset-generation', (originalReset + 1) % 4294967296);
+            await until(() => settings.get_boolean('learn-usage'), 'learning enabled');
+            const beforeOptOut = settings.get_uint('history-reset-generation');
             settings.set_boolean('learn-usage', false);
+            await until(() => settings.get_uint('history-reset-generation') === (beforeOptOut + 1) % 4294967296,
+                'single opt-out invalidation');
             await until(() => equalIds(ids(), expected), 'learning controls retain cold start');
             if (cycle === 0) {
                 settings.set_uint('recommendation-count', 5);

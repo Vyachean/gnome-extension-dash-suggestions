@@ -67,7 +67,7 @@ assert(settings.get_boolean('learn-usage'), 'learning opt-in');
 const generation = settings.get_uint('history-reset-generation');
 learn.active = false;
 settle();
-assert(!settings.get_boolean('learn-usage') && settings.get_uint('history-reset-generation') !== generation, 'learning opt-out invalidation');
+assert(!settings.get_boolean('learn-usage') && settings.get_uint('history-reset-generation') === generation, 'learning opt-out only changes policy in preferences');
 for (const [title, key] of [['Time and weekday', 'use-time-context'], ['Application context', 'use-app-context'], ['Consider notifications', 'use-notifications']] as const) {
     const toggle = row(title, Adw.SwitchRow);
     const before = settings.get_boolean(key);

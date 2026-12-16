@@ -25,9 +25,6 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
     subtitle: _("Learn locally across sessions. Turning off invalidates learned history."),
   });
   settings.bind("learn-usage", learn, "active", Gio.SettingsBindFlags.DEFAULT);
-  learn.connect("notify::active", () => {
-    if (!learn.active) settings.set_uint("history-reset-generation", (settings.get_uint("history-reset-generation") + 1) % 4294967296);
-  });
   privacy.add(learn);
   const time = new Adw.SwitchRow({
     title: _("Time and weekday"),
