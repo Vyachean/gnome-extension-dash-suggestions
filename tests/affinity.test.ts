@@ -103,3 +103,63 @@ void test("transition challengers promote and equal evidence uses deterministic 
   ties.record("target", now, { ...time, runningApps: ["d", "c", "b", "a", "e"] });
   assert.deepEqual(ties.exportAggregates(now).get("target")?.running?.map(([id]) => id), ["a", "b", "c", "d"]);
 });
+
+void test("probation decays, reset clears it, and restore starts with empty probation", () => {
+  const halfLife = HISTORY_HALF_LIFE_MS;
+  const decaying = new UsageModel();
+  for (let i = 0; i < 4; i++) decaying.record("target", now + i, { ...time, runningApps: ["challenger"] });
+  decaying.record("target", now + 4 + halfLife, { ...time, runningApps: ["other"] });
+  for (let i = 0; i < 3; i++) decaying.record("target", now + 5 + halfLife + i, { ...time, runningApps: ["challenger"] });
+  assert.ok(decaying.exportAggregates(now + 7 + halfLife).get("target")?.running?.some(([id]) => id === "challenger"));
+
+  const reset = new UsageModel();
+  for (let i = 0; i < 4; i++) reset.record("target", now + i, { ...time, runningApps: ["challenger"] });
+  reset.clear();
+  reset.record("target", now + 10, { ...time, runningApps: ["challenger"] });
+  assert.equal(reset.exportAggregates(now + 10).get("target")?.running?.find(([id]) => id === "challenger")?.[1], 1);
+
+  const restored = UsageModel.fromAggregates(new Map([["target", {
+    lastUsedAt: now, frequency: 8, buckets: Array(42).fill(0),
+    running: [["old0", 8.5], ["old1", 8.5], ["old2", 8.5], ["old3", 8.5]],
+  }]]));
+  for (let i = 0; i < 9; i++) restored.record("target", now, { ...time, runningApps: ["challenger"] });
+  assert.ok(restored.exportAggregates(now).get("target")?.running?.some(([id]) => id === "challenger"));
+});
+
+void test("overflow batches credit tracked candidates before deterministic bounded admission", () => {
+  const first = new UsageModel();
+  const second = new UsageModel();
+  for (let i = 0; i < 8; i++) {
+    const ids = ["persistent", ...Array.from({ length: 9 }, (_, j) => `m${String(j).padStart(2, "0")}-${i}`)];
+    first.record("target", now + i, { ...time, runningApps: ids });
+    second.record("target", now + i, { ...time, runningApps: ids.toReversed() });
+  }
+  for (let i = 0; i < 8; i++) {
+    first.record("target", now + 8 + i, { ...time, runningApps: ["persistent"] });
+    second.record("target", now + 8 + i, { ...time, runningApps: ["persistent"] });
+  }
+  assert.deepEqual(first.exportAggregates(now + 15).get("target")?.running,
+    second.exportAggregates(now + 15).get("target")?.running);
+  assert.ok(first.exportAggregates(now + 15).get("target")?.running?.some(([id]) => id === "persistent"));
+});
+
+void test("renaming a repeated challenger does not change overflow promotion", () => {
+  const outcomes = ["a", "z"].map((candidate) => {
+    const model = UsageModel.fromAggregates(new Map([["target", {
+      lastUsedAt: now, frequency: 10, buckets: Array(42).fill(0),
+      running: [["old0", 8.5], ["old1", 8.5], ["old2", 8.5], ["old3", 8.5]],
+    }]]));
+    for (let i = 0; i < 10; i++) {
+      const transient = Array.from({ length: 9 }, (_, j) => `m${String(j).padStart(2, "0")}-${String(i).padStart(2, "0")}`);
+      model.record("target", now, { ...time, runningApps: [candidate, ...transient] });
+    }
+    for (let i = 0; i < 8; i++) model.record("target", now, { ...time, runningApps: [candidate] });
+    const running = model.exportAggregates(now).get("target")?.running ?? [];
+    return {
+      challenger: running.find(([id]) => id === candidate)?.[1],
+      retainedScores: running.filter(([id]) => id.startsWith("old")).map(([, count]) => count),
+    };
+  });
+  assert.deepEqual(outcomes[0], outcomes[1]);
+  assert.equal(outcomes[0]?.challenger, 18);
+});

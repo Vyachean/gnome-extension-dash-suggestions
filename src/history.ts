@@ -12,8 +12,8 @@ export const HISTORY_BUCKET_COUNT = 7 * BUCKETS_PER_DAY;
 export const HISTORY_ID_LIMIT = 512;
 const BUCKET_COUNT = HISTORY_BUCKET_COUNT;
 export const AFFINITY_LIMIT = 4;
-// Ephemeral Misra-Gries probation counters per target and affinity type.
-const AFFINITY_PROBATION_LIMIT = 8;
+// Ephemeral bounded probation counters per target and affinity type.
+const AFFINITY_PROBATION_LIMIT = 16;
 export type Affinity = readonly [string, number];
 
 export interface TimeContext {
@@ -66,26 +66,28 @@ function updateAffinity(
   for (const [id, count] of probation) probation.set(id, count * factor);
   const observed = [...new Set(ids)].toSorted();
   const retained = new Set(counts.keys());
+  const newcomers: string[] = [];
   for (const id of observed) {
     if (retained.has(id)) counts.set(id, (counts.get(id) ?? 0) + 1);
     else if (probation.has(id)) probation.set(id, (probation.get(id) ?? 0) + 1);
-    else if (probation.size < AFFINITY_PROBATION_LIMIT) probation.set(id, 1);
-    else {
-      // Misra-Gries decrement: a one-off cannot displace a retained counter.
-      // Sorted batch processing makes simultaneous observations order-independent.
-      for (const [candidate, count] of probation) {
-        if (count <= 1) probation.delete(candidate);
-        else probation.set(candidate, count - 1);
-      }
-      if (probation.size < AFFINITY_PROBATION_LIMIT) probation.set(id, 1);
-    }
+    else newcomers.push(id);
   }
+
+  // Admit this observation as a batch. Existing probation evidence is credited
+  // before capacity is considered; otherwise an ID's lexical position among
+  // simultaneous newcomers could decide whether its repeated evidence survives.
+  for (const id of newcomers) probation.set(id, 1);
+  const probationOrder = (a: Affinity, b: Affinity): number =>
+    b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+  const admitted = [...probation].toSorted(probationOrder).slice(0, AFFINITY_PROBATION_LIMIT);
+  probation.clear();
+  for (const [id, count] of admitted) probation.set(id, count);
 
   // Fill unused slots immediately; otherwise admit a heavy hitter only after
   // its lower-bound score beats the weakest retained aggregate. Probation score
   // is never added to another counter: it is conservative evidence, not a boost.
   let ordered = orderAffinity([...counts]);
-  for (const [id, score] of [...probation].toSorted((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
+  for (const [id, score] of [...probation].toSorted(probationOrder)) {
     if (ordered.length < AFFINITY_LIMIT) {
       counts.set(id, score);
       probation.delete(id);
