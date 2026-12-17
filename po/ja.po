@@ -64,6 +64,7 @@ msgstr "消去"
 msgid "Excluded apps"
 msgstr "除外したアプリ"
 
+#. Used for the Dash icon action and the matching Excluded apps preference heading.
 msgid "Never recommend"
 msgstr "おすすめに表示しない"
 

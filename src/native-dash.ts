@@ -55,6 +55,7 @@ class SuggestionMarkers {
   private readonly marks = new Map<NativeItem, {
     marker: St.Label;
     name: string;
+    icon: NativeIcon;
     destroySignal: number;
     menuSignal: number;
     section: PopupMenu.PopupMenuSection | null;
@@ -88,7 +89,15 @@ class SuggestionMarkers {
         x_align: Clutter.ActorAlign.END,
         y_align: Clutter.ActorAlign.START,
       });
-      const destroySignal = item.connect("destroy", () => { this.marks.delete(item); });
+      const destroySignal = icon.connect("destroy", () => {
+        const mark = this.marks.get(item);
+        if (mark === undefined) return;
+        this.marks.delete(item);
+        // DashItemContainer destruction does not own sections attached to the
+        // icon's AppMenu. Remove our section explicitly while that menu lives.
+        mark.section?.destroy();
+        mark.marker.destroy();
+      });
       const menuSignal = icon.connect("menu-state-changed", () => {
         if (!this.isRecommended(id)) return;
         const rawMenu: unknown = Reflect.get(icon, "_menu");
@@ -103,7 +112,7 @@ class SuggestionMarkers {
         menu.addMenuItem(section);
         mark.section = section;
       });
-      this.marks.set(item, { marker, name, destroySignal, menuSignal, section: null });
+      this.marks.set(item, { marker, name, icon, destroySignal, menuSignal, section: null });
       item.add_child(marker);
       item.setLabelText(`${name} — ${_("Recommendation")}`);
     }
@@ -113,9 +122,8 @@ class SuggestionMarkers {
     const mark = this.marks.get(item);
     if (mark === undefined) return;
     this.marks.delete(item);
-    item.disconnect(mark.destroySignal);
-    const icon = iconOf(item);
-    if (icon !== null) icon.disconnect(mark.menuSignal);
+    mark.icon.disconnect(mark.destroySignal);
+    mark.icon.disconnect(mark.menuSignal);
     mark.section?.destroy();
     mark.marker.destroy();
     item.setLabelText(mark.name);
@@ -261,7 +269,10 @@ export class NativeDashController<App extends Application> {
     let initialized = false;
     let recommendationIds = new Set<string>();
     const markers = new SuggestionMarkers((id) => this.source.exclude(id),
-      (id) => recommendationIds.has(id));
+      (id) => recommendationIds.has(id) &&
+        !this.source.getDisplayed().has(id) &&
+        this.source.getRequestedCount() > 0 &&
+        this.source.filterAllowed(committed).some((app) => app.get_id() === id));
 
     const cancel = (): void => {
       if (idle !== 0) {
