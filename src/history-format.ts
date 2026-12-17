@@ -7,6 +7,7 @@ import {
   HISTORY_APP_LIMIT,
   HISTORY_BUCKET_COUNT,
   HISTORY_ID_LIMIT,
+  HISTORY_ROLLBACK_LIMIT_MS,
   HISTORY_TTL_MS,
   UsageModel,
 } from "./history.js";
@@ -18,6 +19,9 @@ declare const TextDecoder: { new(label: string, options: { fatal: boolean }): { 
 
 export const HISTORY_FORMAT_VERSION = 2;
 export const MAX_HISTORY_BYTES = 512 * 1024;
+// A valid document can be temporarily unreadable when the wall clock moved
+// back beyond the recovery window. Keep it on disk until the clock catches up.
+export const HISTORY_TIMELINE_UNAVAILABLE = Symbol("history timeline unavailable");
 // Round only at serialization, not on each observation. This bounds size and
 // preserves meaningful counts while avoiding floating-point noise in storage.
 const PRECISION = 1_000_000;
@@ -70,13 +74,13 @@ function parseAffinity(raw: unknown, target: string, frequency: number, eligible
   return result;
 }
 
-function parseEntry(value: unknown, now: number, eligible: (id: string) => boolean): [string, AppAggregate] | null {
+function parseEntry(value: unknown, eligible: (id: string) => boolean): [string, AppAggregate] | null {
   if (!isRecord(value)) return null;
   const id = value["id"];
   const lastUsedAt = value["lastUsedAt"];
   const raw = value["buckets"];
   if (typeof id !== "string" || id.length === 0 || id.length > HISTORY_ID_LIMIT ||
-      !validClock(lastUsedAt) || lastUsedAt > now ||
+      !validClock(lastUsedAt) ||
       !Array.isArray(raw) || raw.length !== HISTORY_BUCKET_COUNT) return null;
   const buckets: number[] = [];
   for (const item of raw as unknown[]) {
@@ -98,7 +102,7 @@ export function decodeHistory(
   generation: number,
   now: number,
   isEligible: (id: string) => boolean,
-): UsageModel | null {
+): UsageModel | null | typeof HISTORY_TIMELINE_UNAVAILABLE {
   if (bytes.byteLength > MAX_HISTORY_BYTES || !validGeneration(generation) || !validClock(now)) return null;
   try {
     const raw: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
@@ -107,14 +111,19 @@ export function decodeHistory(
         raw["entries"].length > HISTORY_APP_LIMIT) return null;
     const entries = new Map<string, AppAggregate>();
     const seen = new Set<string>();
+    let unavailable = false;
     for (const value of raw["entries"] as unknown[]) {
-      const entry = parseEntry(value, now, isEligible);
+      const entry = parseEntry(value, isEligible);
       if (entry === null || seen.has(entry[0])) return null;
       const [id, aggregate] = entry;
       seen.add(id);
+      // A small future offset is reconciled as one common timeline shift by
+      // UsageModel. An implausibly future-dated entry makes the timeline
+      // unavailable; preserve the complete document until its clock recovers.
+      if (aggregate.lastUsedAt - now > HISTORY_ROLLBACK_LIMIT_MS) { unavailable = true; continue; }
       if (now - aggregate.lastUsedAt <= HISTORY_TTL_MS && isEligible(id)) entries.set(id, aggregate);
     }
-    return UsageModel.fromAggregates(entries);
+    return unavailable ? HISTORY_TIMELINE_UNAVAILABLE : UsageModel.fromAggregates(entries);
   } catch {
     return null;
   }
@@ -132,7 +141,9 @@ function encodeAffinity(values: readonly Affinity[] | undefined, frequency: numb
 export function encodeHistory(model: UsageModel, generation: number, now: number): Uint8Array | null {
   if (!validGeneration(generation) || !validClock(now)) return null;
   const entries: StoredEntry[] = [];
-  for (const [id, aggregate] of model.exportAggregates(now)) {
+  const exported = model.exportForStorage(now);
+  if (exported === null) return null;
+  for (const [id, aggregate] of exported) {
     const buckets = aggregate.buckets.map((count) => Math.round(count * PRECISION) / PRECISION);
     const frequency = buckets.reduce((sum, count) => sum + count, 0);
     if (!validCount(frequency) || frequency <= 0) continue;
