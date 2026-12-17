@@ -157,12 +157,24 @@ export async function run() {
             'live external small marker size setting');
         const smallMarkerSizes = markerTargets.map(({marker}) => marker?.width ?? 0);
         settings.set_uint('marker-size', 30);
-        await until(() => markerTargets.every(({marker}, index) => marker !== undefined && marker.width > smallMarkerSizes[index]!),
+        await until(() => markerTargets.every(({marker}, index) => marker !== undefined &&
+            marker.width > required(smallMarkerSizes[index], 'missing prior marker size')),
             'live external marker size changed geometry');
         assert(markerTargets.every(({marker}) => marker !== undefined && marker.width <= 20),
             'marker size exceeded logical clamp');
+        const replacementTarget = required(markerTargets[0], 'missing artwork replacement target');
+        const baseIcon = actorProperty(replacementTarget.icon, 'icon');
+        const oldArtwork = actorProperty(baseIcon, 'icon');
+        const oldMarker = required(replacementTarget.marker, 'missing marker before artwork replacement');
+        const update: unknown = Reflect.get(baseIcon, 'update');
+        if (typeof update !== 'function') throw new Error('BaseIcon update method unavailable');
+        Reflect.apply(update, baseIcon, []);
+        await until(() => actorProperty(baseIcon, 'icon') !== oldArtwork &&
+            replacementTarget.marker === oldMarker && oldMarker.visible,
+        'artwork replacement did not preserve and update its marker');
         assert(Main.extensionManager.disableExtension(UUID), 'disable failed');
         await until(() => JSON.stringify(ids()) === JSON.stringify(pinned), 'cleanup failed');
+        assert(markerEntries().every(({marker}) => marker === undefined), 'marker remained after extension cleanup');
         print('DASH_SUGGESTIONS_GEOMETRY_OK');
     } finally {
         if (Number(ext.state) === ACTIVE) Main.extensionManager.disableExtension(UUID);

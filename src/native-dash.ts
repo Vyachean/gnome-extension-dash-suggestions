@@ -32,6 +32,7 @@ declare function logError(error: unknown, message: string): void;
 const MAX_WIDTH = "_maxWidth";
 const BOX = "_box";
 const MAX_HEIGHT = "_maxHeight";
+const ICON_BIN = "_iconBin";
 const MIN_ICON_SIZE = 16;
 const SEPARATOR = "_separator";
 type DashActor = InstanceType<typeof Dash.Dash>;
@@ -39,8 +40,20 @@ type NativeIcon = InstanceType<typeof Dash.DashIcon>;
 type NativeItem = InstanceType<typeof Dash.DashItemContainer>;
 type SignalOwner = { actor: GObject.Object; signal: number };
 
-function connectSignal(actor: GObject.Object, signal: string, callback: () => void): number {
-  return Reflect.apply(actor.connect, actor, [signal, callback]) as number;
+function connectSignal(actor: GObject.Object, signal: string, callback: () => void): number | null {
+  const type: unknown = Reflect.get(actor.constructor, "$gtype");
+  if (typeof type !== "object" || type === null || !("name" in type) || typeof type.name !== "string") return null;
+  const gtype = GObject.type_from_name(type.name);
+  if (gtype.name.length === 0 || GObject.signal_lookup(signal.split("::", 1)[0] ?? signal, gtype) === 0) return null;
+  const connect: unknown = Reflect.get(actor, "connect");
+  if (typeof connect !== "function") return null;
+  const result: unknown = Reflect.apply(connect, actor, [signal, callback]);
+  return typeof result === "number" && Number.isInteger(result) && result > 0 ? result : null;
+}
+
+function trackSignal(owners: SignalOwner[], actor: GObject.Object, signal: string, callback: () => void): void {
+  const id = connectSignal(actor, signal, callback);
+  if (id !== null) owners.push({ actor, signal: id });
 }
 
 function boxOf(actor: DashActor): St.Widget | null {
@@ -106,13 +119,15 @@ class SuggestionMarkers {
       });
       const allocationSignals: SignalOwner[] = [];
       for (const signal of ["notify::x", "notify::y", "notify::width", "notify::height", "allocation-changed"]) {
-        allocationSignals.push({ actor: icon, signal: connectSignal(icon, signal, () => this.updateItem(item)) });
-        allocationSignals.push({ actor: item, signal: connectSignal(item, signal, () => this.updateItem(item)) });
+        trackSignal(allocationSignals, icon, signal, () => this.updateItem(item));
+        trackSignal(allocationSignals, item, signal, () => this.updateItem(item));
       }
       const baseSignals: SignalOwner[] = [];
       const baseActor: unknown = "icon" in icon ? icon.icon : null;
       if (baseActor instanceof GObject.Object) {
-        baseSignals.push({ actor: baseActor, signal: connectSignal(baseActor, "notify::icon", () => this.updateItem(item)) });
+        trackSignal(baseSignals, baseActor, "style-changed", () => this.updateItem(item));
+        const bin: unknown = ICON_BIN in baseActor ? Reflect.get(baseActor, ICON_BIN) : null;
+        if (bin instanceof GObject.Object) trackSignal(baseSignals, bin, "notify::child", () => this.updateItem(item));
       }
       const menuSignal = icon.connect("menu-state-changed", () => {
         if (!this.isRecommended(id)) return;
@@ -152,24 +167,38 @@ class SuggestionMarkers {
       mark.artwork = artwork;
       if (artwork !== null) {
         for (const signal of ["notify::x", "notify::y", "notify::width", "notify::height", "allocation-changed"]) {
-          mark.artworkSignals.push({ actor: artwork, signal: connectSignal(artwork, signal, () => this.updateItem(item)) });
+          trackSignal(mark.artworkSignals, artwork, signal, () => this.updateItem(item));
         }
       }
     }
     const visible = this.show();
-    mark.marker.visible = false;
-    if (!visible || artwork === null || !artwork.is_visible() || artwork.width <= 0 || artwork.height <= 0) return;
+    if (!visible || artwork === null || !artwork.is_visible() || artwork.width <= 0 || artwork.height <= 0) {
+      if (mark.marker.visible) mark.marker.visible = false;
+      return;
+    }
     const [stageX, stageY] = artwork.get_transformed_position();
-    const [ok, x, y] = item.transform_stage_point(stageX, stageY);
-    if (!ok) return;
     const [width, height] = artwork.get_transformed_size();
-    if (!(width > 0 && height > 0)) return;
-    const size = markerSize(Math.min(width, height), this.percent());
+    if (!(width > 0 && height > 0)) {
+      if (mark.marker.visible) mark.marker.visible = false;
+      return;
+    }
+    const [ok, left, top] = item.transform_stage_point(stageX, stageY);
+    const [okRight, right, bottom] = item.transform_stage_point(stageX + width, stageY + height);
+    if (!ok || !okRight || !(right > left && bottom > top)) {
+      if (mark.marker.visible) mark.marker.visible = false;
+      return;
+    }
+    const localWidth = right - left;
+    const localHeight = bottom - top;
+    const size = markerSize(Math.min(localWidth, localHeight), this.percent());
     const inset = Math.max(1, Math.round(size * 0.12));
-    mark.marker.set_size(size, size);
-    const [mx, my] = markerPosition(this.corner(), width, height, size, inset);
-    mark.marker.set_position(x + mx, y + my);
-    mark.marker.visible = true;
+    const [mx, my] = markerPosition(this.corner(), localWidth, localHeight, size, inset);
+    const x = left + mx;
+    const y = top + my;
+    if (mark.marker.width !== size || mark.marker.height !== size) mark.marker.set_size(size, size);
+    const [oldX, oldY] = mark.marker.get_position();
+    if (oldX !== x || oldY !== y) mark.marker.set_position(x, y);
+    if (!mark.marker.visible) mark.marker.visible = true;
   }
 
   private remove(item: NativeItem): void {
