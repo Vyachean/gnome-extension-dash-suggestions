@@ -207,9 +207,29 @@ export async function run() {
         const update: unknown = Reflect.get(baseIcon, 'update');
         if (typeof update !== 'function') throw new Error('BaseIcon update method unavailable');
         Reflect.apply(update, baseIcon, []);
-        await until(() => actorProperty(baseIcon, 'icon') !== oldArtwork &&
-            markerEntries().some(entry => entry.id === replacementTarget.id && entry.icon === replacementTarget.icon &&
-                entry.marker === oldMarker && oldMarker.visible),
+        await until(() => {
+            const replacementArtwork = actorProperty(baseIcon, 'icon');
+            if (replacementArtwork === oldArtwork || replacementArtwork.width <= 0 || replacementArtwork.height <= 0)
+                return false;
+            const current = markerEntries().find(entry => entry.id === replacementTarget.id);
+            if (current === undefined || current.icon !== replacementTarget.icon || current.item !== replacementTarget.item ||
+                current.marker !== oldMarker || !oldMarker.visible) return false;
+            const artwork = actorProperty(current.icon, 'icon');
+            if (actorProperty(artwork, 'icon') !== replacementArtwork) return false;
+            const [sx, sy] = replacementArtwork.get_transformed_position();
+            const [sw, sh] = replacementArtwork.get_transformed_size();
+            if (!(sw > 0 && sh > 0)) return false;
+            const [okA, ax, ay] = current.item.transform_stage_point(sx, sy);
+            const [okB, bx, by] = current.item.transform_stage_point(sx + sw, sy + sh);
+            if (!okA || !okB) return false;
+            const [mx, my] = oldMarker.get_position();
+            const [mw, mh] = oldMarker.get_size();
+            const inset = Math.max(1, Math.round(mw * 0.12));
+            const corner = settings.get_string('marker-position');
+            const expectedX = corner.endsWith('right') ? bx - mw - inset : ax + inset;
+            const expectedY = corner.startsWith('bottom') ? by - mh - inset : ay + inset;
+            return mw > 0 && mh > 0 && Math.abs(mx - expectedX) <= 1 && Math.abs(my - expectedY) <= 1;
+        },
         'artwork replacement did not preserve the current marker identity');
         const currentTarget = required(markerEntries().find(entry => entry.id === replacementTarget.id),
             'replacement recommendation disappeared');
