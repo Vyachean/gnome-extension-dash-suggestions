@@ -71,8 +71,8 @@ function is_history(value: unknown): value is Pick<typeof import('../../build/hi
     return typeof value === 'object' && value !== null && 'UsageModel' in value && typeof value.UsageModel === 'function';
 }
 
-function is_history_format(value: unknown): value is Pick<typeof import('../../build/history-format.js'), 'encodeHistory' | 'decodeHistory' | 'MAX_HISTORY_BYTES'> {
-    return typeof value === 'object' && value !== null && 'encodeHistory' in value && typeof value.encodeHistory === 'function' && 'decodeHistory' in value && typeof value.decodeHistory === 'function' && 'MAX_HISTORY_BYTES' in value && typeof value.MAX_HISTORY_BYTES === 'number';
+function is_history_format(value: unknown): value is Pick<typeof import('../../build/history-format.js'), 'encodeHistory' | 'decodeHistory' | 'HISTORY_TIMELINE_UNAVAILABLE' | 'MAX_HISTORY_BYTES'> {
+    return typeof value === 'object' && value !== null && 'encodeHistory' in value && typeof value.encodeHistory === 'function' && 'decodeHistory' in value && typeof value.decodeHistory === 'function' && 'HISTORY_TIMELINE_UNAVAILABLE' in value && typeof value.HISTORY_TIMELINE_UNAVAILABLE === 'symbol' && 'MAX_HISTORY_BYTES' in value && typeof value.MAX_HISTORY_BYTES === 'number';
 }
 
 function is_history_storage(value: unknown): value is Pick<typeof import('../../build/history-storage.js'), 'HistoryStorage'> {
@@ -107,7 +107,7 @@ async function checkStorage() {
     const {UsageModel} = historyModule;
     const history_formatModule: unknown = await import(moduleUrl('history-format'));
     if (!is_history_format(history_formatModule)) throw new Error('missing history-format exports');
-    const {encodeHistory, decodeHistory, MAX_HISTORY_BYTES} = history_formatModule;
+    const {encodeHistory, decodeHistory, HISTORY_TIMELINE_UNAVAILABLE, MAX_HISTORY_BYTES} = history_formatModule;
     const history_storageModule: unknown = await import(moduleUrl('history-storage'));
     if (!is_history_storage(history_storageModule)) throw new Error('missing history-storage exports');
     const {HistoryStorage} = history_storageModule;
@@ -129,7 +129,8 @@ async function checkStorage() {
         assert(await storage.restore() === null, 'missing history not empty');
         await storage.save(bytes);
         const restored = decodeHistory(required(await storage.restore(), 'missing saved history'), 1, now, () => true);
-        assert(restored?.snapshot(now, context).has('dash-test-alpha.desktop'), 'history roundtrip');
+        if (restored === HISTORY_TIMELINE_UNAVAILABLE) throw new Error('history timeline unexpectedly unavailable');
+        assert(restored instanceof UsageModel && restored.snapshot(now, context).has('dash-test-alpha.desktop'), 'history roundtrip');
         assert(decodeHistory(required(await storage.restore(), 'missing saved history'), 2, now, () => true) === null, 'stale generation');
         const mode = file.query_info('unix::mode', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null)
             .get_attribute_uint32('unix::mode');

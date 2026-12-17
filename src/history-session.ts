@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 import { UsageModel, type UsageContext } from "./history.js";
-import { decodeHistory, encodeHistory } from "./history-format.js";
+import { decodeHistory, encodeHistory, HISTORY_TIMELINE_UNAVAILABLE } from "./history-format.js";
 import type { UsageHistory } from "./recommendations.js";
 import type { HistoryStorage } from "./history-storage.js";
 
@@ -13,6 +13,8 @@ export class HistorySession {
   private available = false;
   private dirty = false;
   private previous: { id: string; at: number } | null = null;
+  private lastObservedTime: number | null = null;
+  private preserveStoredHistory = false;
 
   constructor(
     private readonly storage: HistoryStorage,
@@ -29,6 +31,8 @@ export class HistorySession {
     this.dirty = false;
     this.model.clear();
     this.previous = null;
+    this.lastObservedTime = null;
+    this.preserveStoredHistory = false;
   }
 
   async open(generation: number): Promise<void> {
@@ -39,7 +43,11 @@ export class HistorySession {
       if (epoch !== this.epoch) return;
       if (bytes !== null) {
         const restored = decodeHistory(bytes, generation, this.clock(), this.eligible);
-        if (restored === null) {
+        if (restored === HISTORY_TIMELINE_UNAVAILABLE) {
+          // The timestamped document may become readable when wall time
+          // recovers. Do not reinterpret it as empty or overwrite it.
+          this.preserveStoredHistory = true;
+        } else if (restored === null) {
           await this.storage.reset();
         } else {
           this.model = restored;
@@ -57,22 +65,37 @@ export class HistorySession {
     return { ...context, previousApp };
   }
 
+  // Every clock-bearing boundary participates in rollback detection. A rejected
+  // observation still breaks the session-local previous-app chain.
+  private observe(now: number): boolean {
+    if (!Number.isSafeInteger(now) || now < 0) { this.previous = null; return false; }
+    const discontinuity = this.lastObservedTime !== null && now < this.lastObservedTime;
+    if (discontinuity) this.previous = null;
+    this.lastObservedTime = now;
+    return discontinuity;
+  }
+
   forgetPrevious(): void { this.previous = null; }
 
   record(id: string, now: number, context: UsageContext): boolean {
-    if (!this.available || !this.eligible(id) || !this.model.record(id, now, this.contextualize(now, context))) return false;
+    this.observe(now);
+    if (!this.available || this.preserveStoredHistory || !this.eligible(id) || !this.model.record(id, now, this.contextualize(now, context))) return false;
     this.previous = { id, at: now };
     this.dirty = true;
     return true;
   }
 
   snapshot(now: number, context: UsageContext): ReadonlyMap<string, UsageHistory> {
+    this.observe(now);
     return this.available ? this.model.snapshot(now, this.contextualize(now, context)) : new Map<string, UsageHistory>();
   }
 
   async flush(): Promise<void> {
-    if (!this.available || !this.dirty) return;
-    const bytes = encodeHistory(this.model, this.generation, this.clock());
+    if (!this.available) return;
+    const now = this.clock();
+    this.observe(now);
+    if (this.preserveStoredHistory || !this.dirty) return;
+    const bytes = encodeHistory(this.model, this.generation, now);
     if (bytes === null) return;
     const epoch = this.epoch;
     this.dirty = false;

@@ -11,14 +11,15 @@ function deferred() {
 }
 function fixture() {
   let bytes: Uint8Array | null = null;
+  let currentTime = now;
   const file = {
     async read(this: void) { return bytes; },
     async replace(next: Uint8Array) { bytes = next; },
     async remove() { bytes = null; },
   };
   const storage = new HistoryStorage(file);
-  const create = () => new HistorySession(storage, () => now, () => true);
-  return { file, storage, create };
+  const create = () => new HistorySession(storage, () => currentTime, () => true);
+  return { file, storage, create, setTime: (value: number) => { currentTime = value; } };
 }
 void test("dirty close persists before next session restores; no collection before ready", async () => {
   const { create } = fixture();
@@ -102,4 +103,80 @@ void test("interrupted context never creates a transition across the boundary", 
   session.record("after", now, context);
   session.record("before", now + 1000, context);
   assert.equal(session.snapshot(now + 1000, context).get("after")?.transitionFrequency, 0);
+});
+
+void test("dirty flush during rollback preserves and rebases history without a transition", async () => {
+  const { create, storage, setTime } = fixture();
+  const session = create();
+  await session.open(1);
+  session.record("before", now, context);
+  await session.flush();
+  setTime(now - 86400000);
+  assert.equal(session.record("after", now - 86400000, context), true);
+  await session.flush();
+  const restored = await storage.restore();
+  assert.ok(restored);
+  const second = create();
+  await second.open(1);
+  assert.equal(second.snapshot(now - 86400000, context).size, 2);
+  assert.equal(second.snapshot(now - 86400000, context).get("after")?.transitionFrequency, 0);
+});
+
+void test("dirty flush observes rollback before any new record", async () => {
+  const { create, storage, setTime } = fixture();
+  const session = create();
+  await session.open(1);
+  session.record("app", now, context);
+  setTime(now - 86400000);
+  await session.flush();
+  const restored = await storage.restore();
+  assert.ok(restored);
+  const second = create();
+  await second.open(1);
+  assert.equal(second.snapshot(now - 86400000, context).get("app")?.frequency, 1);
+});
+
+void test("large restart rollback preserves stored bytes and blocks overwrite", async () => {
+  const { create, storage, setTime } = fixture();
+  const first = create();
+  await first.open(1);
+  first.record("kept", now, context);
+  await first.flush();
+  const before = await storage.restore();
+  assert.ok(before);
+  setTime(now - 8 * 86400000);
+  const restarted = create();
+  await restarted.open(1);
+  assert.equal(restarted.record("new", now - 8 * 86400000, context), false);
+  await restarted.flush();
+  assert.deepEqual(await storage.restore(), before);
+});
+
+void test("snapshot-observed rollback clears previous-app transition context", async () => {
+  const { create } = fixture();
+  const session = create();
+  await session.open(1);
+  session.record("before", now, context);
+  session.snapshot(now - 1000, context);
+  assert.equal(session.record("after", now - 1000, context), true);
+  assert.equal(session.snapshot(now - 1000, context).has("after"), true);
+  assert.equal(session.snapshot(now - 1000, context).get("after")?.transitionFrequency, 0);
+});
+
+void test("rejected large jump then return cannot bridge previous-app context", async () => {
+  const { create, setTime } = fixture();
+  const session = create();
+  await session.open(1);
+  session.record("before", now, context);
+  session.snapshot(now + 8 * 86400000, context);
+  session.snapshot(now, context);
+  assert.equal(session.record("after", now, context), false);
+  assert.deepEqual(session.snapshot(now, context), new Map());
+
+  const acceptedTime = now + 8 * 86400000;
+  setTime(acceptedTime);
+  assert.equal(session.record("after", acceptedTime, context), true);
+  const accepted = session.snapshot(acceptedTime, context);
+  assert.equal(accepted.has("after"), true);
+  assert.equal(session.snapshot(acceptedTime, { ...context, previousApp: "before" }).get("after")?.transitionFrequency, 0);
 });

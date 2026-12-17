@@ -3,16 +3,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { UsageModel, HISTORY_APP_LIMIT, HISTORY_TTL_MS } from "../build/history.js";
-import { encodeHistory, decodeHistory, MAX_HISTORY_BYTES } from "../build/history-format.js";
+import { encodeHistory, decodeHistory, HISTORY_TIMELINE_UNAVAILABLE, MAX_HISTORY_BYTES } from "../build/history-format.js";
 const now = 100 * 86400000;
 const context = { weekday: 1, hour: 9 };
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 function required<T>(value: T | null | undefined): T {
+  assert.notEqual(value, HISTORY_TIMELINE_UNAVAILABLE, "history timeline is unavailable");
   assert.ok(value !== null && value !== undefined);
   return value;
 }
-const decode = (bytes: Uint8Array | null, generation = 4, eligible: (id: string) => boolean = () => true, time = now) =>
+const decodeRaw = (bytes: Uint8Array | null, generation = 4, eligible: (id: string) => boolean = () => true, time = now) =>
   decodeHistory(required(bytes), generation, time, eligible);
+const decode = (bytes: Uint8Array | null, generation = 4, eligible: (id: string) => boolean = () => true, time = now) => {
+  const result = decodeRaw(bytes, generation, eligible, time);
+  if (result === HISTORY_TIMELINE_UNAVAILABLE) throw new Error("history timeline is unavailable");
+  return result;
+};
 interface FixtureEntry {
   id: string;
   lastUsedAt: number;
@@ -49,8 +55,7 @@ const model = () => {
 void test("round trip retains aggregate ranking evidence without raw events", () => {
   const m = model();
   const bytes = encodeHistory(m, 4, now);
-  const restored = decode(bytes);
-  assert.ok(restored);
+  const restored = required(decode(bytes));
   const expected = m.snapshot(now, context);
   for (const [id, value] of restored.snapshot(now, context)) {
     assert.equal(value.lastUsedAt, required(expected.get(id)).lastUsedAt);
@@ -81,12 +86,21 @@ void test("rejects corrupt documents, unsupported versions and duplicate IDs", (
   assert.equal(decode(encode({ ...doc, entries: Array.from({length: HISTORY_APP_LIMIT + 1}, () => required(doc.entries[0])) })), null);
   for (const invalid of [
     { ...required(doc.entries[0]), id: "" },
-    { ...required(doc.entries[0]), lastUsedAt: now + 1 },
     { ...required(doc.entries[0]), buckets: [1] },
     { ...required(doc.entries[0]), buckets: Array.from({length: 42}, () => -1) },
     { ...required(doc.entries[0]), buckets: Array.from({length: 42}, () => "1") },
     { ...required(doc.entries[0]), buckets: Array.from({length: 42}, () => 0) },
   ]) assert.equal(decode(encode({ ...doc, entries: [required(doc.entries[1]), invalid] })), null);
+});
+void test("future timestamp within rollback bound restores through a common timeline shift; unsafe outlier is unavailable", () => {
+  const doc = parseFixture(encodeHistory(model(), 4, now));
+  const a = required(doc.entries.find(entry => entry.id === "a.desktop"));
+  a.lastUsedAt = now + 1000;
+  const restored = required(decode(encode(doc)));
+  assert.equal(restored.snapshot(now, context).size, 2);
+  const unsafe = parseFixture(encodeHistory(model(), 4, now));
+  required(unsafe.entries.find(entry => entry.id === "a.desktop")).lastUsedAt = now + 8 * 86400000;
+  assert.equal(decodeRaw(encode(unsafe)), HISTORY_TIMELINE_UNAVAILABLE);
 });
 void test("serialization and restoration detach mutable arrays", () => {
   const m = model();
