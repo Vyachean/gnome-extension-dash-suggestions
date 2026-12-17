@@ -118,8 +118,8 @@ export function decodeHistory(
       const [id, aggregate] = entry;
       seen.add(id);
       // A small future offset is reconciled as one common timeline shift by
-      // UsageModel. An implausibly future-dated entry is isolated and dropped;
-      // its timestamp cannot invalidate otherwise sound entries.
+      // UsageModel. An implausibly future-dated entry makes the timeline
+      // unavailable; preserve the complete document until its clock recovers.
       if (aggregate.lastUsedAt - now > HISTORY_ROLLBACK_LIMIT_MS) { unavailable = true; continue; }
       if (now - aggregate.lastUsedAt <= HISTORY_TTL_MS && isEligible(id)) entries.set(id, aggregate);
     }
