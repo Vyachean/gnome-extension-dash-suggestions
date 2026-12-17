@@ -5,7 +5,7 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
-import {ACTIVE, assert, required, method, extensionSettings, extension, favorites as nativeFavorites, dash as nativeDash, ids, iconEntries, textureGeometry, actorProperty} from './native-fixture.js';
+import {ACTIVE, assert, required, method, extensionSettings, extension, favorites as nativeFavorites, dash as nativeDash, ids, iconEntries, textureGeometry, actorProperty, markerEntries, assertMarkerSize, nextOverview as commitOverview} from './native-fixture.js';
 export const METRICS = {};
 const UUID = 'dash-suggestions@vyachean.github.io';
 const until = async (predicate: () => boolean, message: string) => {
@@ -17,6 +17,10 @@ const until = async (predicate: () => boolean, message: string) => {
     }
     throw new Error(message);
 };
+async function nextOverview(predicate: () => boolean, message: string): Promise<void> {
+    await commitOverview(predicate, message, until);
+}
+
 export async function run() {
     const ext = extension();
     await until(() => Number(ext.state) === ACTIVE, 'extension not active');
@@ -46,10 +50,12 @@ export async function run() {
         settings.set_uint('recommendation-count', 3);
         Main.overview.show();
         await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'overview not shown');
-        await until(() => ids().length === pinned.length + 3 &&
+        await nextOverview(() => ids().length === pinned.length + 3 &&
             pinned.every((id, i) => ids()[i] === id), 'three recommendations not visible');
         settings.set_uint('recommendation-count', 4294967295);
-        await until(() => ids().length > pinned.length + 3, 'large count did not expand');
+        await Scripting.sleep(300);
+        assert(ids().length === pinned.length + 3, 'count expansion changed visible Dash');
+        await nextOverview(() => ids().length > pinned.length + 3, 'large count did not expand');
         await Scripting.waitLeisure();
         const shown = ids();
         const dash = nativeDash();
@@ -80,6 +86,18 @@ export async function run() {
         assert(x >= monitor.x - 1 && x + w <= monitor.x + monitor.width + 1, 'dash overflows monitor');
         assert(shown.length < pinned.length + candidates.length, 'all oversized candidates displayed');
         assert(icons.length === shown.length, 'unexpected texture count');
+        for (const {id, item, marker} of markerEntries()) {
+            assert((marker !== undefined) === candidates.includes(id), 'incorrect marker at small icon size');
+            if (marker === undefined) continue;
+            const [left, top] = marker.get_transformed_position();
+            const [width, height] = marker.get_transformed_size();
+            const [itemX, itemY] = item.get_transformed_position();
+            const [itemW, itemH] = item.get_transformed_size();
+            assert(width > 0 && height > 0 && left >= itemX - 1 && top >= itemY - 1 &&
+                left + width <= itemX + itemW + 1 && top + height <= itemY + itemH + 1,
+            'marker clipped or outside native item');
+            assertMarkerSize(item, marker);
+        }
         assert(icons.every(icon => Number.isFinite(icon.left + icon.width) &&
             icon.width >= 15 && icon.left >= boxX - 1 && icon.right <= boxX + boxWidth + 1),
         'app icon clipped or smaller than native minimum');
@@ -88,7 +106,7 @@ export async function run() {
             'Show Apps outside monitor');
         assert(JSON.stringify(global.settings.get_strv('favorite-apps')) === JSON.stringify(pinned), 'favorites mutated');
         settings.set_uint('recommendation-count', 3);
-        await until(() => ids().length === pinned.length + 3, 'requested count restore failed');
+        await nextOverview(() => ids().length === pinned.length + 3, 'requested count restore failed');
         assert(Main.extensionManager.disableExtension(UUID), 'disable failed');
         await until(() => JSON.stringify(ids()) === JSON.stringify(pinned), 'cleanup failed');
         print('DASH_SUGGESTIONS_GEOMETRY_OK');

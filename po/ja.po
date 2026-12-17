@@ -69,3 +69,6 @@ msgstr "おすすめに表示しない"
 
 msgid "Excluded apps can still appear as favorites or running apps. This does not delete usage history."
 msgstr "除外したアプリもお気に入りや実行中のアプリとして表示される場合があります。使用履歴は削除されません。"
+
+msgid "Recommendation"
+msgstr "おすすめ"
