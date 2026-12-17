@@ -106,7 +106,7 @@ export async function run() {
             'marker outside artwork bounds');
             assertMarkerSize(item, marker);
         }
-        const markerTargets = markerEntries().filter(entry => entry.marker !== undefined && candidates.includes(entry.id));
+        let markerTargets = markerEntries().filter(entry => entry.marker !== undefined && candidates.includes(entry.id));
         assert(markerTargets.length === 3, 'expected three recommendation markers');
         const corners = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
         for (const corner of corners) {
@@ -132,11 +132,6 @@ export async function run() {
                     'marker not anchored to artwork ' + corner);
             }
         }
-        settings.set_uint('marker-size', 30);
-        await until(() => markerTargets.every(({marker}) => marker !== undefined && marker.width > 0),
-            'live external marker size setting');
-        assert(markerTargets.every(({marker}) => marker !== undefined && marker.width <= 20),
-            'marker size exceeded logical clamp');
         settings.set_boolean('show-marker', false);
         await until(() => markerTargets.every(({marker}) => marker === undefined || !marker.visible),
             'live external marker hide');
@@ -155,6 +150,17 @@ export async function run() {
         assert(JSON.stringify(global.settings.get_strv('favorite-apps')) === JSON.stringify(pinned), 'favorites mutated');
         settings.set_uint('recommendation-count', 3);
         await nextOverview(() => ids().length === pinned.length + 3, 'requested count restore failed');
+        markerTargets = markerEntries().filter(entry => entry.marker !== undefined && candidates.includes(entry.id));
+        assert(markerTargets.length === 3, 'expected markers after restoring requested count');
+        settings.set_uint('marker-size', 10);
+        await until(() => markerTargets.every(({marker}) => marker !== undefined && marker.width > 0),
+            'live external small marker size setting');
+        const smallMarkerSizes = markerTargets.map(({marker}) => marker?.width ?? 0);
+        settings.set_uint('marker-size', 30);
+        await until(() => markerTargets.every(({marker}, index) => marker !== undefined && marker.width > smallMarkerSizes[index]!),
+            'live external marker size changed geometry');
+        assert(markerTargets.every(({marker}) => marker !== undefined && marker.width <= 20),
+            'marker size exceeded logical clamp');
         assert(Main.extensionManager.disableExtension(UUID), 'disable failed');
         await until(() => JSON.stringify(ids()) === JSON.stringify(pinned), 'cleanup failed');
         print('DASH_SUGGESTIONS_GEOMETRY_OK');

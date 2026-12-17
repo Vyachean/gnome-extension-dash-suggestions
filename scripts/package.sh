@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 mkdir -p dist
 rm -f dist/dash-suggestions@vyachean.github.io.shell-extension.zip
 cp src/metadata.json build/metadata.json
+cp src/marker.svg build/marker.svg
 cp LICENSE NOTICE build/
 mkdir -p build/schemas
 cp src/schemas/*.gschema.xml build/schemas/

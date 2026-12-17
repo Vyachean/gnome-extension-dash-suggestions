@@ -37,6 +37,11 @@ const SEPARATOR = "_separator";
 type DashActor = InstanceType<typeof Dash.Dash>;
 type NativeIcon = InstanceType<typeof Dash.DashIcon>;
 type NativeItem = InstanceType<typeof Dash.DashItemContainer>;
+type SignalOwner = { actor: GObject.Object; signal: number };
+
+function connectSignal(actor: GObject.Object, signal: string, callback: () => void): number {
+  return Reflect.apply(actor.connect, actor, [signal, callback]) as number;
+}
 
 function boxOf(actor: DashActor): St.Widget | null {
   return BOX in actor && actor[BOX] instanceof St.Widget ? actor[BOX] : null;
@@ -58,7 +63,9 @@ class SuggestionMarkers {
     name: string;
     icon: NativeIcon;
     destroySignal: number;
-    allocationSignals: readonly number[];
+    allocationSignals: SignalOwner[];
+    artwork: Clutter.Actor | null;
+    artworkSignals: SignalOwner[];
     menuSignal: number;
     section: PopupMenu.PopupMenuSection | null;
   }>();
@@ -95,24 +102,18 @@ class SuggestionMarkers {
         y_align: Clutter.ActorAlign.START,
       });
       const destroySignal = icon.connect("destroy", () => {
-        const mark = this.marks.get(item);
-        if (mark === undefined) return;
-        this.marks.delete(item);
-        // DashItemContainer destruction does not own sections attached to the
-        // icon's AppMenu. Remove our section explicitly while that menu lives.
-        mark.section?.destroy();
-        mark.marker.destroy();
+        this.remove(item);
       });
-      const base: unknown = "icon" in icon ? icon.icon : null;
-      const texture: unknown = typeof base === "object" && base !== null && "icon" in base ? base.icon : null;
-      const allocationSignals = [
-        icon.connect("notify::width", () => this.updateItem(item)),
-        icon.connect("notify::height", () => this.updateItem(item)),
-        ...(texture instanceof Clutter.Actor ? [
-          texture.connect("notify::width", () => this.updateItem(item)),
-          texture.connect("notify::height", () => this.updateItem(item)),
-        ] : []),
-      ];
+      const allocationSignals: SignalOwner[] = [];
+      for (const signal of ["notify::x", "notify::y", "notify::width", "notify::height", "allocation-changed"]) {
+        allocationSignals.push({ actor: icon, signal: connectSignal(icon, signal, () => this.updateItem(item)) });
+        allocationSignals.push({ actor: item, signal: connectSignal(item, signal, () => this.updateItem(item)) });
+      }
+      const baseSignals: SignalOwner[] = [];
+      const baseActor: unknown = "icon" in icon ? icon.icon : null;
+      if (baseActor instanceof GObject.Object) {
+        baseSignals.push({ actor: baseActor, signal: connectSignal(baseActor, "notify::icon", () => this.updateItem(item)) });
+      }
       const menuSignal = icon.connect("menu-state-changed", () => {
         if (!this.isRecommended(id)) return;
         const rawMenu: unknown = Reflect.get(icon, "_menu");
@@ -127,7 +128,8 @@ class SuggestionMarkers {
         menu.addMenuItem(section);
         mark.section = section;
       });
-      this.marks.set(item, { marker, name, icon, destroySignal, allocationSignals, menuSignal, section: null });
+      this.marks.set(item, { marker, name, icon, destroySignal, allocationSignals: [...allocationSignals, ...baseSignals],
+        artwork: null, artworkSignals: [], menuSignal, section: null });
       item.add_child(marker);
       item.setLabelText(`${name} — ${_("Recommendation")}`);
     }
@@ -141,21 +143,33 @@ class SuggestionMarkers {
   private updateItem(item: NativeItem): void {
     const mark = this.marks.get(item);
     if (mark === undefined) return;
-    const visible = this.show();
-    mark.marker.visible = visible;
-    if (!visible) return;
     const base: unknown = "icon" in mark.icon ? mark.icon.icon : null;
-    const texture: unknown = typeof base === "object" && base !== null && "icon" in base ? base.icon : null;
-    if (!(texture instanceof Clutter.Actor)) return;
-    const [stageX, stageY] = texture.get_transformed_position();
+    const current: unknown = typeof base === "object" && base !== null && "icon" in base ? base.icon : null;
+    const artwork = current instanceof Clutter.Actor ? current : null;
+    if (artwork !== mark.artwork) {
+      for (const pair of mark.artworkSignals) pair.actor.disconnect(pair.signal);
+      mark.artworkSignals = [];
+      mark.artwork = artwork;
+      if (artwork !== null) {
+        for (const signal of ["notify::x", "notify::y", "notify::width", "notify::height", "allocation-changed"]) {
+          mark.artworkSignals.push({ actor: artwork, signal: connectSignal(artwork, signal, () => this.updateItem(item)) });
+        }
+      }
+    }
+    const visible = this.show();
+    mark.marker.visible = false;
+    if (!visible || artwork === null || !artwork.is_visible() || artwork.width <= 0 || artwork.height <= 0) return;
+    const [stageX, stageY] = artwork.get_transformed_position();
     const [ok, x, y] = item.transform_stage_point(stageX, stageY);
     if (!ok) return;
-    const [width, height] = texture.get_size();
+    const [width, height] = artwork.get_transformed_size();
+    if (!(width > 0 && height > 0)) return;
     const size = markerSize(Math.min(width, height), this.percent());
     const inset = Math.max(1, Math.round(size * 0.12));
     mark.marker.set_size(size, size);
     const [mx, my] = markerPosition(this.corner(), width, height, size, inset);
     mark.marker.set_position(x + mx, y + my);
+    mark.marker.visible = true;
   }
 
   private remove(item: NativeItem): void {
@@ -163,20 +177,8 @@ class SuggestionMarkers {
     if (mark === undefined) return;
     this.marks.delete(item);
     mark.icon.disconnect(mark.destroySignal);
-    const iconWidthSignal = mark.allocationSignals[0];
-    const iconHeightSignal = mark.allocationSignals[1];
-    if (iconWidthSignal !== undefined) mark.icon.disconnect(iconWidthSignal);
-    if (iconHeightSignal !== undefined) mark.icon.disconnect(iconHeightSignal);
-    if (mark.allocationSignals.length > 2) {
-      const base: unknown = "icon" in mark.icon ? mark.icon.icon : null;
-      const texture: unknown = typeof base === "object" && base !== null && "icon" in base ? base.icon : null;
-      if (texture instanceof Clutter.Actor) {
-        const textureWidthSignal = mark.allocationSignals[2];
-        const textureHeightSignal = mark.allocationSignals[3];
-        if (textureWidthSignal !== undefined) texture.disconnect(textureWidthSignal);
-        if (textureHeightSignal !== undefined) texture.disconnect(textureHeightSignal);
-      }
-    }
+    for (const pair of mark.allocationSignals) pair.actor.disconnect(pair.signal);
+    for (const pair of mark.artworkSignals) pair.actor.disconnect(pair.signal);
     mark.icon.disconnect(mark.menuSignal);
     mark.section?.destroy();
     mark.marker.destroy();
