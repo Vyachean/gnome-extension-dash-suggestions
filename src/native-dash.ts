@@ -38,7 +38,7 @@ const SEPARATOR = "_separator";
 type DashActor = InstanceType<typeof Dash.Dash>;
 type NativeIcon = InstanceType<typeof Dash.DashIcon>;
 type NativeItem = InstanceType<typeof Dash.DashItemContainer>;
-type SignalOwner = { actor: GObject.Object; signal: number; alive: boolean };
+type SignalOwner = { actor: GObject.Object; signal: number; destroySignal: number | null; alive: boolean };
 
 function connectSignal(actor: GObject.Object, signal: string, callback: () => void): number | null {
   const type: unknown = Reflect.get(actor.constructor, "$gtype");
@@ -54,11 +54,11 @@ function connectSignal(actor: GObject.Object, signal: string, callback: () => vo
 function trackSignal(owners: SignalOwner[], actor: GObject.Object, signal: string, callback: () => void): void {
   const id = connectSignal(actor, signal, callback);
   if (id === null) return;
-  const owner = { actor, signal: id, alive: true };
+  const owner: SignalOwner = { actor, signal: id, destroySignal: null, alive: true };
   owners.push(owner);
   // A descendant can be disposed before the owning DashIcon emits destroy.
   // Record that fact while the actor is alive so cleanup never probes a dead GObject.
-  connectSignal(actor, "destroy", () => { owner.alive = false; });
+  owner.destroySignal = connectSignal(actor, "destroy", () => { owner.alive = false; });
 }
 
 function boxOf(actor: DashActor): St.Widget | null {
@@ -242,6 +242,8 @@ class SuggestionMarkers {
       if (iconDestroyed && pair.actor === icon) continue;
       if (!pair.alive) continue;
       if (GObject.signal_handler_is_connected(pair.actor, pair.signal)) pair.actor.disconnect(pair.signal);
+      if (pair.destroySignal !== null && GObject.signal_handler_is_connected(pair.actor, pair.destroySignal))
+        pair.actor.disconnect(pair.destroySignal);
     }
     if (!iconDestroyed && iconBinAlive && iconBin !== null && iconBinSignal !== 0 &&
         GObject.signal_handler_is_connected(iconBin, iconBinSignal)) {

@@ -577,7 +577,8 @@ export async function run() {
             settings.set_strv('excluded-apps', ['preserved-existing.desktop']);
             const pendingReplacementBase = actorProperty(neverIcon, 'icon');
             const pendingReplacementUpdate: unknown = Reflect.get(pendingReplacementBase, 'update');
-            assert(typeof pendingReplacementUpdate === 'function', 'BaseIcon update method unavailable for removal regression');
+            if (typeof pendingReplacementUpdate !== 'function')
+                throw new Error('BaseIcon update method unavailable for removal regression');
             Reflect.apply(pendingReplacementUpdate, pendingReplacementBase, []);
             settings.set_uint('recommendation-count', 0);
             queueRedisplay().call(nativeDash());
