@@ -111,9 +111,15 @@ void test("disabled-extension preference opt-out generation rejects old history 
   learned.record("private-app", now, context);
   await learned.close();
 
-  // Preferences durably advance the generation while Shell is disabled. A
-  // later opt-in changes policy only; it cannot make generation 41 readable.
-  const preferenceGeneration = 42;
+  // Model the preferences-side GSettings observer while Shell is disabled.
+  // The false transition advances generation durably; true does not roll it back.
+  let preferenceGeneration = 41;
+  const learnPreference = (active: boolean): void => {
+    if (!active) preferenceGeneration = (preferenceGeneration + 1) % 4294967296;
+  };
+  learnPreference(false);
+  learnPreference(true);
+  assert.equal(preferenceGeneration, 42);
   const optedIn = create();
   await optedIn.open(preferenceGeneration);
   assert.equal(optedIn.snapshot(now, context).size, 0);

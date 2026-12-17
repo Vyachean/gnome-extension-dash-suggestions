@@ -5,6 +5,8 @@ import Gio from "gi://Gio";
 import Gtk from "gi://Gtk";
 import { exclusionsPage } from "./prefs-exclusions.js";
 
+declare function logError(error: unknown, message: string): void;
+
 const learningObservers = new WeakMap<Gio.Settings, { windows: number; signal: number }>();
 
 function acquireLearningObserver(settings: Gio.Settings): () => void {
@@ -16,7 +18,7 @@ function acquireLearningObserver(settings: Gio.Settings): () => void {
         if (settings.get_boolean("learn-usage")) return;
         const generation = settings.get_uint("history-reset-generation");
         if (!settings.set_uint("history-reset-generation", (generation + 1) % 4294967296)) {
-          console.error("Could not invalidate learned history after opt-out");
+          logError(new Error("Could not invalidate learned history after opt-out"), "Dash Suggestions preferences");
         }
       }),
     };
@@ -67,7 +69,7 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
     syncingLearning = true;
     if (!settings.set_boolean("learn-usage", active)) {
       syncLearning();
-      console.error("Could not update learned history preference");
+      logError(new Error("Could not update learned history preference"), "Dash Suggestions preferences");
     }
     syncingLearning = false;
   });
