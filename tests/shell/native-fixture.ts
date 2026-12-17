@@ -109,6 +109,31 @@ interface Menu {
   _getMenuItems(): unknown[];
 }
 
+interface MenuContainer {
+  // oxlint-disable-next-line eslint/no-underscore-dangle
+  _getMenuItems(): unknown[];
+}
+
+function isMenuContainer(value: unknown): value is MenuContainer {
+    // oxlint-disable-next-line eslint/no-underscore-dangle
+    return typeof value === 'object' && value !== null &&
+        // oxlint-disable-next-line eslint/no-underscore-dangle
+        '_getMenuItems' in value &&
+        // oxlint-disable-next-line eslint/no-underscore-dangle
+        typeof value._getMenuItems === 'function';
+}
+
+function menuItems(menu: MenuContainer): unknown[] {
+    const items: unknown[] = [];
+    // oxlint-disable-next-line eslint/no-underscore-dangle
+    for (const item of menu._getMenuItems()) {
+        items.push(item);
+        if (isMenuContainer(item))
+            items.push(...menuItems(item));
+    }
+    return items;
+}
+
 function isMenu(value: unknown): value is Menu {
     if (typeof value !== 'object' || value === null || !('isOpen' in value) || typeof value.isOpen !== 'boolean' ||
         !('close' in value) || typeof value.close !== 'function' || !('_toggleFavoriteItem' in value)) return false;
@@ -133,12 +158,19 @@ function isNeverRecommendMenuItem(value: unknown): value is NeverRecommendMenuIt
 }
 
 export function neverRecommendAction(menu: Menu): NeverRecommendMenuItem {
-    // oxlint-disable-next-line eslint/no-underscore-dangle
-    const item = menu._getMenuItems().find((candidate) => typeof candidate === 'object' && candidate !== null &&
+    // The extension adds the action through a PopupMenuSection, so inspect its
+    // real child items as well as the native menu's top-level items.
+    const item = menuItems(menu).find((candidate) => typeof candidate === 'object' && candidate !== null &&
         'label' in candidate && typeof candidate.label === 'object' && candidate.label !== null &&
         'text' in candidate.label && candidate.label.text === 'Never recommend');
     if (!isNeverRecommendMenuItem(item)) throw new Error('missing Never recommend action');
     return item;
+}
+
+export function neverRecommendActions(menu: Menu): unknown[] {
+    return menuItems(menu).filter((candidate) => typeof candidate === 'object' && candidate !== null &&
+        'label' in candidate && typeof candidate.label === 'object' && candidate.label !== null &&
+        'text' in candidate.label && candidate.label.text === 'Never recommend');
 }
 
 export function openMenu(icon: NativeIcon): Menu {

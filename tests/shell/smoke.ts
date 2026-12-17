@@ -9,7 +9,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
 import {measurePhase} from './performance.js';
-import {ACTIVE, INACTIVE, assert, required, method, extension, extensionSettings, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconFor, openMenu, favoriteAction, neverRecommendAction, actorProperty, iconEntries, markerEntries, assertMarkerSize, overviewSwipeTracker, nextOverview as commitOverview} from './native-fixture.js';
+import {ACTIVE, INACTIVE, assert, required, method, extension, extensionSettings, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconFor, openMenu, favoriteAction, neverRecommendAction, neverRecommendActions, actorProperty, iconEntries, markerEntries, assertMarkerSize, overviewSwipeTracker, nextOverview as commitOverview} from './native-fixture.js';
 
 const UUID = 'dash-suggestions@vyachean.github.io';
 const id = (name: string) => 'dash-test-' + name + '.desktop';
@@ -531,10 +531,7 @@ export async function run() {
             // Reopening uses the same native menu and must not duplicate the extension action.
             neverMenu.close();
             const reopenedNeverMenu = openMenu(neverIcon);
-            // oxlint-disable-next-line eslint/no-underscore-dangle
-            const neverItems = reopenedNeverMenu._getMenuItems().filter((candidate) => typeof candidate === 'object' &&
-                candidate !== null && 'label' in candidate && typeof candidate.label === 'object' &&
-                candidate.label !== null && 'text' in candidate.label && candidate.label.text === 'Never recommend');
+            const neverItems = neverRecommendActions(reopenedNeverMenu);
             assert(neverItems.length === 1, 'repeated open duplicated exclusion action');
             neverRecommendAction(reopenedNeverMenu).activate(null);
             neverIcon.set_hover(false);
