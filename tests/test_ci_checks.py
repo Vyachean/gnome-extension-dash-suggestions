@@ -219,6 +219,57 @@ class ReleasePolicyTests(unittest.TestCase):
             self.assertTrue(any(command[1:3] == ["release", "upload"] for command in commands))
             self.assertTrue(any("--draft=false" in command for command in commands))
 
+    def test_create_verification_retries_delayed_visibility(self):
+        class Driver(release.ReleaseDriver):
+            def __init__(self): self.reads, self.draft, self.assets = 0, None, []
+            def api(self, path, paginate=False):
+                if path.endswith("releases?per_page=100"):
+                    self.reads += 1
+                    return [self.draft] if self.draft and self.reads >= 3 else []
+                if "/assets?per_page=100" in path: return self.assets
+                if path.endswith("branches/main"): return {"commit": {"sha": "a" * 40}}
+                raise AssertionError(path)
+            def tag_sha(self, tag): return None
+            def run(self, args):
+                if args[1:3] == ["release", "create"]:
+                    self.draft = {"id": 11, "tag_name": "v0.1.1", "draft": True,
+                                  "published_at": None, "target_commitish": "a" * 40}
+                elif args[1:3] == ["release", "upload"]:
+                    import hashlib
+                    self.assets = [{"name": Path(args[4]).name,
+                                    "digest": "sha256:" + hashlib.sha256(Path(args[4]).read_bytes()).hexdigest()}]
+                return ""
+        with tempfile.TemporaryDirectory() as temp:
+            asset = Path(temp) / "extension.zip"
+            asset.write_bytes(b"verified artifact")
+            driver = Driver()
+            with patch.object(release.time, "sleep") as sleep:
+                driver.publish("owner/repo", "0.1.1", "v0.1.1", "a" * 40, str(asset), "notes.md")
+            self.assertGreaterEqual(driver.reads, 4)  # initial lookup, delayed reads, final verification
+            self.assertEqual(sleep.call_count, 1)
+
+    def test_create_verification_exhaustion_fails_without_upload(self):
+        class Driver(release.ReleaseDriver):
+            def __init__(self): self.reads = 0; self.commands = []
+            def api(self, path, paginate=False):
+                if path.endswith("releases?per_page=100"):
+                    self.reads += 1
+                    return []
+                if path.endswith("branches/main"): return {"commit": {"sha": "a" * 40}}
+                raise AssertionError(path)
+            def tag_sha(self, tag): return None
+            def run(self, args): self.commands.append(args); return ""
+        with tempfile.TemporaryDirectory() as temp:
+            asset = Path(temp) / "extension.zip"
+            asset.write_bytes(b"artifact")
+            driver = Driver()
+            with patch.object(release.time, "sleep") as sleep:
+                with self.assertRaisesRegex(ValueError, "cannot be verified"):
+                    driver.publish("owner/repo", "0.1.1", "v0.1.1", "a" * 40, str(asset), "notes.md")
+            self.assertEqual(driver.reads, release.CREATE_VERIFY_ATTEMPTS + 1)
+            self.assertEqual(sleep.call_count, release.CREATE_VERIFY_ATTEMPTS - 1)
+            self.assertFalse(any(command[1:3] == ["release", "upload"] for command in driver.commands))
+
     def test_publish_rejects_wrong_target_digest_existing_tag_stale_main_and_api_failure(self):
         class Driver(release.ReleaseDriver):
             def __init__(self, target="a" * 40, sha="a" * 40, assets=None, api_error=False, tag=None):
