@@ -7,8 +7,11 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
+CREATE_VERIFY_ATTEMPTS = 5
+CREATE_VERIFY_INTERVAL_SECONDS = 1
 
 
 def version_tuple(value):
@@ -88,10 +91,25 @@ class ReleaseDriver:
                 raise ValueError("Tag already exists without a matching draft")
             self.run(["gh", "release", "create", tag, "--repo", repo, "--target", tested_sha,
                       "--draft", "--title", f"Dash Suggestions {tag}", "--notes-file", notes])
-            # Re-read the draft before upload: creation may have succeeded before interruption.
-            created = [r for r in self.api(f"repos/{repo}/releases?per_page=100", paginate=True)
-                       if r.get("tag_name") == tag]
-            if len(created) != 1 or created[0].get("draft") is not True or created[0].get("target_commitish") != tested_sha:
+            # GitHub can briefly omit a newly created draft from list responses.
+            # Retry only that absent state; any visible ambiguity or unsafe state
+            # fails immediately.
+            created = None
+            for attempt in range(CREATE_VERIFY_ATTEMPTS):
+                matches = [r for r in self.api(f"repos/{repo}/releases?per_page=100", paginate=True)
+                           if r.get("tag_name") == tag]
+                if matches:
+                    if len(matches) != 1:
+                        raise ValueError(f"Multiple releases use {tag}")
+                    candidate = matches[0]
+                    if (candidate.get("draft") is not True or candidate.get("published_at")
+                            or candidate.get("target_commitish") != tested_sha):
+                        raise ValueError("Created draft cannot be verified")
+                    created = candidate
+                    break
+                if attempt + 1 < CREATE_VERIFY_ATTEMPTS:
+                    time.sleep(CREATE_VERIFY_INTERVAL_SECONDS)
+            if created is None:
                 raise ValueError("Created draft cannot be verified")
             created_tag_sha = self.tag_sha(tag)
             if created_tag_sha and created_tag_sha != tested_sha:
