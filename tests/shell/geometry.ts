@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 import Gio from 'gi://Gio';
+import Clutter from 'gi://Clutter';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
@@ -8,15 +9,31 @@ import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalCont
 import {ACTIVE, assert, required, method, extensionSettings, extension, favorites as nativeFavorites, dash as nativeDash, ids, iconEntries, textureGeometry, actorProperty, markerEntries, assertMarkerSize, nextOverview as commitOverview} from './native-fixture.js';
 export const METRICS = {};
 const UUID = 'dash-suggestions@vyachean.github.io';
-const until = async (predicate: () => boolean, message: string) => {
+const until = async (predicate: () => boolean, message: string, onTimeout?: () => void) => {
     for (let i = 0; i < 100; i++) {
         if (predicate()) return;
         // Polling is intentionally sequential; each predicate observes new Shell state.
         // oxlint-disable-next-line eslint/no-await-in-loop
         await Scripting.sleep(100);
     }
+    onTimeout?.();
     throw new Error(message);
 };
+const actorIds = new WeakMap<object, number>();
+let nextActorId = 1;
+function actorId(value: unknown): string | null {
+    if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return null;
+    let id = actorIds.get(value);
+    if (id === undefined) {
+        id = nextActorId++;
+        actorIds.set(value, id);
+    }
+    return `actor-${id}`;
+}
+function actorAllocation(value: unknown): number[] | null {
+    return value instanceof Clutter.Actor
+        ? [value.x, value.y, value.width, value.height] : null;
+}
 async function nextOverview(predicate: () => boolean, message: string): Promise<void> {
     await commitOverview(predicate, message, until);
 }
@@ -230,7 +247,52 @@ export async function run() {
             const expectedY = corner.startsWith('bottom') ? by - mh - inset : ay + inset;
             return mw > 0 && mh > 0 && Math.abs(mx - expectedX) <= 1 && Math.abs(my - expectedY) <= 1;
         },
-        'artwork replacement did not preserve the current marker identity');
+        'artwork replacement did not preserve the current marker identity', () => {
+            const replacementArtwork: unknown = actorProperty(baseIcon, 'icon');
+            const current = markerEntries().find(entry => entry.id === replacementTarget.id);
+            const currentIcon: unknown = current?.icon ?? null;
+            const currentItem: unknown = current?.item ?? null;
+            const currentMarker: unknown = current?.marker ?? null;
+            const iconBin: unknown = Reflect.get(baseIcon, '_iconBin');
+            const binChild: unknown = iconBin !== null && typeof iconBin === 'object' && 'child' in iconBin
+                ? Reflect.get(iconBin, 'child') : null;
+            let actual: number[] | null = null;
+            let expected: number[] | null = null;
+            let artworkAllocation: number[] | null = null;
+            let artworkVisible: boolean | null = null;
+            if (replacementArtwork instanceof Clutter.Actor) {
+                const [sx, sy] = replacementArtwork.get_transformed_position();
+                const [sw, sh] = replacementArtwork.get_transformed_size();
+                artworkAllocation = [replacementArtwork.x, replacementArtwork.y,
+                    replacementArtwork.width, replacementArtwork.height, sw, sh];
+                artworkVisible = replacementArtwork.is_visible();
+                if (current?.item !== undefined && currentMarker instanceof Clutter.Actor) {
+                    const [okA, ax, ay] = current.item.transform_stage_point(sx, sy);
+                    const [okB, bx, by] = current.item.transform_stage_point(sx + sw, sy + sh);
+                    const [mx, my] = currentMarker.get_position();
+                    const [mw, mh] = currentMarker.get_size();
+                    actual = [mx, my];
+                    if (okA && okB) {
+                        const inset = Math.max(1, Math.round(mw * 0.12));
+                        const corner = settings.get_string('marker-position');
+                        expected = [corner.endsWith('right') ? bx - mw - inset : ax + inset,
+                            corner.startsWith('bottom') ? by - mh - inset : ay + inset];
+                    }
+                }
+            }
+            print('ARTWORK_REPLACEMENT_TIMEOUT ' + JSON.stringify({
+                oldArtwork: actorId(oldArtwork), newArtwork: actorId(replacementArtwork),
+                oldArtworkStillCurrent: oldArtwork === replacementArtwork,
+                expectedItem: actorId(replacementTarget.item), currentItem: actorId(currentItem),
+                expectedIcon: actorId(replacementTarget.icon), currentIcon: actorId(currentIcon),
+                expectedMarker: actorId(oldMarker), currentMarker: actorId(currentMarker),
+                visible: {replacementArtwork: artworkVisible,
+                    marker: currentMarker instanceof Clutter.Actor ? currentMarker.visible : null},
+                allocation: {artwork: artworkAllocation, item: actorAllocation(currentItem),
+                    icon: actorAllocation(currentIcon), marker: actorAllocation(currentMarker)}, actual, expected,
+                bin: actorId(iconBin), binChild: actorId(binChild),
+            }));
+        });
         const currentTarget = required(markerEntries().find(entry => entry.id === replacementTarget.id),
             'replacement recommendation disappeared');
         const currentArtwork = actorProperty(actorProperty(currentTarget.icon, 'icon'), 'icon');

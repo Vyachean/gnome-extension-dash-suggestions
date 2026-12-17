@@ -84,7 +84,8 @@ class SuggestionMarkers {
     allocationSignals: SignalOwner[];
     iconBin: St.Widget | null;
     iconBinSignal: number;
-    iconBinAlive: boolean;
+    iconBinDestroySignal: number;
+    iconBinState: { alive: boolean };
     replacementIdle: number;
     menuSignal: number;
     section: PopupMenu.PopupMenuSection | null;
@@ -131,14 +132,15 @@ class SuggestionMarkers {
       }
       let iconBin: St.Widget | null = null;
       let iconBinSignal = 0;
-      let iconBinAlive = true;
+      const iconBinState = { alive: true };
+      let iconBinDestroySignal = 0;
       let replacementIdle = 0;
       const baseActor: unknown = "icon" in icon ? icon.icon : null;
       if (baseActor instanceof GObject.Object) {
         const bin: unknown = ICON_BIN in baseActor ? Reflect.get(baseActor, ICON_BIN) : null;
         if (bin instanceof St.Widget) {
           iconBin = bin;
-          connectSignal(bin, "destroy", () => { iconBinAlive = false; });
+          iconBinDestroySignal = connectSignal(bin, "destroy", () => { iconBinState.alive = false; }) ?? 0;
           iconBinSignal = connectSignal(bin, "notify::child", () => {
             this.updateItem(item);
             const mark = this.marks.get(item);
@@ -168,7 +170,7 @@ class SuggestionMarkers {
         mark.section = section;
       });
       this.marks.set(item, { marker, name, icon, destroySignal, allocationSignals,
-        iconBin, iconBinSignal, iconBinAlive, replacementIdle, menuSignal, section: null });
+        iconBin, iconBinSignal, iconBinDestroySignal, iconBinState, replacementIdle, menuSignal, section: null });
       item.add_child(marker);
       item.setLabelText(`${name} — ${_("Recommendation")}`);
     }
@@ -224,12 +226,15 @@ class SuggestionMarkers {
     const allocationSignals = mark.allocationSignals;
     const iconBin = mark.iconBin;
     const iconBinSignal = mark.iconBinSignal;
-    const iconBinAlive = mark.iconBinAlive;
+    const iconBinDestroySignal = mark.iconBinDestroySignal;
+    const iconBinState = mark.iconBinState;
+    const iconBinAlive = iconBinState.alive;
     const replacementIdle = mark.replacementIdle;
     mark.iconBin = null;
     mark.icon = null;
     mark.iconBinSignal = 0;
-    mark.iconBinAlive = false;
+    mark.iconBinDestroySignal = 0;
+    iconBinState.alive = false;
     mark.replacementIdle = 0;
     mark.allocationSignals = [];
     mark.destroySignal = 0;
@@ -245,9 +250,11 @@ class SuggestionMarkers {
       if (pair.destroySignal !== null && GObject.signal_handler_is_connected(pair.actor, pair.destroySignal))
         pair.actor.disconnect(pair.destroySignal);
     }
-    if (!iconDestroyed && iconBinAlive && iconBin !== null && iconBinSignal !== 0 &&
-        GObject.signal_handler_is_connected(iconBin, iconBinSignal)) {
-      iconBin.disconnect(iconBinSignal);
+    if (!iconDestroyed && iconBinAlive && iconBin !== null) {
+      if (iconBinSignal !== 0 && GObject.signal_handler_is_connected(iconBin, iconBinSignal))
+        iconBin.disconnect(iconBinSignal);
+      if (iconBinDestroySignal !== 0 && GObject.signal_handler_is_connected(iconBin, iconBinDestroySignal))
+        iconBin.disconnect(iconBinDestroySignal);
     }
     if (replacementIdle !== 0) GLib.source_remove(replacementIdle);
     mark.section?.destroy();
