@@ -645,9 +645,15 @@ export async function run() {
 
             if (cycle === 1) {
                 const appSystem = Shell.AppSystem.get_default();
-                const runningId = id('running');
-                const runningApp = required(appSystem.lookup_app(runningId), 'missing running-only fixture app');
-                runningApp.activate();
+                const runningId = 'org.gnome.DashTest.Running.desktop';
+                required(appSystem.lookup_app(runningId), 'missing running-only fixture app');
+                // A process without a Shell-tracked window is not in
+                // AppSystem.get_running(). Launch the installed GTK fixture
+                // with its matching desktop identity so Shell observes the
+                // actual native running state deterministically.
+                const runningProcess = Gio.Subprocess.new(
+                    ['gjs', '-m', '/opt/dash-test/learning-window.js', 'org.gnome.DashTest.Running'],
+                    Gio.SubprocessFlags.NONE);
                 try {
                     await until(() => appSystem.get_running().some(app => app.get_id() === runningId),
                         'running-only app entered native running set');
@@ -661,7 +667,7 @@ export async function run() {
                         'running-only app got exclusion action');
                     runningMenu.close();
                 } finally {
-                    GLib.spawn_command_line_async("/bin/sh -c 'kill \"$(cat /run/user/1000/dash-test-running.pid)\"'");
+                    runningProcess.force_exit();
                 }
                 await until(() => !appSystem.get_running().some(app => app.get_id() === runningId),
                     'running-only fixture stopped');

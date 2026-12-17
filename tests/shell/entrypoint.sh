@@ -24,7 +24,7 @@ printf '[Desktop Entry]\nType=Application\nName=Dash Test Running\nExec=/usr/loc
 for i in $(seq 0 85); do
   printf '[Desktop Entry]\nType=Application\nName=Dash Geometry %s\nExec=/usr/bin/true\nIcon=application-x-executable\nTerminal=false\n' "$i" > "/usr/share/applications/dash-geometry-$i.desktop"
 done
-for name in Alpha Beta; do
+for name in Alpha Beta Running; do
   app_id="org.gnome.DashTest.$name"
   printf '[Desktop Entry]\nType=Application\nName=Learning fixture %s\nExec=gjs -m /opt/dash-test/learning-window.js %s\nIcon=application-x-executable\nTerminal=false\n' "$name" "$app_id" > "/usr/share/applications/$app_id.desktop"
 done

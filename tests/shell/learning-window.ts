@@ -5,7 +5,8 @@ import Gtk from 'gi://Gtk';
 // Two real Wayland applications with installed desktop identities. Nothing
 // from this fixture is shipped in the extension archive.
 const applicationId = ARGV[0];
-if (applicationId !== 'org.gnome.DashTest.Alpha' && applicationId !== 'org.gnome.DashTest.Beta')
+if (applicationId !== 'org.gnome.DashTest.Alpha' && applicationId !== 'org.gnome.DashTest.Beta' &&
+    applicationId !== 'org.gnome.DashTest.Running')
     throw new Error('Invalid test application ID');
 const app = new Gtk.Application({application_id: applicationId});
 app.connect('activate', () => {
