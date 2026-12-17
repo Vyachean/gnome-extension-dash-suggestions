@@ -6,31 +6,44 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish a stable GitHub Release after all checks pass
-        type: boolean
-        default: false
-      version:
-        description: Exact version without v prefix (required for publication)
-        type: string
-        required: false
 permissions:
   contents: read
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' && inputs.publish) }}
+  cancel-in-progress: false
 jobs:
   validate:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       scope: ${{ steps.scope.outputs.mode }}
+      release: ${{ steps.release.outputs.pending }}
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Validate release metadata
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+        run: python3 scripts/release_checks.py validate
+      - name: Detect pending stable release
+        id: release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases-pages.json"
+          jq -e 'if type == "array" and all(.[]; type == "array") then add else error("expected paginated array response") end' \
+            "$RUNNER_TEMP/releases-pages.json" > "$RUNNER_TEMP/releases.json"
+          plan=$(python3 scripts/release_checks.py plan "$RUNNER_TEMP/releases.json")
+          echo "pending=$(jq -r .pending <<< "$plan")" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r .version <<< "$plan")" >> "$GITHUB_OUTPUT"
+          echo "tag=$(jq -r .tag <<< "$plan")" >> "$GITHUB_OUTPUT"
       - name: Determine CI scope
         id: scope
         shell: bash
@@ -38,7 +51,11 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
         run: |
           set -euo pipefail
-          mode=$(python3 scripts/ci_checks.py scope "$BASE_SHA" "$GITHUB_SHA")
+          if [[ '${{ steps.release.outputs.pending }}' == true ]]; then
+            mode=$(python3 scripts/ci_checks.py scope "$BASE_SHA" "$GITHUB_SHA" --release)
+          else
+            mode=$(python3 scripts/ci_checks.py scope "$BASE_SHA" "$GITHUB_SHA")
+          fi
           case "$mode" in docs|verifier|full) ;; *) exit 1 ;; esac
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "CI scope: $mode"
@@ -141,6 +158,8 @@ jobs:
           grep -Fx "DASH_SUGGESTIONS_TRANSLATION_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_GEOMETRY_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_FOCUS_OK" test-results/shell.log
+          grep -Fx "DASH_SUGGESTIONS_LEARNING_OK" test-results/shell.log
+          grep -Fx "DASH_SUGGESTIONS_GESTURE_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_NOTIFICATIONS_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_INTERACTION_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_LAUNCH_OK" test-results/shell.log
@@ -156,7 +175,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' && needs.validate.outputs.scope == 'full' && needs.validate.result == 'success' && needs.shell-integration.result == 'success'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.validate.outputs.release == 'true' && needs.validate.outputs.scope == 'full' && needs.validate.result == 'success' && needs.shell-integration.result == 'success'
     needs: [validate, shell-integration]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -166,6 +185,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: dash-suggestions-development
@@ -174,28 +194,9 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          TAG: ${{ needs.validate.outputs.tag }}
         run: |
           set -euo pipefail
-          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          [[ "$(jq -r .version package.json)" == "$VERSION" ]]
-          [[ "$(jq -r '.["version-name"]' src/metadata.json)" == "$VERSION" ]]
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" == "$GITHUB_SHA" ]]
-          tag="v$VERSION"
           asset=dist/dash-suggestions@vyachean.github.io.shell-extension.zip
-          name="$(basename "$asset")"
-          digest="sha256:$(sha256sum "$asset" | cut -d' ' -f1)"
-          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | .tag_name')"
-          if grep -Fxq "$tag" <<< "$existing"; then
-            echo "Release already exists; never overwrite published or draft assets" >&2
-            exit 1
-          fi
-          refs="$(git ls-remote --tags origin "refs/tags/$tag")"
-          [[ -z "$refs" ]]
-          gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Dash Suggestions $tag" --notes-file "docs/releases/$tag.md"
-          release_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\" and .draft) | .id")"
-          [[ "$release_id" =~ ^[0-9]+$ ]]
-          actual="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets" --jq ".[] | select(.name == \"$name\") | .digest")"
-          [[ "$actual" == "$digest" ]]
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" == "$GITHUB_SHA" ]]
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          python3 scripts/release_checks.py publish "$GITHUB_REPOSITORY" "$VERSION" "$TAG" "$GITHUB_SHA" "$asset"

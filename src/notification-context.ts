@@ -50,7 +50,7 @@ export function observeNotifications(refresh: () => void): {
     }
   };
   const changed = (): void => {
-    if (active && Main.overview.visible) refresh();
+    if (active) refresh();
   };
   const attach = (source: Source): void => {
     if (!sources.has(source)) sources.set(source, source.connect("notify::count", changed));
@@ -71,8 +71,9 @@ export function observeNotifications(refresh: () => void): {
     disconnects.push(() => tray.disconnect(added));
     const removed = tray.connect("source-removed", (_tray, source) => { detach(source); changed(); });
     disconnects.push(() => tray.disconnect(removed));
-    const hiding = Main.overview.connect("hiding", cancelExpiry);
-    disconnects.push(() => Main.overview.disconnect(hiding));
+    // Ranking is frozen while visible; expiry matters while Overview is hidden.
+    const showing = Main.overview.connect("showing", cancelExpiry);
+    disconnects.push(() => Main.overview.disconnect(showing));
     for (const source of tray.getSources()) attach(source);
   } catch (error) {
     dispose();
@@ -83,9 +84,9 @@ export function observeNotifications(refresh: () => void): {
       cancelExpiry();
       if (!active) return new Map<string, number>();
       const result = notificationEvidence(observations([...sources.keys()]), now);
-      if (result.nextExpiry !== null && Main.overview.visible) {
+      if (result.nextExpiry !== null && !Main.overview.visible && !Main.overview.animationInProgress) {
         const delay = Math.max(1, Math.ceil((result.nextExpiry - now) / 1000));
-        expiry = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, delay, () => {
+        expiry = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT_IDLE, delay, () => {
           expiry = 0;
           changed();
           return GLib.SOURCE_REMOVE;

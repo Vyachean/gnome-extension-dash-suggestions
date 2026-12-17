@@ -75,3 +75,42 @@ void test("invalid context evidence and sparse evidence do not dominate", () => 
   history.set("b", { frequency: 1, lastUsedAt: now, contextFrequency: 1 });
   assert.deepEqual(rank({ history, usagePrior: [] }), ["a", "b"]);
 });
+
+void test("rank changes do not reorder retained recommendation slots", () => {
+  assert.deepEqual(rank({ previousIds: ["a", "b", "c"] }), ["a", "b", "c"]);
+});
+
+void test("a stronger challenger fills the displaced incumbent's slot", () => {
+  assert.deepEqual(rank({
+    previousIds: ["a", "b", "c"],
+    usagePrior: ["c", "a", "d", "b"],
+  }), ["a", "d", "c"]);
+});
+
+void test("small score changes do not displace any incumbent regardless of slot", () => {
+  const history = new Map(["a", "b", "c", "d"].map(id => [id, { frequency: 2, lastUsedAt: now }] as const));
+  assert.deepEqual(rank({
+    history, usagePrior: [], previousIds: ["c", "b", "a"],
+    notifications: new Map([["d", 0.1]]),
+  }), ["c", "b", "a"]);
+});
+
+void test("ineligible incumbents are replaced without moving surviving slots", () => {
+  assert.deepEqual(rank({
+    previousIds: ["a", "b", "c"],
+    displayed: new Set(["b"]), usagePrior: ["c", "a", "b", "d"],
+  }), ["a", "d", "c"]);
+  assert.deepEqual(rank({
+    previousIds: ["a", "b", "c"],
+    excluded: new Set(["b"]), usagePrior: ["c", "a", "b"],
+  }), ["a", "c"]);
+});
+
+void test("capacity changes do not create holes or duplicate slots", () => {
+  assert.deepEqual(rank({
+    previousIds: ["a", "b", "c"], count: 2,
+  }), ["a", "c"]);
+  assert.deepEqual(rank({
+    previousIds: ["a", "a", "c"], usagePrior: ["c", "a", "b", "d"], count: 4,
+  }), ["a", "c", "b", "d"]);
+});

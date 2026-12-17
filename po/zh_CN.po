@@ -69,3 +69,6 @@ msgstr "永不推荐"
 
 msgid "Excluded apps can still appear as favorites or running apps. This does not delete usage history."
 msgstr "排除的应用仍可作为收藏或正在运行的应用显示。这不会删除使用历史。"
+
+msgid "Recommendation"
+msgstr "推荐"
