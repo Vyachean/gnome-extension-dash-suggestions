@@ -26,6 +26,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Validate release metadata
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
         run: python3 scripts/release_checks.py validate
       - name: Detect pending stable release
         id: release
@@ -35,8 +37,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases-pages.json"
-          jq -s 'add' "$RUNNER_TEMP/releases-pages.json" > "$RUNNER_TEMP/releases.json"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases-pages.json"
+          jq -e 'if type == "array" and all(.[]; type == "array") then add else error("expected paginated array response") end' \
+            "$RUNNER_TEMP/releases-pages.json" > "$RUNNER_TEMP/releases.json"
           plan=$(python3 scripts/release_checks.py plan "$RUNNER_TEMP/releases.json")
           echo "pending=$(jq -r .pending <<< "$plan")" >> "$GITHUB_OUTPUT"
           echo "version=$(jq -r .version <<< "$plan")" >> "$GITHUB_OUTPUT"
@@ -182,6 +185,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 0
+          fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: dash-suggestions-development

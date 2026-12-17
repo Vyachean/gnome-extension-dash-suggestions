@@ -84,16 +84,19 @@ class ReleasePolicyTests(unittest.TestCase):
     def test_semver_numeric_order_and_pending(self):
         package, lock, metadata = self.fixture()
         old = [{"tag_name": "v0.1.9", "draft": False, "prerelease": False}]
-        self.assertTrue(release.plan(package, lock, metadata, old, 2)["pending"])
+        baseline = {"version-name": "0.1.9", "version": 2}
+        self.assertTrue(release.plan(package, lock, metadata, old, baseline)["pending"])
         already = [{"tag_name": "v0.1.10", "draft": False, "prerelease": False}]
-        self.assertFalse(release.plan(package, lock, metadata, already, 3)["pending"])
+        self.assertFalse(release.plan(package, lock, metadata, already,
+                                      {"version-name": "0.1.10", "version": 3})["pending"])
 
     def test_first_rollout_and_downgrade(self):
         package, lock, metadata = self.fixture("0.1.1", 2)
         self.assertTrue(release.plan(package, lock, metadata, [])["pending"])
         with self.assertRaisesRegex(ValueError, "older"):
             release.plan(package, lock, metadata,
-                         [{"tag_name": "v0.1.2", "draft": False, "prerelease": False}])
+                         [{"tag_name": "v0.1.2", "draft": False, "prerelease": False}],
+                         {"version-name": "0.1.2", "version": 3})
 
     def test_consistent_versions_and_numeric_monotonicity(self):
         package, lock, metadata = self.fixture()
@@ -103,7 +106,18 @@ class ReleasePolicyTests(unittest.TestCase):
         package, lock, metadata = self.fixture(numeric=2)
         with self.assertRaisesRegex(ValueError, "numeric"):
             release.plan(package, lock, metadata,
-                         [{"tag_name": "v0.1.9", "draft": False, "prerelease": False}], 2)
+                         [{"tag_name": "v0.1.9", "draft": False, "prerelease": False}],
+                         {"version-name": "0.1.9", "version": 2})
+
+    def test_numeric_baseline_tracks_latest_release_metadata(self):
+        package, lock, metadata = self.fixture("0.1.2", 2)
+        releases = [{"tag_name": "v0.1.1", "draft": False, "prerelease": False}]
+        with self.assertRaisesRegex(ValueError, "increase"):
+            release.plan(package, lock, metadata, releases,
+                         {"version-name": "0.1.1", "version": 2})
+        metadata["version"] = 3
+        self.assertTrue(release.plan(package, lock, metadata, releases,
+                                     {"version-name": "0.1.1", "version": 2})["pending"])
 
     def test_workflow_policy(self):
         workflow = (self.root / ".github/workflows/ci.yml").read_text()
@@ -145,7 +159,7 @@ class ReleasePolicyTests(unittest.TestCase):
                 self.calls.append(("api", path, paginate))
                 if path.endswith("releases?per_page=100"):
                     return [self.draft]
-                if path.endswith("/assets"):
+                if "/assets?per_page=100" in path:
                     return self.assets
                 if path.endswith("branches/main"):
                     return {"commit": {"sha": "a" * 40}}
@@ -169,6 +183,42 @@ class ReleasePolicyTests(unittest.TestCase):
             self.assertTrue(any(c[0] == "run" and c[1][1:3] == ["release", "upload"] for c in driver.calls))
             self.assertTrue(any(c[0] == "run" and "--draft=false" in c[1] for c in driver.calls))
 
+    def test_real_publish_path_creates_fresh_draft_and_promotes(self):
+        class Driver(release.ReleaseDriver):
+            def __init__(self):
+                self.calls, self.draft, self.assets = [], None, []
+            def api(self, path, paginate=False):
+                self.calls.append(("api", path, paginate))
+                if path.endswith("releases?per_page=100"):
+                    return [self.draft] if self.draft else []
+                if "/assets?per_page=100" in path: return self.assets
+                if path.endswith("branches/main"): return {"commit": {"sha": "a" * 40}}
+                raise AssertionError(path)
+            def tag_sha(self, tag):
+                self.calls.append(("tag", tag))
+                return None
+            def run(self, args):
+                self.calls.append(("run", args))
+                if args[1:3] == ["release", "create"]:
+                    self.draft = {"id": 9, "tag_name": "v0.1.1", "draft": True,
+                                  "published_at": None, "target_commitish": "a" * 40}
+                elif args[1:3] == ["release", "upload"]:
+                    import hashlib
+                    self.assets = [{"name": Path(args[4]).name,
+                                    "digest": "sha256:" + hashlib.sha256(Path(args[4]).read_bytes()).hexdigest()}]
+                return ""
+        with tempfile.TemporaryDirectory() as temp:
+            asset = Path(temp) / "extension.zip"
+            asset.write_bytes(b"verified artifact")
+            driver = Driver()
+            driver.publish("owner/repo", "0.1.1", "v0.1.1", "a" * 40, str(asset), "notes.md")
+            commands = [call[1] for call in driver.calls if call[0] == "run"]
+            self.assertTrue(any(command[1:3] == ["release", "create"] and
+                                command[command.index("--target") + 1] == "a" * 40
+                                for command in commands))
+            self.assertTrue(any(command[1:3] == ["release", "upload"] for command in commands))
+            self.assertTrue(any("--draft=false" in command for command in commands))
+
     def test_publish_rejects_wrong_target_digest_existing_tag_stale_main_and_api_failure(self):
         class Driver(release.ReleaseDriver):
             def __init__(self, target="a" * 40, sha="a" * 40, assets=None, api_error=False, tag=None):
@@ -178,7 +228,7 @@ class ReleasePolicyTests(unittest.TestCase):
             def api(self, path, paginate=False):
                 if self.api_error: raise RuntimeError("API unavailable")
                 if path.endswith("releases?per_page=100"): return [self.draft]
-                if path.endswith("/assets"): return self.assets
+                if "/assets?per_page=100" in path: return self.assets
                 if path.endswith("branches/main"): return {"commit": {"sha": self.sha}}
             def tag_sha(self, tag): return self.tag
             def run(self, args): raise AssertionError("must not mutate")
@@ -198,9 +248,14 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertEqual(driver.tag_sha("v0.1.1"), "a" * 40)
 
     def test_paginated_api_combines_pages_and_api_errors_propagate(self):
-        driver = release.ReleaseDriver(lambda args: '[{"id":1}]\n[{"id":2}]')
+        seen = []
+        driver = release.ReleaseDriver(lambda args: (seen.append(args) or '[[{"id":1}],[{"id":2}]]'))
         self.assertEqual(driver.api("repos/owner/repo/releases?per_page=100", paginate=True),
                          [{"id": 1}, {"id": 2}])
+        self.assertIn("--slurp", seen[0])
+        malformed = release.ReleaseDriver(lambda args: '[{"id":1}]')
+        with self.assertRaisesRegex(ValueError, "arrays"):
+            malformed.api("repos/owner/repo/releases", paginate=True)
         failed = release.ReleaseDriver(lambda args: (_ for _ in ()).throw(RuntimeError("offline")))
         with self.assertRaisesRegex(RuntimeError, "offline"):
             failed.api("repos/owner/repo/releases?per_page=100", paginate=True)
@@ -208,5 +263,14 @@ class ReleasePolicyTests(unittest.TestCase):
     def test_metadata_validation_is_on_pr_and_baseline_is_explicit(self):
         workflow = (self.root / ".github/workflows/ci.yml").read_text()
         self.assertIn("name: Validate release metadata", workflow)
+        self.assertIn("BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}", workflow)
+        self.assertIn("fetch-depth: 0", workflow)
         source = (self.root / "scripts/release_checks.py").read_text()
-        self.assertIn('"v0.1.0:src/metadata.json"', source)
+        self.assertIn("prior_release_metadata(releases)", source)
+
+    def test_actual_cli_validate_entrypoint(self):
+        result = subprocess.run(["python3", "scripts/release_checks.py", "validate"],
+                                cwd=self.root, env={**__import__("os").environ,
+                                                    "BASE_SHA": "HEAD"},
+                                text=True, capture_output=True, check=True)
+        self.assertIn('"pending": true', result.stdout)

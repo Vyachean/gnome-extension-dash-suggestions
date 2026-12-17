@@ -38,16 +38,14 @@ class ReleaseDriver:
     def api(self, path, paginate=False):
         args = ["gh", "api"]
         if paginate:
-            args.append("--paginate")
+            args.extend(["--paginate", "--slurp"])
         args.append(path)
         raw = self.run(args)
         if paginate:
-            # gh emits one JSON array per page; tolerate a single array too.
-            try:
-                parsed = json.loads(raw)
-                return parsed if isinstance(parsed, list) else [parsed]
-            except json.JSONDecodeError:
-                return [item for page in (json.loads(line) for line in raw.splitlines()) for item in page]
+            parsed = json.loads(raw)
+            if not isinstance(parsed, list) or any(not isinstance(page, list) for page in parsed):
+                raise ValueError("paginated GitHub API response must be an array of arrays")
+            return [item for page in parsed for item in page]
         return json.loads(raw)
 
     def current_main(self, repo):
@@ -79,7 +77,7 @@ class ReleaseDriver:
             ref_sha = self.tag_sha(tag)
             if ref_sha and ref_sha != tested_sha:
                 raise ValueError("Existing tag does not match tested commit")
-            assets = self.api(f"repos/{repo}/releases/{release['id']}/assets")
+            assets = self.api(f"repos/{repo}/releases/{release['id']}/assets?per_page=100", paginate=True)
             if assets:
                 if not retry_matches(True, None, tested_sha, tested_sha, assets, name, digest):
                     raise ValueError("Draft assets do not match this artifact")
@@ -103,15 +101,18 @@ class ReleaseDriver:
                    if r.get("tag_name") == tag and r.get("draft") is True]
         if len(release) != 1 or release[0].get("target_commitish") != tested_sha:
             raise ValueError("Draft changed before promotion")
-        assets = self.api(f"repos/{repo}/releases/{release[0]['id']}/assets")
+        assets = self.api(f"repos/{repo}/releases/{release[0]['id']}/assets?per_page=100", paginate=True)
         if not retry_matches(True, None, tested_sha, tested_sha, assets, name, digest):
             raise ValueError("Draft asset verification failed")
         if not main_is_current(self.current_main(repo), tested_sha):
             raise ValueError("main moved before promotion")
+        ref_sha = self.tag_sha(tag)
+        if ref_sha and ref_sha != tested_sha:
+            raise ValueError("Tag changed before promotion")
         self.run(["gh", "release", "edit", tag, "--repo", repo, "--draft=false", "--latest"])
 
 
-def plan(package, lock, metadata, releases, prior_numeric=None):
+def plan(package, lock, metadata, releases, prior_metadata=None):
     version = package.get("version")
     current = version_tuple(version) if isinstance(version, str) else None
     if current is None:
@@ -130,42 +131,75 @@ def plan(package, lock, metadata, releases, prior_numeric=None):
             if tag.startswith("v") and version_tuple(tag[1:]) is not None:
                 published.append((version_tuple(tag[1:]), tag))
     latest = max(published, default=(None, None))
-    if latest[0] is None:
-        if prior_numeric is not None and numeric <= prior_numeric:
+    prior_numeric = None
+    prior_version = None
+    if prior_metadata is not None:
+        prior_numeric = prior_metadata.get("version")
+        prior_version = prior_metadata.get("version-name")
+        if isinstance(prior_numeric, bool) or not isinstance(prior_numeric, int) or prior_numeric < 1:
+            raise ValueError("prior stable release has invalid GNOME numeric version")
+        if not isinstance(prior_version, str) or version_tuple(prior_version) is None:
+            raise ValueError("prior stable release has invalid version-name")
+    if latest[0] is not None and prior_metadata is None:
+        raise ValueError(f"cannot verify GNOME numeric baseline from {latest[1]}")
+    if prior_metadata is not None:
+        prior_tuple = version_tuple(prior_version)
+        if latest[0] is not None and prior_tuple != latest[0]:
+            raise ValueError(f"metadata version-name does not match latest stable tag {latest[1]}")
+        if current < prior_tuple:
+            raise ValueError(f"version {version} is older than prior stable release {prior_version}")
+        if current == prior_tuple and numeric != prior_numeric:
+            raise ValueError("GNOME numeric version must equal the prior version's numeric version")
+        if current > prior_tuple and numeric <= prior_numeric:
             raise ValueError("GNOME numeric version must increase over the prior stable release")
+    if latest[0] is None:
         return {"pending": True, "version": version, "tag": f"v{version}"}
     if current == latest[0]:
         return {"pending": False, "version": version, "tag": f"v{version}"}
-    if prior_numeric is not None and numeric <= prior_numeric:
-        raise ValueError("GNOME numeric version must increase over the prior stable release")
     if current < latest[0]:
         raise ValueError(f"version {version} is older than latest stable release {latest[1]}")
     return {"pending": True, "version": version, "tag": f"v{version}"}
+
+
+def git_metadata(ref):
+    raw = subprocess.check_output(["git", "show", f"{ref}:src/metadata.json"], text=True)
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        raise ValueError(f"{ref} metadata is not an object")
+    return parsed
+
+
+def prior_release_metadata(releases):
+    stable = []
+    for release in releases:
+        if not release.get("draft") and not release.get("prerelease"):
+            tag = release.get("tag_name", "")
+            parsed = version_tuple(tag[1:]) if tag.startswith("v") else None
+            if parsed is not None:
+                stable.append((parsed, tag))
+    if not stable:
+        return None
+    return git_metadata(max(stable)[1])
 
 
 def main():
     package = json.loads(Path("package.json").read_text())
     lock = json.loads(Path("package-lock.json").read_text())
     metadata = json.loads(Path("src/metadata.json").read_text())
-    try:
-        old = subprocess.check_output(["git", "show", "v0.1.0:src/metadata.json"], text=True)
-        previous_numeric = json.loads(old).get("version")
-        if isinstance(previous_numeric, bool) or not isinstance(previous_numeric, int) or previous_numeric < 1:
-            raise ValueError("v0.1.0 metadata has invalid GNOME numeric version")
-    except (subprocess.CalledProcessError, json.JSONDecodeError) as error:
-        raise ValueError("cannot verify GNOME numeric baseline from v0.1.0") from error
     if len(sys.argv) == 2 and sys.argv[1] == "validate":
-        result = plan(package, lock, metadata, [], previous_numeric)
+        base = __import__("os").environ.get("BASE_SHA")
+        baseline = git_metadata(base) if base else None
+        result = plan(package, lock, metadata, [], baseline)
         print(json.dumps(result))
         return
     if len(sys.argv) == 3 and sys.argv[1] == "plan":
         releases = json.loads(Path(sys.argv[2]).read_text())
-        print(json.dumps(plan(package, lock, metadata, releases, previous_numeric)))
+        print(json.dumps(plan(package, lock, metadata, releases, prior_release_metadata(releases))))
         return
     if len(sys.argv) == 7 and sys.argv[1] == "publish":
         _, _, repo, version, tag, sha, asset = sys.argv
         releases = ReleaseDriver().api(f"repos/{repo}/releases?per_page=100", paginate=True)
-        decision = plan(package, lock, metadata, releases, previous_numeric)
+        decision = plan(package, lock, metadata, releases, prior_release_metadata(releases))
         if version != decision["version"] or tag != decision["tag"]:
             raise ValueError("release version changed since validation")
         if not decision["pending"]:
