@@ -575,6 +575,10 @@ export async function run() {
             assert(neverItems.length === 1, 'repeated open duplicated exclusion action');
             const staleAction = neverRecommendAction(reopenedNeverMenu);
             settings.set_strv('excluded-apps', ['preserved-existing.desktop']);
+            const pendingReplacementBase = actorProperty(neverIcon, 'icon');
+            const pendingReplacementUpdate: unknown = Reflect.get(pendingReplacementBase, 'update');
+            assert(typeof pendingReplacementUpdate === 'function', 'BaseIcon update method unavailable for removal regression');
+            Reflect.apply(pendingReplacementUpdate, pendingReplacementBase, []);
             settings.set_uint('recommendation-count', 0);
             queueRedisplay().call(nativeDash());
             staleAction.activate(null);

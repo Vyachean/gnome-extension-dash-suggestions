@@ -38,7 +38,7 @@ const SEPARATOR = "_separator";
 type DashActor = InstanceType<typeof Dash.Dash>;
 type NativeIcon = InstanceType<typeof Dash.DashIcon>;
 type NativeItem = InstanceType<typeof Dash.DashItemContainer>;
-type SignalOwner = { actor: GObject.Object; signal: number };
+type SignalOwner = { actor: GObject.Object; signal: number; alive: boolean };
 
 function connectSignal(actor: GObject.Object, signal: string, callback: () => void): number | null {
   const type: unknown = Reflect.get(actor.constructor, "$gtype");
@@ -53,7 +53,12 @@ function connectSignal(actor: GObject.Object, signal: string, callback: () => vo
 
 function trackSignal(owners: SignalOwner[], actor: GObject.Object, signal: string, callback: () => void): void {
   const id = connectSignal(actor, signal, callback);
-  if (id !== null) owners.push({ actor, signal: id });
+  if (id === null) return;
+  const owner = { actor, signal: id, alive: true };
+  owners.push(owner);
+  // A descendant can be disposed before the owning DashIcon emits destroy.
+  // Record that fact while the actor is alive so cleanup never probes a dead GObject.
+  connectSignal(actor, "destroy", () => { owner.alive = false; });
 }
 
 function boxOf(actor: DashActor): St.Widget | null {
@@ -79,6 +84,7 @@ class SuggestionMarkers {
     allocationSignals: SignalOwner[];
     iconBin: St.Widget | null;
     iconBinSignal: number;
+    iconBinAlive: boolean;
     replacementIdle: number;
     menuSignal: number;
     section: PopupMenu.PopupMenuSection | null;
@@ -125,12 +131,14 @@ class SuggestionMarkers {
       }
       let iconBin: St.Widget | null = null;
       let iconBinSignal = 0;
+      let iconBinAlive = true;
       let replacementIdle = 0;
       const baseActor: unknown = "icon" in icon ? icon.icon : null;
       if (baseActor instanceof GObject.Object) {
         const bin: unknown = ICON_BIN in baseActor ? Reflect.get(baseActor, ICON_BIN) : null;
         if (bin instanceof St.Widget) {
           iconBin = bin;
+          connectSignal(bin, "destroy", () => { iconBinAlive = false; });
           iconBinSignal = connectSignal(bin, "notify::child", () => {
             this.updateItem(item);
             const mark = this.marks.get(item);
@@ -160,7 +168,7 @@ class SuggestionMarkers {
         mark.section = section;
       });
       this.marks.set(item, { marker, name, icon, destroySignal, allocationSignals,
-        iconBin, iconBinSignal, replacementIdle, menuSignal, section: null });
+        iconBin, iconBinSignal, iconBinAlive, replacementIdle, menuSignal, section: null });
       item.add_child(marker);
       item.setLabelText(`${name} — ${_("Recommendation")}`);
     }
@@ -216,10 +224,12 @@ class SuggestionMarkers {
     const allocationSignals = mark.allocationSignals;
     const iconBin = mark.iconBin;
     const iconBinSignal = mark.iconBinSignal;
+    const iconBinAlive = mark.iconBinAlive;
     const replacementIdle = mark.replacementIdle;
     mark.iconBin = null;
     mark.icon = null;
     mark.iconBinSignal = 0;
+    mark.iconBinAlive = false;
     mark.replacementIdle = 0;
     mark.allocationSignals = [];
     mark.destroySignal = 0;
@@ -230,9 +240,10 @@ class SuggestionMarkers {
     }
     for (const pair of allocationSignals) {
       if (iconDestroyed && pair.actor === icon) continue;
+      if (!pair.alive) continue;
       if (GObject.signal_handler_is_connected(pair.actor, pair.signal)) pair.actor.disconnect(pair.signal);
     }
-    if (!iconDestroyed && iconBin !== null && iconBinSignal !== 0 &&
+    if (!iconDestroyed && iconBinAlive && iconBin !== null && iconBinSignal !== 0 &&
         GObject.signal_handler_is_connected(iconBin, iconBinSignal)) {
       iconBin.disconnect(iconBinSignal);
     }

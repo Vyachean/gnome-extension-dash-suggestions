@@ -248,6 +248,9 @@ export async function run() {
         assert(currentTarget.marker === oldMarker && mw > 0 && mh > 0 &&
             Math.abs(mx - expectedX) <= 1 && Math.abs(my - expectedY) <= 1,
         'marker geometry did not follow replacement artwork');
+        // notify::child queues a one-shot post-allocation update. Disable while
+        // that idle is pending to exercise cleanup of the bin-owned handler.
+        Reflect.apply(update, baseIcon, []);
         assert(Main.extensionManager.disableExtension(UUID), 'disable failed');
         await until(() => JSON.stringify(ids()) === JSON.stringify(pinned), 'cleanup failed');
         assert(markerEntries().every(({marker}) => marker === undefined), 'marker remained after extension cleanup');
