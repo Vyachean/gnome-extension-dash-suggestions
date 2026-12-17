@@ -9,7 +9,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
 import {measurePhase} from './performance.js';
-import {ACTIVE, INACTIVE, assert, required, method, extension, extensionSettings, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconFor, openMenu, favoriteAction, actorProperty, iconEntries, markerEntries, assertMarkerSize, overviewSwipeTracker, nextOverview as commitOverview} from './native-fixture.js';
+import {ACTIVE, INACTIVE, assert, required, method, extension, extensionSettings, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconFor, openMenu, favoriteAction, neverRecommendAction, actorProperty, iconEntries, markerEntries, assertMarkerSize, overviewSwipeTracker, nextOverview as commitOverview} from './native-fixture.js';
 
 const UUID = 'dash-suggestions@vyachean.github.io';
 const id = (name: string) => 'dash-test-' + name + '.desktop';
@@ -524,6 +524,25 @@ export async function run() {
                 'fill excluded slot while hidden');
             settings.set_strv('excluded-apps', []);
             await nextOverview(() => equalIds(ids(), expected), 'restore excluded recommendation');
+            const neverIcon = iconFor(id('alpha'));
+            const neverMenu = openMenu(neverIcon);
+            assert(favoriteAction(neverMenu).visible, 'native favorite action preserved');
+            assert(neverRecommendAction(neverMenu).label.text === 'Never recommend', 'localized native exclusion action');
+            // Reopening uses the same native menu and must not duplicate the extension action.
+            neverMenu.close();
+            const reopenedNeverMenu = openMenu(neverIcon);
+            // oxlint-disable-next-line eslint/no-underscore-dangle
+            const neverItems = reopenedNeverMenu._getMenuItems().filter((candidate) => typeof candidate === 'object' &&
+                candidate !== null && 'label' in candidate && typeof candidate.label === 'object' &&
+                candidate.label !== null && 'text' in candidate.label && candidate.label.text === 'Never recommend');
+            assert(neverItems.length === 1, 'repeated open duplicated exclusion action');
+            neverRecommendAction(reopenedNeverMenu).activate(null);
+            neverIcon.set_hover(false);
+            await until(() => settings.get_strv('excluded-apps').includes(id('alpha')), 'persist exclusion from native menu');
+            await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma')]), 'menu exclusion removes suggestion immediately');
+            assertMarkers([id('beta'), id('gamma')]);
+            settings.set_strv('excluded-apps', []); // Preferences can undo the same persisted exclusion.
+            await nextOverview(() => equalIds(ids(), expected), 'restore recommendation after preference undo');
             // Activate the real favorite item in the native menu. Only this
             // explicit user action is allowed to change the favorite setting.
             const pinIcon = iconFor(id('alpha'));

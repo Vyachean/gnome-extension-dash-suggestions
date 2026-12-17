@@ -105,6 +105,8 @@ interface Menu {
     readonly isOpen: boolean;
     close(): void;
     readonly [TOGGLE]: {readonly visible: boolean; activate(event: null): void};
+  // oxlint-disable-next-line eslint/no-underscore-dangle
+  _getMenuItems(): unknown[];
 }
 
 function isMenu(value: unknown): value is Menu {
@@ -116,6 +118,28 @@ function isMenu(value: unknown): value is Menu {
 }
 
 export function favoriteAction(menu: Menu) { return menu[TOGGLE]; }
+
+interface NeverRecommendMenuItem {
+    readonly label: { readonly text: string };
+    activate(event: null): void;
+}
+
+function isNeverRecommendMenuItem(value: unknown): value is NeverRecommendMenuItem {
+    if (typeof value !== 'object' || value === null || !('label' in value) ||
+        typeof value.label !== 'object' || value.label === null || !('text' in value.label) ||
+        typeof value.label.text !== 'string' || value.label.text !== 'Never recommend' ||
+        !('activate' in value)) return false;
+    return typeof value.activate === 'function';
+}
+
+export function neverRecommendAction(menu: Menu): NeverRecommendMenuItem {
+    // oxlint-disable-next-line eslint/no-underscore-dangle
+    const item = menu._getMenuItems().find((candidate) => typeof candidate === 'object' && candidate !== null &&
+        'label' in candidate && typeof candidate.label === 'object' && candidate.label !== null &&
+        'text' in candidate.label && candidate.label.text === 'Never recommend');
+    if (!isNeverRecommendMenuItem(item)) throw new Error('missing Never recommend action');
+    return item;
+}
 
 export function openMenu(icon: NativeIcon): Menu {
     if (!('popupMenu' in icon) || typeof icon.popupMenu !== 'function') throw new Error('missing native menu action');

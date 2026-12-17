@@ -70,6 +70,12 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
         return !excluded.has(id) && installed !== null && permitted(installed) ? [installed] : [];
       });
     },
+    exclude: (id) => {
+      if (!settings.is_writable("excluded-apps")) return false;
+      const current = settings.get_strv("excluded-apps");
+      if (current.includes(id)) return true;
+      return settings.set_strv("excluded-apps", [...current, id]);
+    },
     select: (count, displayed, previousIds) => {
       if (count <= 0 || !privacy.get_boolean("remember-app-usage")) return [];
       const usage = Shell.AppUsage.get_default().get_most_used();
