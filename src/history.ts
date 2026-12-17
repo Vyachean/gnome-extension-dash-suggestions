@@ -155,9 +155,12 @@ export class UsageModel {
 
   private reconcile(now: number): boolean {
     if (!validTime(now)) return false;
-    if (now >= this.latestTime) return true;
+    if (now >= this.latestTime) { this.latestTime = now; return true; }
     const shift = this.latestTime - now;
     if (shift > HISTORY_ROLLBACK_LIMIT_MS) return false;
+    // Expire against the last observed timeline before moving it backward.
+    this.pruneAt(this.latestTime);
+    if ([...this.apps.values()].some((entry) => !Number.isSafeInteger(entry.lastUsedAt - shift) || entry.lastUsedAt < shift)) return false;
     // Shift the whole retained timeline by the same amount. This preserves
     // relative ages and ordering without manufacturing observations.
     for (const [id, aggregate] of this.apps) {
@@ -245,6 +248,10 @@ export class UsageModel {
 
   prune(now: number): void {
     if (!this.reconcile(now)) return;
+    this.pruneAt(now);
+  }
+
+  private pruneAt(now: number): void {
     for (const [id, aggregate] of this.apps) {
       if (now - aggregate.lastUsedAt > HISTORY_TTL_MS) {
         this.apps.delete(id);

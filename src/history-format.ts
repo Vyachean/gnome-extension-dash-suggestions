@@ -19,6 +19,9 @@ declare const TextDecoder: { new(label: string, options: { fatal: boolean }): { 
 
 export const HISTORY_FORMAT_VERSION = 2;
 export const MAX_HISTORY_BYTES = 512 * 1024;
+// A valid document can be temporarily unreadable when the wall clock moved
+// back beyond the recovery window. Keep it on disk until the clock catches up.
+export const HISTORY_TIMELINE_UNAVAILABLE = Symbol("history timeline unavailable");
 // Round only at serialization, not on each observation. This bounds size and
 // preserves meaningful counts while avoiding floating-point noise in storage.
 const PRECISION = 1_000_000;
@@ -99,7 +102,7 @@ export function decodeHistory(
   generation: number,
   now: number,
   isEligible: (id: string) => boolean,
-): UsageModel | null {
+): UsageModel | null | typeof HISTORY_TIMELINE_UNAVAILABLE {
   if (bytes.byteLength > MAX_HISTORY_BYTES || !validGeneration(generation) || !validClock(now)) return null;
   try {
     const raw: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
@@ -108,6 +111,7 @@ export function decodeHistory(
         raw["entries"].length > HISTORY_APP_LIMIT) return null;
     const entries = new Map<string, AppAggregate>();
     const seen = new Set<string>();
+    let unavailable = false;
     for (const value of raw["entries"] as unknown[]) {
       const entry = parseEntry(value, isEligible);
       if (entry === null || seen.has(entry[0])) return null;
@@ -116,10 +120,10 @@ export function decodeHistory(
       // A small future offset is reconciled as one common timeline shift by
       // UsageModel. An implausibly future-dated entry is isolated and dropped;
       // its timestamp cannot invalidate otherwise sound entries.
-      if (aggregate.lastUsedAt - now > HISTORY_ROLLBACK_LIMIT_MS) continue;
+      if (aggregate.lastUsedAt - now > HISTORY_ROLLBACK_LIMIT_MS) { unavailable = true; continue; }
       if (now - aggregate.lastUsedAt <= HISTORY_TTL_MS && isEligible(id)) entries.set(id, aggregate);
     }
-    return UsageModel.fromAggregates(entries);
+    return unavailable ? HISTORY_TIMELINE_UNAVAILABLE : UsageModel.fromAggregates(entries);
   } catch {
     return null;
   }

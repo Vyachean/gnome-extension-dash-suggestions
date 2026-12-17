@@ -69,6 +69,38 @@ void test("small rollback rebases the whole timeline and resumes learning", () =
   assert.equal(model.record("d", day * 100 - day * 2 - HISTORY_ROLLBACK_LIMIT_MS - 1, morning), false);
 });
 
+void test("snapshot advances the observed timeline and rollback prunes before rebasing", () => {
+  const model = new UsageModel();
+  model.record("expired", day, morning);
+  model.snapshot(day + HISTORY_TTL_MS + 1, morning);
+  assert.equal(model.record("fresh", day + HISTORY_TTL_MS + 1, morning), true);
+  assert.equal(model.record("later", day + HISTORY_TTL_MS, morning), true);
+  assert.deepEqual([...model.snapshot(day + HISTORY_TTL_MS, morning).keys()], ["fresh", "later"]);
+  assert.equal(model.snapshot(day + HISTORY_TTL_MS, morning).get("fresh")?.lastUsedAt, day + HISTORY_TTL_MS);
+});
+
+void test("rollback never creates negative shifted timestamps", () => {
+  const model = new UsageModel();
+  model.record("a", 1, morning);
+  model.record("b", 100, morning);
+  assert.equal(model.record("c", 50, morning), false);
+  assert.equal(model.exportForStorage(50), null);
+});
+
+void test("repeated forward and backward observations preserve age and affinity", () => {
+  const model = new UsageModel();
+  model.record("source", day * 100, morning);
+  model.record("target", day * 100 + 1000, { ...morning, previousApp: "source" });
+  model.snapshot(day * 100 + 2 * day, morning);
+  const rollback = day * 100 + day;
+  assert.equal(model.record("other", rollback, morning), true);
+  assert.equal(model.snapshot(rollback, morning).get("target")?.lastUsedAt, day * 100 - day + 1000);
+  assert.equal(model.snapshot(rollback, { ...morning, previousApp: "source" }).get("target")?.transitionFrequency, 1);
+  assert.equal(model.record("again", rollback + day, morning), true);
+  assert.equal(model.record("back", rollback, morning), true);
+  assert.equal(model.snapshot(rollback, morning).get("target")?.lastUsedAt, day * 100 - day + 1000);
+});
+
 void test("storage export distinguishes valid empty history from an unsafe timeline", () => {
   const empty = new UsageModel();
   assert.equal(empty.exportForStorage(day) instanceof Map, true);
