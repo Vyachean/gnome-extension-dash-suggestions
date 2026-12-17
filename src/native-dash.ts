@@ -268,11 +268,13 @@ export class NativeDashController<App extends Application> {
     let committed: readonly App[] = [];
     let initialized = false;
     let recommendationIds = new Set<string>();
+    const ownsRecommendation = (id: string): boolean => recommendationIds.has(id) &&
+      !this.source.getDisplayed().has(id) &&
+      !Object.hasOwn(favorites.getFavoriteMap(), id) &&
+      this.source.getRequestedCount() > 0 &&
+      this.source.filterAllowed(committed).some((app) => app.get_id() === id);
     const markers = new SuggestionMarkers((id) => this.source.exclude(id),
-      (id) => recommendationIds.has(id) &&
-        !this.source.getDisplayed().has(id) &&
-        this.source.getRequestedCount() > 0 &&
-        this.source.filterAllowed(committed).some((app) => app.get_id() === id));
+      ownsRecommendation);
 
     const cancel = (): void => {
       if (idle !== 0) {
@@ -335,7 +337,13 @@ export class NativeDashController<App extends Application> {
       if (hidden && suggestions.length > 0) restoreOrder(actor, expected, projectedIds.length);
       // Running apps may remain in their committed native slots until the
       // hidden ranking pass, but they are not recommendation-owned icons.
-      recommendationIds = new Set(suggestions.filter((app) => !displayed.has(app.get_id()))
+      // Redisplay may have changed native running membership after `displayed`
+      // was sampled above. Re-read it after Shell commits its icon diff so a
+      // newly running projected app never receives recommendation UI.
+      const nativeDisplayed = this.source.getDisplayed();
+      const nativeFavorites = favorites.getFavoriteMap();
+      recommendationIds = new Set(suggestions.filter((app) =>
+        !nativeDisplayed.has(app.get_id()) && !Object.hasOwn(nativeFavorites, app.get_id()))
         .map((app) => app.get_id()));
       markers.sync(actor, recommendationIds);
     };
