@@ -95,7 +95,12 @@ void test("repeated forward and backward observations preserve age and affinity"
   const rollback = day * 100 + day;
   assert.equal(model.record("other", rollback, morning), true);
   assert.equal(model.snapshot(rollback, morning).get("target")?.lastUsedAt, day * 100 - day + 1000);
-  assert.equal(model.snapshot(rollback, { ...morning, previousApp: "source" }).get("target")?.transitionFrequency, 1);
+  const rebasedAffinity = model.snapshot(rollback, { ...morning, previousApp: "source" }).get("target")?.transitionFrequency;
+  const monotonic = new UsageModel();
+  monotonic.record("source", day * 100, morning);
+  monotonic.record("target", day * 100 + 1000, { ...morning, previousApp: "source" });
+  const monotonicAffinity = monotonic.snapshot(day * 100 + 2 * day, { ...morning, previousApp: "source" }).get("target")?.transitionFrequency;
+  assert.equal(rebasedAffinity, monotonicAffinity);
   assert.equal(model.record("again", rollback + day, morning), true);
   assert.equal(model.record("back", rollback, morning), true);
   assert.equal(model.snapshot(rollback, morning).get("target")?.lastUsedAt, day * 100 - day + 1000);

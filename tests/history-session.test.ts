@@ -158,7 +158,8 @@ void test("snapshot-observed rollback clears previous-app transition context", a
   await session.open(1);
   session.record("before", now, context);
   session.snapshot(now - 1000, context);
-  session.record("after", now - 1000, context);
+  assert.equal(session.record("after", now - 1000, context), true);
+  assert.equal(session.snapshot(now - 1000, context).has("after"), true);
   assert.equal(session.snapshot(now - 1000, context).get("after")?.transitionFrequency, 0);
 });
 
@@ -169,6 +170,7 @@ void test("rejected large jump then return cannot bridge previous-app context", 
   session.record("before", now, context);
   session.snapshot(now + 8 * 86400000, context);
   session.snapshot(now, context);
-  session.record("after", now, context);
-  assert.equal(session.snapshot(now, context).get("after")?.transitionFrequency, 0);
+  assert.equal(session.record("after", now, context), false);
+  assert.equal(session.snapshot(now, context).has("after"), false);
+  assert.equal(session.snapshot(now, { ...context, previousApp: "before" }).get("before")?.transitionFrequency, 0);
 });
