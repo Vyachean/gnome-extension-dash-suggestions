@@ -660,7 +660,9 @@ export async function run() {
                     await until(() => iconEntries().some(entry => entry.id === runningId),
                         'running-only native Dash icon');
                     const runningIcon = iconFor(runningId);
-                    assert(!markerEntries().some(entry => entry.id === runningId),
+                    const runningEntry = required(markerEntries().find(entry => entry.id === runningId),
+                        'missing running-only icon entry');
+                    assert(runningEntry.marker === undefined,
                         'running-only app got recommendation marker');
                     const runningMenu = openMenu(runningIcon);
                     assert(neverRecommendActions(runningMenu).length === 0,
