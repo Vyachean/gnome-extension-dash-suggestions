@@ -10,6 +10,7 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 import { type Application, type FavoriteReaders, withProjectedFavorites } from "./projection.js";
 import { fitSuggestions } from "./capacity.js";
+import { markerPosition, markerSize, type MarkerCorner } from "./marker-sizing.js";
 
 // Private Shell methods: limited to the native GNOME 51 proof of concept.
 const QUEUE_REDISPLAY = "_queueRedisplay";
@@ -53,7 +54,7 @@ function iconOf(item: Clutter.Actor): NativeIcon | null {
 // without wrapping/reparenting the button or touching its running indicator.
 class SuggestionMarkers {
   private readonly marks = new Map<NativeItem, {
-    marker: St.Label;
+    marker: St.Widget;
     name: string;
     icon: NativeIcon;
     destroySignal: number;
@@ -62,7 +63,11 @@ class SuggestionMarkers {
   }>();
 
   constructor(private readonly exclude: (id: string) => boolean,
-    private readonly isRecommended: (id: string) => boolean) {}
+    private readonly isRecommended: (id: string) => boolean,
+    private readonly show: () => boolean,
+    private readonly percent: () => number,
+    private readonly corner: () => MarkerCorner,
+    private readonly markerUri: string) {}
 
   sync(actor: DashActor, ids: ReadonlySet<string>): void {
     const box = boxOf(actor);
@@ -80,10 +85,9 @@ class SuggestionMarkers {
       if (this.marks.has(item)) continue;
       const icon = iconOf(item);
       if (icon === null) continue;
-      const marker = new St.Label({
+      const marker = new St.Widget({
         name: "dash-suggestions-marker",
-        text: "✦",
-        style: "font-size: 9px; font-weight: bold; padding: 0;",
+        style: `background-image: url("${this.markerUri}"); background-size: contain; background-repeat: no-repeat;`,
         reactive: false,
         can_focus: false,
         x_align: Clutter.ActorAlign.END,
@@ -115,6 +119,23 @@ class SuggestionMarkers {
       this.marks.set(item, { marker, name, icon, destroySignal, menuSignal, section: null });
       item.add_child(marker);
       item.setLabelText(`${name} — ${_("Recommendation")}`);
+    }
+    this.update();
+  }
+
+  update(): void {
+    for (const [item, mark] of this.marks) {
+      const visible = this.show();
+      mark.marker.visible = visible;
+      if (!visible) continue;
+      const [width, height] = mark.icon.get_size();
+      const size = markerSize(Math.min(width, height), this.percent());
+      const inset = Math.max(1, Math.round(size * 0.12));
+      mark.marker.set_size(size, size);
+      const [x, y] = markerPosition(this.corner(), width, height, size, inset);
+      const [iconX, iconY] = mark.icon.get_transformed_position();
+      const [itemX, itemY] = item.get_transformed_position();
+      mark.marker.set_position(iconX - itemX + x, iconY - itemY + y);
     }
   }
 
@@ -231,6 +252,11 @@ export interface DashSource<App extends Application> {
   readonly select: (count: number, displayed: ReadonlySet<string>, previousIds: readonly string[]) => readonly App[];
   readonly subscribe: (refresh: () => void) => () => void;
   readonly exclude: (id: string) => boolean;
+  readonly showMarker: () => boolean;
+  readonly markerSize: () => number;
+  readonly markerPosition: () => MarkerCorner;
+  readonly markerAssetUri: string;
+  readonly subscribeMarker: (refresh: () => void) => () => void;
 }
 
 // The only module that knows private native Dash internals.
@@ -251,6 +277,7 @@ export class NativeDashController<App extends Application> {
     const descriptor = Object.getOwnPropertyDescriptor(dash, "_queueRedisplay");
     const favorites = this.source.favorites;
     let unsubscribe: (() => void) | null = null;
+    let unsubscribeMarker: (() => void) | null = null;
     let idle = 0;
     const overviewSignals: number[] = [];
     const overviewGroup = Main.layoutManager.overviewGroup;
@@ -273,8 +300,8 @@ export class NativeDashController<App extends Application> {
       !Object.hasOwn(favorites.getFavoriteMap(), id) &&
       this.source.getRequestedCount() > 0 &&
       this.source.filterAllowed(committed).some((app) => app.get_id() === id);
-    const markers = new SuggestionMarkers((id) => this.source.exclude(id),
-      ownsRecommendation);
+    const markers = new SuggestionMarkers((id) => this.source.exclude(id), ownsRecommendation,
+      this.source.showMarker, this.source.markerSize, this.source.markerPosition, this.source.markerAssetUri);
 
     const cancel = (): void => {
       if (idle !== 0) {
@@ -401,6 +428,7 @@ export class NativeDashController<App extends Application> {
         schedule();
       }
     };
+    const visualRefresh = (): void => markers.update();
 
     const dragBegin = (): void => { dragging = true; };
     const dragEnd = (): void => {
@@ -415,6 +443,7 @@ export class NativeDashController<App extends Application> {
       if (entrySignal !== 0) overviewGroup.disconnect(entrySignal);
       if (swipeSignal !== 0) swipeTracker?.disconnect(swipeSignal);
       unsubscribe?.();
+      unsubscribeMarker?.();
       if (!destroyed) {
         markers.clear();
         if (destroySignal !== 0) actor.disconnect(destroySignal);
@@ -449,6 +478,7 @@ export class NativeDashController<App extends Application> {
       overviewSignals.push(Main.overview.connect("window-drag-end", dragEnd));
       overviewSignals.push(Main.overview.connect("window-drag-cancelled", dragEnd));
       unsubscribe = this.source.subscribe(refresh);
+      unsubscribeMarker = this.source.subscribeMarker(visualRefresh);
       destroySignal = actor.connect("destroy", () => {
         destroyed = true;
         this.disable();

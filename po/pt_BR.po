@@ -73,3 +73,30 @@ msgstr "Aplicativos excluídos ainda podem aparecer como favoritos ou em execuç
 
 msgid "Recommendation"
 msgstr "Recomendação"
+
+msgid "Recommendation marker"
+msgstr ""
+
+msgid "Show recommendation marker"
+msgstr ""
+
+msgid "Marker size"
+msgstr ""
+
+msgid "Percentage of icon size; rendered size is clamped to 8–20 logical pixels."
+msgstr ""
+
+msgid "Marker position"
+msgstr ""
+
+msgid "Top left"
+msgstr ""
+
+msgid "Top right"
+msgstr ""
+
+msgid "Bottom left"
+msgstr ""
+
+msgid "Bottom right"
+msgstr ""

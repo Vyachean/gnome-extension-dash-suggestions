@@ -73,3 +73,30 @@ msgstr "排除的应用仍可作为收藏或正在运行的应用显示。这不
 
 msgid "Recommendation"
 msgstr "推荐"
+
+msgid "Recommendation marker"
+msgstr ""
+
+msgid "Show recommendation marker"
+msgstr ""
+
+msgid "Marker size"
+msgstr ""
+
+msgid "Percentage of icon size; rendered size is clamped to 8–20 logical pixels."
+msgstr ""
+
+msgid "Marker position"
+msgstr ""
+
+msgid "Top left"
+msgstr ""
+
+msgid "Top right"
+msgstr ""
+
+msgid "Bottom left"
+msgstr ""
+
+msgid "Bottom right"
+msgstr ""
