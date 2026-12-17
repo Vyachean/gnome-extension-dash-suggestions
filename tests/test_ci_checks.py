@@ -115,10 +115,8 @@ class ReleasePolicyTests(unittest.TestCase):
 
     def test_publish_guards_cover_retry_and_stale_main(self):
         workflow = (self.root / ".github/workflows/ci.yml").read_text()
-        self.assertGreaterEqual(workflow.count('branches/main" --jq .commit.sha)'), 2)
-        self.assertIn("target\" == \"$GITHUB_SHA", workflow)
-        self.assertIn("$digest", workflow)
-        self.assertIn("gh release edit", workflow)
+        self.assertIn("scripts/release_checks.py publish", workflow)
+        self.assertIn("permissions:\n      contents: write", workflow)
 
     def test_draft_retry_requires_same_sha_and_only_matching_asset(self):
         asset = {"name": "extension.zip", "digest": "sha256:abc"}
@@ -135,3 +133,80 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertTrue(release.main_is_current("a" * 40, "a" * 40))
         self.assertFalse(release.main_is_current("b" * 40, "a" * 40))
         self.assertFalse(release.main_is_current("", "a" * 40))
+
+    def test_real_publish_path_resumes_empty_draft_and_promotes(self):
+        class Driver(release.ReleaseDriver):
+            def __init__(self):
+                self.calls = []
+                self.draft = {"id": 7, "tag_name": "v0.1.1", "draft": True,
+                              "published_at": None, "target_commitish": "a" * 40}
+                self.assets = []
+            def api(self, path, paginate=False):
+                self.calls.append(("api", path, paginate))
+                if path.endswith("releases?per_page=100"):
+                    return [self.draft]
+                if path.endswith("/assets"):
+                    return self.assets
+                if path.endswith("branches/main"):
+                    return {"commit": {"sha": "a" * 40}}
+                raise AssertionError(path)
+            def tag_sha(self, tag):
+                self.calls.append(("tag", tag))
+                return None
+            def run(self, args):
+                self.calls.append(("run", args))
+                if args[1:3] == ["release", "upload"]:
+                    import hashlib
+                    from pathlib import Path
+                    self.assets = [{"name": Path(args[4]).name,
+                                    "digest": "sha256:" + hashlib.sha256(Path(args[4]).read_bytes()).hexdigest()}]
+                return ""
+        with tempfile.TemporaryDirectory() as temp:
+            asset = Path(temp) / "extension.zip"
+            asset.write_bytes(b"verified artifact")
+            driver = Driver()
+            driver.publish("owner/repo", "0.1.1", "v0.1.1", "a" * 40, str(asset), "notes.md")
+            self.assertTrue(any(c[0] == "run" and c[1][1:3] == ["release", "upload"] for c in driver.calls))
+            self.assertTrue(any(c[0] == "run" and "--draft=false" in c[1] for c in driver.calls))
+
+    def test_publish_rejects_wrong_target_digest_existing_tag_stale_main_and_api_failure(self):
+        class Driver(release.ReleaseDriver):
+            def __init__(self, target="a" * 40, sha="a" * 40, assets=None, api_error=False, tag=None):
+                self.draft = {"id": 8, "tag_name": "v0.1.1", "draft": True,
+                              "published_at": None, "target_commitish": target}
+                self.sha, self.assets, self.api_error, self.tag = sha, assets or [], api_error, tag
+            def api(self, path, paginate=False):
+                if self.api_error: raise RuntimeError("API unavailable")
+                if path.endswith("releases?per_page=100"): return [self.draft]
+                if path.endswith("/assets"): return self.assets
+                if path.endswith("branches/main"): return {"commit": {"sha": self.sha}}
+            def tag_sha(self, tag): return self.tag
+            def run(self, args): raise AssertionError("must not mutate")
+        with tempfile.TemporaryDirectory() as temp:
+            asset = Path(temp) / "extension.zip"
+            asset.write_bytes(b"artifact")
+            cases = [Driver(target="b" * 40), Driver(sha="b" * 40),
+                     Driver(tag="b" * 40), Driver(api_error=True),
+                     Driver(assets=[{"name": "extension.zip", "digest": "sha256:wrong"}])]
+            for driver in cases:
+                with self.subTest(driver=driver), self.assertRaises((ValueError, RuntimeError)):
+                    driver.publish("owner/repo", "0.1.1", "v0.1.1", "a" * 40, str(asset), "notes.md")
+
+    def test_annotated_tag_resolution_prefers_peeled_sha(self):
+        driver = release.ReleaseDriver(lambda args: "1" * 40 + "\trefs/tags/v0.1.1\n" +
+                                       "a" * 40 + "\trefs/tags/v0.1.1^{}")
+        self.assertEqual(driver.tag_sha("v0.1.1"), "a" * 40)
+
+    def test_paginated_api_combines_pages_and_api_errors_propagate(self):
+        driver = release.ReleaseDriver(lambda args: '[{"id":1}]\n[{"id":2}]')
+        self.assertEqual(driver.api("repos/owner/repo/releases?per_page=100", paginate=True),
+                         [{"id": 1}, {"id": 2}])
+        failed = release.ReleaseDriver(lambda args: (_ for _ in ()).throw(RuntimeError("offline")))
+        with self.assertRaisesRegex(RuntimeError, "offline"):
+            failed.api("repos/owner/repo/releases?per_page=100", paginate=True)
+
+    def test_metadata_validation_is_on_pr_and_baseline_is_explicit(self):
+        workflow = (self.root / ".github/workflows/ci.yml").read_text()
+        self.assertIn("name: Validate release metadata", workflow)
+        source = (self.root / "scripts/release_checks.py").read_text()
+        self.assertIn('"v0.1.0:src/metadata.json"', source)

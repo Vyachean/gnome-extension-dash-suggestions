@@ -5,6 +5,7 @@
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
@@ -23,6 +24,91 @@ def retry_matches(draft, published_at, target_sha, expected_sha, assets, asset_n
 
 def main_is_current(current_sha, tested_sha):
     return bool(current_sha) and current_sha == tested_sha
+
+
+class ReleaseDriver:
+    """GitHub release decisions, with the command runner injectable for tests."""
+    def __init__(self, run=None):
+        self.run = run or self._run
+
+    @staticmethod
+    def _run(args):
+        return subprocess.check_output(args, text=True).strip()
+
+    def api(self, path, paginate=False):
+        args = ["gh", "api"]
+        if paginate:
+            args.append("--paginate")
+        args.append(path)
+        raw = self.run(args)
+        if paginate:
+            # gh emits one JSON array per page; tolerate a single array too.
+            try:
+                parsed = json.loads(raw)
+                return parsed if isinstance(parsed, list) else [parsed]
+            except json.JSONDecodeError:
+                return [item for page in (json.loads(line) for line in raw.splitlines()) for item in page]
+        return json.loads(raw)
+
+    def current_main(self, repo):
+        return self.api(f"repos/{repo}/branches/main").get("commit", {}).get("sha", "")
+
+    def tag_sha(self, tag):
+        raw = self.run(["git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"])
+        refs = {}
+        for line in raw.splitlines():
+            sha, ref = line.split("\t", 1)
+            refs[ref] = sha
+        return refs.get(f"refs/tags/{tag}^{{}}") or refs.get(f"refs/tags/{tag}")
+
+    def publish(self, repo, version, tag, tested_sha, asset, notes):
+        name = Path(asset).name
+        digest = "sha256:" + __import__("hashlib").sha256(Path(asset).read_bytes()).hexdigest()
+        releases = self.api(f"repos/{repo}/releases?per_page=100", paginate=True)
+        matches = [r for r in releases if r.get("tag_name") == tag]
+        if len(matches) > 1:
+            raise ValueError(f"Multiple releases use {tag}")
+        if not main_is_current(self.current_main(repo), tested_sha):
+            raise ValueError("main moved since validation")
+        if matches:
+            release = matches[0]
+            if release.get("draft") is not True or release.get("published_at"):
+                raise ValueError("Release is already published or is not a draft")
+            if release.get("target_commitish") != tested_sha:
+                raise ValueError("Draft target does not match tested commit")
+            ref_sha = self.tag_sha(tag)
+            if ref_sha and ref_sha != tested_sha:
+                raise ValueError("Existing tag does not match tested commit")
+            assets = self.api(f"repos/{repo}/releases/{release['id']}/assets")
+            if assets:
+                if not retry_matches(True, None, tested_sha, tested_sha, assets, name, digest):
+                    raise ValueError("Draft assets do not match this artifact")
+            else:
+                self.run(["gh", "release", "upload", tag, asset, "--repo", repo])
+        else:
+            if self.tag_sha(tag):
+                raise ValueError("Tag already exists without a matching draft")
+            self.run(["gh", "release", "create", tag, "--repo", repo, "--target", tested_sha,
+                      "--draft", "--title", f"Dash Suggestions {tag}", "--notes-file", notes])
+            # Re-read the draft before upload: creation may have succeeded before interruption.
+            created = [r for r in self.api(f"repos/{repo}/releases?per_page=100", paginate=True)
+                       if r.get("tag_name") == tag]
+            if len(created) != 1 or created[0].get("draft") is not True or created[0].get("target_commitish") != tested_sha:
+                raise ValueError("Created draft cannot be verified")
+            created_tag_sha = self.tag_sha(tag)
+            if created_tag_sha and created_tag_sha != tested_sha:
+                raise ValueError("Created tag does not match tested commit")
+            self.run(["gh", "release", "upload", tag, asset, "--repo", repo])
+        release = [r for r in self.api(f"repos/{repo}/releases?per_page=100", paginate=True)
+                   if r.get("tag_name") == tag and r.get("draft") is True]
+        if len(release) != 1 or release[0].get("target_commitish") != tested_sha:
+            raise ValueError("Draft changed before promotion")
+        assets = self.api(f"repos/{repo}/releases/{release[0]['id']}/assets")
+        if not retry_matches(True, None, tested_sha, tested_sha, assets, name, digest):
+            raise ValueError("Draft asset verification failed")
+        if not main_is_current(self.current_main(repo), tested_sha):
+            raise ValueError("main moved before promotion")
+        self.run(["gh", "release", "edit", tag, "--repo", repo, "--draft=false", "--latest"])
 
 
 def plan(package, lock, metadata, releases, prior_numeric=None):
@@ -45,6 +131,8 @@ def plan(package, lock, metadata, releases, prior_numeric=None):
                 published.append((version_tuple(tag[1:]), tag))
     latest = max(published, default=(None, None))
     if latest[0] is None:
+        if prior_numeric is not None and numeric <= prior_numeric:
+            raise ValueError("GNOME numeric version must increase over the prior stable release")
         return {"pending": True, "version": version, "tag": f"v{version}"}
     if current == latest[0]:
         return {"pending": False, "version": version, "tag": f"v{version}"}
@@ -56,25 +144,35 @@ def plan(package, lock, metadata, releases, prior_numeric=None):
 
 
 def main():
-    if len(sys.argv) != 2:
-        raise SystemExit("Usage: release_checks.py RELEASES_JSON")
-    releases = json.loads(Path(sys.argv[1]).read_text())
     package = json.loads(Path("package.json").read_text())
     lock = json.loads(Path("package-lock.json").read_text())
     metadata = json.loads(Path("src/metadata.json").read_text())
-    previous_numeric = None
-    stable = [r for r in releases if not r.get("draft") and not r.get("prerelease")
-              and r.get("tag_name", "").startswith("v")
-              and version_tuple(r["tag_name"][1:]) is not None]
-    if stable:
-        previous_tag = max(stable, key=lambda r: version_tuple(r["tag_name"][1:]))["tag_name"]
-        import subprocess
-        try:
-            old = subprocess.check_output(["git", "show", f"{previous_tag}:src/metadata.json"], text=True)
-            previous_numeric = json.loads(old).get("version")
-        except (subprocess.CalledProcessError, json.JSONDecodeError):
-            pass  # Historical metadata may not exist; semver ordering still applies.
-    print(json.dumps(plan(package, lock, metadata, releases, previous_numeric)))
+    try:
+        old = subprocess.check_output(["git", "show", "v0.1.0:src/metadata.json"], text=True)
+        previous_numeric = json.loads(old).get("version")
+        if isinstance(previous_numeric, bool) or not isinstance(previous_numeric, int) or previous_numeric < 1:
+            raise ValueError("v0.1.0 metadata has invalid GNOME numeric version")
+    except (subprocess.CalledProcessError, json.JSONDecodeError) as error:
+        raise ValueError("cannot verify GNOME numeric baseline from v0.1.0") from error
+    if len(sys.argv) == 2 and sys.argv[1] == "validate":
+        result = plan(package, lock, metadata, [], previous_numeric)
+        print(json.dumps(result))
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "plan":
+        releases = json.loads(Path(sys.argv[2]).read_text())
+        print(json.dumps(plan(package, lock, metadata, releases, previous_numeric)))
+        return
+    if len(sys.argv) == 7 and sys.argv[1] == "publish":
+        _, _, repo, version, tag, sha, asset = sys.argv
+        releases = ReleaseDriver().api(f"repos/{repo}/releases?per_page=100", paginate=True)
+        decision = plan(package, lock, metadata, releases, previous_numeric)
+        if version != decision["version"] or tag != decision["tag"]:
+            raise ValueError("release version changed since validation")
+        if not decision["pending"]:
+            raise ValueError("version is no longer newer than the latest stable release")
+        ReleaseDriver().publish(repo, version, tag, sha, asset, f"docs/releases/{tag}.md")
+        return
+    raise SystemExit("Usage: release_checks.py validate | plan RELEASES_JSON | publish REPO VERSION TAG SHA ASSET")
 
 
 if __name__ == "__main__":

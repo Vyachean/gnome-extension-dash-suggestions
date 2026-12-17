@@ -25,6 +25,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Validate release metadata
+        run: python3 scripts/release_checks.py validate
       - name: Detect pending stable release
         id: release
         if: github.event_name != 'pull_request'
@@ -35,7 +37,7 @@ jobs:
           set -euo pipefail
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases-pages.json"
           jq -s 'add' "$RUNNER_TEMP/releases-pages.json" > "$RUNNER_TEMP/releases.json"
-          plan=$(python3 scripts/release_checks.py "$RUNNER_TEMP/releases.json")
+          plan=$(python3 scripts/release_checks.py plan "$RUNNER_TEMP/releases.json")
           echo "pending=$(jq -r .pending <<< "$plan")" >> "$GITHUB_OUTPUT"
           echo "version=$(jq -r .version <<< "$plan")" >> "$GITHUB_OUTPUT"
           echo "tag=$(jq -r .tag <<< "$plan")" >> "$GITHUB_OUTPUT"
@@ -192,34 +194,5 @@ jobs:
           TAG: ${{ needs.validate.outputs.tag }}
         run: |
           set -euo pipefail
-          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          [[ "$(jq -r .version package.json)" == "$VERSION" ]]
-          [[ "$(jq -r '.["version-name"]' src/metadata.json)" == "$VERSION" ]]
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" == "$GITHUB_SHA" ]]
-          tag="$TAG"
           asset=dist/dash-suggestions@vyachean.github.io.shell-extension.zip
-          name="$(basename "$asset")"
-          digest="sha256:$(sha256sum "$asset" | cut -d' ' -f1)"
-          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100")"
-          release_json="$(jq -c --arg tag "$tag" '[.[] | select(.tag_name == $tag)]' <<< "$releases")"
-          count="$(jq length <<< "$release_json")"
-          if (( count > 1 )); then echo "Multiple releases use $tag" >&2; exit 1; fi
-          refs="$(git ls-remote --tags origin "refs/tags/$tag")"
-          if (( count == 0 )); then
-            [[ -z "$refs" ]]
-            gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Dash Suggestions $tag" --notes-file "docs/releases/$tag.md"
-          else
-            draft="$(jq -r '.[0].draft' <<< "$release_json")"
-            published="$(jq -r '.[0].published_at // ""' <<< "$release_json")"
-            release_id="$(jq -r '.[0].id' <<< "$release_json")"
-            target="$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)"
-            [[ "$draft" == true && -z "$published" && "$target" == "$GITHUB_SHA" ]]
-            assets="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets")"
-            [[ "$(jq length <<< "$assets")" == 1 && "$(jq -r '.[0].name' <<< "$assets")" == "$name" && "$(jq -r '.[0].digest' <<< "$assets")" == "$digest" ]]
-          fi
-          release_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\" and .draft) | .id")"
-          [[ "$release_id" =~ ^[0-9]+$ ]]
-          actual="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets" --jq ".[] | select(.name == \"$name\") | .digest")"
-          [[ "$actual" == "$digest" ]]
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" == "$GITHUB_SHA" ]]
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          python3 scripts/release_checks.py publish "$GITHUB_REPOSITORY" "$VERSION" "$TAG" "$GITHUB_SHA" "$asset"
