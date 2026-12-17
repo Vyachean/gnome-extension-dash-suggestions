@@ -21,6 +21,29 @@ async function nextOverview(predicate: () => boolean, message: string): Promise<
     await commitOverview(predicate, message, until);
 }
 
+function markerAtCorner(entry: ReturnType<typeof markerEntries>[number], corner: string): boolean {
+    const {icon, item, marker} = entry;
+    if (marker === undefined || !marker.visible) return false;
+    const artwork = actorProperty(actorProperty(icon, 'icon'), 'icon');
+    const [sx, sy] = artwork.get_transformed_position();
+    const [sw, sh] = artwork.get_transformed_size();
+    const [okA, ax, ay] = item.transform_stage_point(sx, sy);
+    const [okB, bx, by] = item.transform_stage_point(sx + sw, sy + sh);
+    if (!okA || !okB) return false;
+    const [mx, my] = marker.get_position();
+    const [mw, mh] = marker.get_size();
+    const inset = Math.max(1, Math.round(mw * 0.12));
+    const expectedX = corner.endsWith('right') ? bx - mw - inset : ax + inset;
+    const expectedY = corner.startsWith('bottom') ? by - mh - inset : ay + inset;
+    return mw > 0 && mh > 0 && Math.abs(mx - expectedX) <= 1 && Math.abs(my - expectedY) <= 1;
+}
+
+function expectedMarkerSize(entry: ReturnType<typeof markerEntries>[number], percent: number): number {
+    const artwork = actorProperty(actorProperty(entry.icon, 'icon'), 'icon');
+    const [width, height] = artwork.get_transformed_size();
+    return Math.max(8, Math.min(20, Math.min(width, height) * percent / 100));
+}
+
 export async function run() {
     const ext = extension();
     await until(() => Number(ext.state) === ACTIVE, 'extension not active');
@@ -60,11 +83,11 @@ export async function run() {
         assert(ids().length === pinned.length + 3, 'count expansion changed visible Dash');
         await nextOverview(() => ids().length > pinned.length + 3, 'large count did not expand');
         await Scripting.waitLeisure();
-        const shown = ids();
+        const unlimitedIds = ids();
         const dash = nativeDash();
-        assert(pinned.every((id, i) => shown[i] === id), 'favorites displaced');
-        assert(new Set(shown).size === shown.length, 'duplicate icons');
-        assert(shown.slice(pinned.length).every(id => candidates.includes(id)), 'unexpected app');
+        assert(pinned.every((id, i) => unlimitedIds[i] === id), 'favorites displaced');
+        assert(new Set(unlimitedIds).size === unlimitedIds.length, 'duplicate icons');
+        assert(unlimitedIds.slice(pinned.length).every(id => candidates.includes(id)), 'unexpected app');
         assert(dash.iconSize >= 16, 'below native minimum icon size');
         // GNOME chooses icon sizes. Only clamp the number if the minimum
         // size would otherwise overflow; 80 candidates exceed even a
@@ -81,14 +104,14 @@ export async function run() {
             }).toSorted((a, b) => a.left - b.left);
         print('DASH_SUGGESTIONS_GEOMETRY ' + JSON.stringify({
             monitor: [monitor.width, monitor.height], pinned: pinned.length,
-            recommendations: shown.length - pinned.length, iconSize: dash.iconSize,
+            recommendations: unlimitedIds.length - pinned.length, iconSize: dash.iconSize,
             container: {x, w}, box: {x: boxX, w: boxWidth}, showApps: {x: showX, w: showWidth},
             maxWidth: Reflect.get(dash, '_maxWidth') as unknown, first: icons[0], last: icons.at(-1),
         }));
         assert(Number.isFinite(x + y + w + h) && w > 0 && h > 0, 'invalid dash geometry');
         assert(x >= monitor.x - 1 && x + w <= monitor.x + monitor.width + 1, 'dash overflows monitor');
-        assert(shown.length < pinned.length + candidates.length, 'all oversized candidates displayed');
-        assert(icons.length === shown.length, 'unexpected texture count');
+        assert(unlimitedIds.length < pinned.length + candidates.length, 'all oversized candidates displayed');
+        assert(icons.length === unlimitedIds.length, 'unexpected texture count');
         for (const {id, icon, item, marker} of markerEntries()) {
             assert((marker !== undefined) === candidates.includes(id), 'incorrect marker at small icon size');
             if (marker === undefined) continue;
@@ -106,72 +129,75 @@ export async function run() {
             'marker outside artwork bounds');
             assertMarkerSize(item, marker);
         }
-        // Keep the unlimited-capacity measurement above, then return to the
-        // three-item fixture before asserting three markers. Native IDs are
-        // stable across the recommendation-count change.
-        const expectedRecommendations = shown.slice(pinned.length, pinned.length + 3);
+        // Keep unlimited measurements separate, then capture the fresh
+        // ordered IDs for the three-item marker fixture after redisplay settles.
         settings.set_uint('recommendation-count', 3);
         await nextOverview(() => ids().length === pinned.length + 3 &&
-            expectedRecommendations.every((id, i) => ids()[pinned.length + i] === id),
-        'three stable recommendations not visible for marker settings');
-        const markerTargets = markerEntries().filter(entry => entry.marker !== undefined && candidates.includes(entry.id));
+            pinned.every((id, i) => ids()[i] === id), 'three recommendations not visible for marker settings');
+        await Scripting.waitLeisure();
+        const threeIds = ids();
+        assert(threeIds.length === pinned.length + 3 && pinned.every((id, i) => threeIds[i] === id),
+            'incorrect current three-item Dash IDs');
+        const markerTargets = markerEntries().filter(entry => entry.marker !== undefined && threeIds.includes(entry.id));
+        const threeIconGeometry = iconEntries().map(({id, icon}) => {
+            const {left, width} = textureGeometry(icon);
+            return {id, left, width, right: left + width};
+        }).toSorted((a, b) => a.left - b.left);
         print('DASH_SUGGESTIONS_MARKER_DIAGNOSTIC ' + JSON.stringify({
             requestedCount: settings.get_uint('recommendation-count'), iconSize: dash.iconSize,
             maxWidth: Reflect.get(dash, '_maxWidth') as unknown,
-            dashWidth: w, boxWidth, shownIds: shown,
-            recommendationIds: shown.slice(pinned.length),
+            dashWidth: w, boxWidth, shownIds: threeIds,
+            recommendationIds: threeIds.slice(pinned.length),
             markerIds: markerTargets.map(({id}) => id),
         }));
         assert(markerTargets.length === 3, 'expected three recommendation markers');
         const corners = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
         for (const corner of corners) {
+            const beforeIds = ids();
             // oxlint-disable-next-line eslint/no-await-in-loop
             settings.set_string('marker-position', corner);
             // oxlint-disable-next-line eslint/no-await-in-loop
-            await until(() => markerTargets.every(({marker}) => marker !== undefined && marker.visible),
+            await until(() => markerTargets.every(entry => markerAtCorner(entry, corner)),
                 'live external corner setting: ' + corner);
-            for (const {icon, item, marker} of markerTargets) {
-                if (marker === undefined) continue;
-                const artwork = actorProperty(actorProperty(icon, 'icon'), 'icon');
-                const [sx, sy] = artwork.get_transformed_position();
-                const [sw, sh] = artwork.get_transformed_size();
-                const [okA, ax, ay] = item.transform_stage_point(sx, sy);
-                const [okB, bx, by] = item.transform_stage_point(sx + sw, sy + sh);
-                assert(okA && okB, 'artwork conversion failed for corner check');
-                const [mx, my] = marker.get_position();
-                const [mw, mh] = marker.get_size();
-                const inset = Math.max(1, Math.round(mw * 0.12));
-                const expectedX = corner.endsWith('right') ? bx - mw - inset : ax + inset;
-                const expectedY = corner.startsWith('bottom') ? by - mh - inset : ay + inset;
-                assert(Math.abs(mx - expectedX) <= 1 && Math.abs(my - expectedY) <= 1,
-                    'marker not anchored to artwork ' + corner);
-            }
+            assert(JSON.stringify(ids()) === JSON.stringify(beforeIds), 'corner setting changed current Dash IDs');
         }
+        const beforeHideIds = ids();
         settings.set_boolean('show-marker', false);
         await until(() => markerTargets.every(({marker}) => marker === undefined || !marker.visible),
             'live external marker hide');
-        assert(ids().length === shown.length, 'hiding markers changed Dash membership');
+        assert(JSON.stringify(ids()) === JSON.stringify(beforeHideIds), 'hiding markers changed current Dash IDs');
+        const beforeRestoreIds = ids();
         settings.set_boolean('show-marker', true);
         settings.set_uint('marker-size', oldMarkerSize);
         settings.set_string('marker-position', oldMarkerPosition);
-        await until(() => markerTargets.every(({marker}) => marker !== undefined && marker.visible),
+        await until(() => markerTargets.every(entry => markerAtCorner(entry, oldMarkerPosition) &&
+            entry.marker !== undefined && Math.abs(entry.marker.width - expectedMarkerSize(entry, oldMarkerSize)) <= 1),
             'restore marker settings');
-        assert(icons.every(icon => Number.isFinite(icon.left + icon.width) &&
+        assert(JSON.stringify(ids()) === JSON.stringify(beforeRestoreIds), 'restoring marker settings changed current Dash IDs');
+        assert(threeIconGeometry.every(icon => Number.isFinite(icon.left + icon.width) &&
             icon.width >= 15 && icon.left >= boxX - 1 && icon.right <= boxX + boxWidth + 1),
         'app icon clipped or smaller than native minimum');
-        assert(icons.every((icon, i) => i === 0 || icon.left >= required(icons[i - 1], 'missing previous icon').right - 1), 'app icons overlap');
+        assert(threeIconGeometry.every((icon, i) => i === 0 || icon.left >= required(threeIconGeometry[i - 1], 'missing previous icon').right - 1), 'app icons overlap');
         assert(showWidth > 0 && showX >= monitor.x - 1 && showX + showWidth <= monitor.x + monitor.width + 1,
             'Show Apps outside monitor');
         assert(JSON.stringify(global.settings.get_strv('favorite-apps')) === JSON.stringify(pinned), 'favorites mutated');
         assert(markerTargets.length === 3, 'expected markers after restoring requested count');
+        const beforeSmallIds = ids();
         settings.set_uint('marker-size', 10);
-        await until(() => markerTargets.every(({marker}) => marker !== undefined && marker.width > 0),
+        await until(() => markerTargets.every(entry => entry.marker !== undefined &&
+            Math.abs(entry.marker.width - expectedMarkerSize(entry, 10)) <= 1),
             'live external small marker size setting');
+        assert(JSON.stringify(ids()) === JSON.stringify(beforeSmallIds), 'small marker size changed current Dash IDs');
         const smallMarkerSizes = markerTargets.map(({marker}) => marker?.width ?? 0);
+        const beforeLargeIds = ids();
         settings.set_uint('marker-size', 30);
-        await until(() => markerTargets.every(({marker}, index) => marker !== undefined &&
-            marker.width > required(smallMarkerSizes[index], 'missing prior marker size')),
+        await until(() => markerTargets.every(({marker}, index) => {
+            const target = required(markerTargets[index], 'missing marker size target');
+            return marker !== undefined && Math.abs(marker.width - expectedMarkerSize(target, 30)) <= 1 &&
+                marker.width > required(smallMarkerSizes[index], 'missing prior marker size');
+        }),
             'live external marker size changed geometry');
+        assert(JSON.stringify(ids()) === JSON.stringify(beforeLargeIds), 'large marker size changed current Dash IDs');
         assert(markerTargets.every(({marker}) => marker !== undefined && marker.width <= 20),
             'marker size exceeded logical clamp');
         const replacementTarget = required(markerTargets[0], 'missing artwork replacement target');
