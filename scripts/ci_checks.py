@@ -29,7 +29,9 @@ def classify(paths):
     return "verifier" if PIN in paths else "docs"
 
 
-def changed_scope(base, head):
+def changed_scope(base, head, pending_release=False):
+    if pending_release:
+        return "full"
     # Dispatches, initial pushes, missing history and non-ancestor bases fail full.
     if not SHA.fullmatch(base) or not SHA.fullmatch(head):
         return "full"
@@ -96,8 +98,8 @@ def check_docs():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "scope":
-        print(changed_scope(sys.argv[2], sys.argv[3]))
+    if len(sys.argv) in (4, 5) and sys.argv[1] == "scope":
+        print(changed_scope(sys.argv[2], sys.argv[3], len(sys.argv) == 5 and sys.argv[4] == "--release"))
     elif sys.argv[1:] == ["docs"]:
         check_docs()
     else:
