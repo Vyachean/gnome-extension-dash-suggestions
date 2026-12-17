@@ -14,3 +14,7 @@ export function markerPosition(corner: MarkerCorner, width: number, height: numb
   return [corner.endsWith("right") ? width - size - inset : inset,
     corner.startsWith("bottom") ? height - size - inset : inset];
 }
+
+export function isMarkerCorner(value: string): value is MarkerCorner {
+  return value === "top-left" || value === "top-right" || value === "bottom-left" || value === "bottom-right";
+}

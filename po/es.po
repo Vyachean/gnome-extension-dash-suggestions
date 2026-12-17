@@ -75,28 +75,28 @@ msgid "Recommendation"
 msgstr "Recomendación"
 
 msgid "Recommendation marker"
-msgstr ""
+msgstr "Marcador de recomendaciones"
 
 msgid "Show recommendation marker"
-msgstr ""
+msgstr "Mostrar marcador de recomendaciones"
 
 msgid "Marker size"
-msgstr ""
+msgstr "Tamaño del marcador"
 
 msgid "Percentage of icon size; rendered size is clamped to 8–20 logical pixels."
-msgstr ""
+msgstr "Porcentaje del tamaño del icono; el tamaño mostrado se limita a 8–20 píxeles lógicos."
 
 msgid "Marker position"
-msgstr ""
+msgstr "Posición del marcador"
 
 msgid "Top left"
-msgstr ""
+msgstr "Arriba a la izquierda"
 
 msgid "Top right"
-msgstr ""
+msgstr "Arriba a la derecha"
 
 msgid "Bottom left"
-msgstr ""
+msgstr "Abajo a la izquierda"
 
 msgid "Bottom right"
-msgstr ""
+msgstr "Abajo a la derecha"

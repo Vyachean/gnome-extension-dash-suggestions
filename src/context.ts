@@ -8,6 +8,7 @@ import * as ParentalControls from "resource:///org/gnome/shell/misc/parentalCont
 import type { DashSource } from "./native-dash.js";
 import type { FavoriteReaders } from "./projection.js";
 import { type UsageHistory, rankRecommendations } from "./recommendations.js";
+import { isMarkerCorner } from "./marker-sizing.js";
 import { HistorySession } from "./history-session.js";
 import { stateHistory } from "./state-history.js";
 import { localTime, observeFocus } from "./focus-collector.js";
@@ -59,7 +60,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
     markerSize: () => settings.get_uint("marker-size"),
     markerPosition: () => {
       const value = settings.get_string("marker-position");
-      return value === "top-left" || value === "bottom-left" || value === "bottom-right" ? value : "top-right";
+      return isMarkerCorner(value) ? value : "top-right";
     },
     markerAssetUri,
     subscribeMarker: (refresh) => {

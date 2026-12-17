@@ -75,28 +75,28 @@ msgid "Recommendation"
 msgstr "Рекомендація"
 
 msgid "Recommendation marker"
-msgstr ""
+msgstr "Маркер рекомендації"
 
 msgid "Show recommendation marker"
-msgstr ""
+msgstr "Показувати маркер рекомендації"
 
 msgid "Marker size"
-msgstr ""
+msgstr "Розмір маркера"
 
 msgid "Percentage of icon size; rendered size is clamped to 8–20 logical pixels."
-msgstr ""
+msgstr "Відсоток від розміру піктограми; розмір обмежено 8–20 логічними пікселями."
 
 msgid "Marker position"
-msgstr ""
+msgstr "Позиція маркера"
 
 msgid "Top left"
-msgstr ""
+msgstr "Згори ліворуч"
 
 msgid "Top right"
-msgstr ""
+msgstr "Згори праворуч"
 
 msgid "Bottom left"
-msgstr ""
+msgstr "Знизу ліворуч"
 
 msgid "Bottom right"
-msgstr ""
+msgstr "Знизу праворуч"

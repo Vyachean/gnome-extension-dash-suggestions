@@ -41,6 +41,9 @@ export async function run() {
     const oldFavorites = global.settings.get_strv('favorite-apps');
     const oldPrivacy = privacy.get_boolean('remember-app-usage');
     const oldCount = settings.get_uint('recommendation-count');
+    const oldMarkerVisibility = settings.get_boolean('show-marker');
+    const oldMarkerSize = settings.get_uint('marker-size');
+    const oldMarkerPosition = settings.get_string('marker-position');
     try {
         usage.get_most_used = () => apps;
         parental.shouldShowApp = info => info.should_show();
@@ -86,18 +89,63 @@ export async function run() {
         assert(x >= monitor.x - 1 && x + w <= monitor.x + monitor.width + 1, 'dash overflows monitor');
         assert(shown.length < pinned.length + candidates.length, 'all oversized candidates displayed');
         assert(icons.length === shown.length, 'unexpected texture count');
-        for (const {id, item, marker} of markerEntries()) {
+        for (const {id, icon, item, marker} of markerEntries()) {
             assert((marker !== undefined) === candidates.includes(id), 'incorrect marker at small icon size');
             if (marker === undefined) continue;
-            const [left, top] = marker.get_transformed_position();
-            const [width, height] = marker.get_transformed_size();
-            const [itemX, itemY] = item.get_transformed_position();
-            const [itemW, itemH] = item.get_transformed_size();
-            assert(width > 0 && height > 0 && left >= itemX - 1 && top >= itemY - 1 &&
-                left + width <= itemX + itemW + 1 && top + height <= itemY + itemH + 1,
-            'marker clipped or outside native item');
+            const base = actorProperty(icon, 'icon');
+            const artwork = actorProperty(base, 'icon');
+            const [artX, artY] = artwork.get_transformed_position();
+            const [artW, artH] = artwork.get_transformed_size();
+            const [ok, localX, localY] = item.transform_stage_point(artX, artY);
+            const [okRight, localRight, localBottom] = item.transform_stage_point(artX + artW, artY + artH);
+            assert(ok && okRight, 'cannot map artwork bounds into item coordinates');
+            const [markerX, markerY] = marker.get_position();
+            const [markerW, markerH] = marker.get_size();
+            assert(markerW > 0 && markerH > 0 && markerX >= localX - 1 && markerY >= localY - 1 &&
+                markerX + markerW <= localRight + 1 && markerY + markerH <= localBottom + 1,
+            'marker outside artwork bounds');
             assertMarkerSize(item, marker);
         }
+        const markerTargets = markerEntries().filter(entry => entry.marker !== undefined && candidates.includes(entry.id));
+        assert(markerTargets.length === 3, 'expected three recommendation markers');
+        const corners = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
+        for (const corner of corners) {
+            // oxlint-disable-next-line eslint/no-await-in-loop
+            settings.set_string('marker-position', corner);
+            // oxlint-disable-next-line eslint/no-await-in-loop
+            await until(() => markerTargets.every(({marker}) => marker !== undefined && marker.visible),
+                'live external corner setting: ' + corner);
+            for (const {icon, item, marker} of markerTargets) {
+                if (marker === undefined) continue;
+                const artwork = actorProperty(actorProperty(icon, 'icon'), 'icon');
+                const [sx, sy] = artwork.get_transformed_position();
+                const [sw, sh] = artwork.get_transformed_size();
+                const [okA, ax, ay] = item.transform_stage_point(sx, sy);
+                const [okB, bx, by] = item.transform_stage_point(sx + sw, sy + sh);
+                assert(okA && okB, 'artwork conversion failed for corner check');
+                const [mx, my] = marker.get_position();
+                const [mw, mh] = marker.get_size();
+                const inset = Math.max(1, Math.round(mw * 0.12));
+                const expectedX = corner.endsWith('right') ? bx - mw - inset : ax + inset;
+                const expectedY = corner.startsWith('bottom') ? by - mh - inset : ay + inset;
+                assert(Math.abs(mx - expectedX) <= 1 && Math.abs(my - expectedY) <= 1,
+                    'marker not anchored to artwork ' + corner);
+            }
+        }
+        settings.set_uint('marker-size', 30);
+        await until(() => markerTargets.every(({marker}) => marker !== undefined && marker.width > 0),
+            'live external marker size setting');
+        assert(markerTargets.every(({marker}) => marker !== undefined && marker.width <= 20),
+            'marker size exceeded logical clamp');
+        settings.set_boolean('show-marker', false);
+        await until(() => markerTargets.every(({marker}) => marker === undefined || !marker.visible),
+            'live external marker hide');
+        assert(ids().length === shown.length, 'hiding markers changed Dash membership');
+        settings.set_boolean('show-marker', true);
+        settings.set_uint('marker-size', oldMarkerSize);
+        settings.set_string('marker-position', oldMarkerPosition);
+        await until(() => markerTargets.every(({marker}) => marker !== undefined && marker.visible),
+            'restore marker settings');
         assert(icons.every(icon => Number.isFinite(icon.left + icon.width) &&
             icon.width >= 15 && icon.left >= boxX - 1 && icon.right <= boxX + boxWidth + 1),
         'app icon clipped or smaller than native minimum');
@@ -118,6 +166,9 @@ export async function run() {
         favorites.reload();
         privacy.set_boolean('remember-app-usage', oldPrivacy);
         settings.set_uint('recommendation-count', oldCount);
+        settings.set_boolean('show-marker', oldMarkerVisibility);
+        settings.set_uint('marker-size', oldMarkerSize);
+        settings.set_string('marker-position', oldMarkerPosition);
         Main.overview.hide();
     }
 }

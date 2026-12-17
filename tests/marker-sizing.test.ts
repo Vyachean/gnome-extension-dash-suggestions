@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { markerPosition, markerSize } from "../src/marker-sizing.js";
+import { markerPosition, markerSize } from "../build/marker-sizing.js";
 
 void test("marker size follows icon size and clamps to 8–20 logical pixels", () => {
   assert.equal(markerSize(16, 20), 8);

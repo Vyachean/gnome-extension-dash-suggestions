@@ -58,6 +58,7 @@ class SuggestionMarkers {
     name: string;
     icon: NativeIcon;
     destroySignal: number;
+    allocationSignals: readonly number[];
     menuSignal: number;
     section: PopupMenu.PopupMenuSection | null;
   }>();
@@ -102,6 +103,16 @@ class SuggestionMarkers {
         mark.section?.destroy();
         mark.marker.destroy();
       });
+      const base: unknown = "icon" in icon ? icon.icon : null;
+      const texture: unknown = typeof base === "object" && base !== null && "icon" in base ? base.icon : null;
+      const allocationSignals = [
+        icon.connect("notify::width", () => this.updateItem(item)),
+        icon.connect("notify::height", () => this.updateItem(item)),
+        ...(texture instanceof Clutter.Actor ? [
+          texture.connect("notify::width", () => this.updateItem(item)),
+          texture.connect("notify::height", () => this.updateItem(item)),
+        ] : []),
+      ];
       const menuSignal = icon.connect("menu-state-changed", () => {
         if (!this.isRecommended(id)) return;
         const rawMenu: unknown = Reflect.get(icon, "_menu");
@@ -116,7 +127,7 @@ class SuggestionMarkers {
         menu.addMenuItem(section);
         mark.section = section;
       });
-      this.marks.set(item, { marker, name, icon, destroySignal, menuSignal, section: null });
+      this.marks.set(item, { marker, name, icon, destroySignal, allocationSignals, menuSignal, section: null });
       item.add_child(marker);
       item.setLabelText(`${name} — ${_("Recommendation")}`);
     }
@@ -124,19 +135,27 @@ class SuggestionMarkers {
   }
 
   update(): void {
-    for (const [item, mark] of this.marks) {
-      const visible = this.show();
-      mark.marker.visible = visible;
-      if (!visible) continue;
-      const [width, height] = mark.icon.get_size();
-      const size = markerSize(Math.min(width, height), this.percent());
-      const inset = Math.max(1, Math.round(size * 0.12));
-      mark.marker.set_size(size, size);
-      const [x, y] = markerPosition(this.corner(), width, height, size, inset);
-      const [iconX, iconY] = mark.icon.get_transformed_position();
-      const [itemX, itemY] = item.get_transformed_position();
-      mark.marker.set_position(iconX - itemX + x, iconY - itemY + y);
-    }
+    for (const item of this.marks.keys()) this.updateItem(item);
+  }
+
+  private updateItem(item: NativeItem): void {
+    const mark = this.marks.get(item);
+    if (mark === undefined) return;
+    const visible = this.show();
+    mark.marker.visible = visible;
+    if (!visible) return;
+    const base: unknown = "icon" in mark.icon ? mark.icon.icon : null;
+    const texture: unknown = typeof base === "object" && base !== null && "icon" in base ? base.icon : null;
+    if (!(texture instanceof Clutter.Actor)) return;
+    const [stageX, stageY] = texture.get_transformed_position();
+    const [ok, x, y] = item.transform_stage_point(stageX, stageY);
+    if (!ok) return;
+    const [width, height] = texture.get_size();
+    const size = markerSize(Math.min(width, height), this.percent());
+    const inset = Math.max(1, Math.round(size * 0.12));
+    mark.marker.set_size(size, size);
+    const [mx, my] = markerPosition(this.corner(), width, height, size, inset);
+    mark.marker.set_position(x + mx, y + my);
   }
 
   private remove(item: NativeItem): void {
@@ -144,6 +163,20 @@ class SuggestionMarkers {
     if (mark === undefined) return;
     this.marks.delete(item);
     mark.icon.disconnect(mark.destroySignal);
+    const iconWidthSignal = mark.allocationSignals[0];
+    const iconHeightSignal = mark.allocationSignals[1];
+    if (iconWidthSignal !== undefined) mark.icon.disconnect(iconWidthSignal);
+    if (iconHeightSignal !== undefined) mark.icon.disconnect(iconHeightSignal);
+    if (mark.allocationSignals.length > 2) {
+      const base: unknown = "icon" in mark.icon ? mark.icon.icon : null;
+      const texture: unknown = typeof base === "object" && base !== null && "icon" in base ? base.icon : null;
+      if (texture instanceof Clutter.Actor) {
+        const textureWidthSignal = mark.allocationSignals[2];
+        const textureHeightSignal = mark.allocationSignals[3];
+        if (textureWidthSignal !== undefined) texture.disconnect(textureWidthSignal);
+        if (textureHeightSignal !== undefined) texture.disconnect(textureHeightSignal);
+      }
+    }
     mark.icon.disconnect(mark.menuSignal);
     mark.section?.destroy();
     mark.marker.destroy();
