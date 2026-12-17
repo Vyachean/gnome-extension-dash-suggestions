@@ -103,7 +103,10 @@ void test("repeated forward and backward observations preserve age and affinity"
   assert.equal(rebasedAffinity, monotonicAffinity);
   assert.equal(model.record("again", rollback + day, morning), true);
   assert.equal(model.record("back", rollback, morning), true);
-  assert.equal(model.snapshot(rollback, morning).get("target")?.lastUsedAt, day * 100 - day + 1000);
+  const repeated = model.snapshot(rollback, morning).get("target");
+  assert.equal(repeated?.lastUsedAt, day * 98 + 1000);
+  const monotonicAfterSecondCycle = monotonic.snapshot(day * 103, morning).get("target");
+  assert.equal(repeated?.frequency, monotonicAfterSecondCycle?.frequency);
 });
 
 void test("storage export distinguishes valid empty history from an unsafe timeline", () => {

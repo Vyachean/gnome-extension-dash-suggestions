@@ -164,13 +164,19 @@ void test("snapshot-observed rollback clears previous-app transition context", a
 });
 
 void test("rejected large jump then return cannot bridge previous-app context", async () => {
-  const { create } = fixture();
+  const { create, setTime } = fixture();
   const session = create();
   await session.open(1);
   session.record("before", now, context);
   session.snapshot(now + 8 * 86400000, context);
   session.snapshot(now, context);
   assert.equal(session.record("after", now, context), false);
-  assert.equal(session.snapshot(now, context).has("after"), false);
-  assert.equal(session.snapshot(now, { ...context, previousApp: "before" }).get("before")?.transitionFrequency, 0);
+  assert.deepEqual(session.snapshot(now, context), new Map());
+
+  const acceptedTime = now + 8 * 86400000;
+  setTime(acceptedTime);
+  assert.equal(session.record("after", acceptedTime, context), true);
+  const accepted = session.snapshot(acceptedTime, context);
+  assert.equal(accepted.has("after"), true);
+  assert.equal(session.snapshot(acceptedTime, { ...context, previousApp: "before" }).get("after")?.transitionFrequency, 0);
 });
