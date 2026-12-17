@@ -12,6 +12,11 @@ spec = importlib.util.spec_from_file_location(
 )
 ci = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci)
+release_spec = importlib.util.spec_from_file_location(
+    "release_checks", Path(__file__).resolve().parents[1] / "scripts/release_checks.py"
+)
+release = importlib.util.module_from_spec(release_spec)
+release_spec.loader.exec_module(release)
 
 
 class ScopeTests(unittest.TestCase):
@@ -31,6 +36,9 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(ci.changed_scope("a" * 40, "a" * 40), "full")
         with patch.object(ci.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "git")):
             self.assertEqual(ci.changed_scope("a" * 40, "b" * 40), "full")
+
+    def test_pending_release_forces_full_even_for_docs(self):
+        self.assertEqual(ci.changed_scope("a" * 40, "b" * 40, True), "full")
 
     def test_nul_paths_and_rename_halves(self):
         with patch.object(ci.subprocess, "run"), patch.object(
@@ -62,3 +70,68 @@ class MarkdownTests(unittest.TestCase):
             self.assertEqual(len(errors), 2)
             self.assertIn("absent.md", errors[0])
             self.assertIn("unclosed", errors[1])
+
+
+class ReleasePolicyTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+
+    def fixture(self, version="0.1.10", numeric=3):
+        package = {"version": version}
+        lock = {"version": version, "packages": {"": {"version": version}}}
+        metadata = {"version-name": version, "version": numeric}
+        return package, lock, metadata
+
+    def test_semver_numeric_order_and_pending(self):
+        package, lock, metadata = self.fixture()
+        old = [{"tag_name": "v0.1.9", "draft": False, "prerelease": False}]
+        self.assertTrue(release.plan(package, lock, metadata, old, 2)["pending"])
+        already = [{"tag_name": "v0.1.10", "draft": False, "prerelease": False}]
+        self.assertFalse(release.plan(package, lock, metadata, already, 3)["pending"])
+
+    def test_first_rollout_and_downgrade(self):
+        package, lock, metadata = self.fixture("0.1.1", 2)
+        self.assertTrue(release.plan(package, lock, metadata, [])["pending"])
+        with self.assertRaisesRegex(ValueError, "older"):
+            release.plan(package, lock, metadata,
+                         [{"tag_name": "v0.1.2", "draft": False, "prerelease": False}])
+
+    def test_consistent_versions_and_numeric_monotonicity(self):
+        package, lock, metadata = self.fixture()
+        lock["packages"][""]["version"] = "0.1.9"
+        with self.assertRaisesRegex(ValueError, "package-lock"):
+            release.plan(package, lock, metadata, [])
+        package, lock, metadata = self.fixture(numeric=2)
+        with self.assertRaisesRegex(ValueError, "numeric"):
+            release.plan(package, lock, metadata,
+                         [{"tag_name": "v0.1.9", "draft": False, "prerelease": False}], 2)
+
+    def test_workflow_policy(self):
+        workflow = (self.root / ".github/workflows/ci.yml").read_text()
+        self.assertIn("github.event_name != 'pull_request'", workflow)
+        self.assertIn("steps.release.outputs.pending", workflow)
+        self.assertIn("cancel-in-progress: false", workflow)
+        self.assertIn("permissions:\n      contents: write", workflow)
+        self.assertNotIn("inputs.publish", workflow)
+
+    def test_publish_guards_cover_retry_and_stale_main(self):
+        workflow = (self.root / ".github/workflows/ci.yml").read_text()
+        self.assertGreaterEqual(workflow.count('branches/main" --jq .commit.sha)'), 2)
+        self.assertIn("target\" == \"$GITHUB_SHA", workflow)
+        self.assertIn("$digest", workflow)
+        self.assertIn("gh release edit", workflow)
+
+    def test_draft_retry_requires_same_sha_and_only_matching_asset(self):
+        asset = {"name": "extension.zip", "digest": "sha256:abc"}
+        self.assertTrue(release.retry_matches(True, None, "a" * 40, "a" * 40,
+                                              [asset], "extension.zip", "sha256:abc"))
+        self.assertFalse(release.retry_matches(True, None, "b" * 40, "a" * 40,
+                                               [asset], "extension.zip", "sha256:abc"))
+        self.assertFalse(release.retry_matches(True, None, "a" * 40, "a" * 40,
+                                               [asset, asset], "extension.zip", "sha256:abc"))
+        self.assertFalse(release.retry_matches(False, "published", "a" * 40, "a" * 40,
+                                               [asset], "extension.zip", "sha256:abc"))
+
+    def test_stale_main_sha_fails(self):
+        self.assertTrue(release.main_is_current("a" * 40, "a" * 40))
+        self.assertFalse(release.main_is_current("b" * 40, "a" * 40))
+        self.assertFalse(release.main_is_current("", "a" * 40))

@@ -6,31 +6,39 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish a stable GitHub Release after all checks pass
-        type: boolean
-        default: false
-      version:
-        description: Exact version without v prefix (required for publication)
-        type: string
-        required: false
 permissions:
   contents: read
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' && inputs.publish) }}
+  cancel-in-progress: false
 jobs:
   validate:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       scope: ${{ steps.scope.outputs.mode }}
+      release: ${{ steps.release.outputs.pending }}
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Detect pending stable release
+        id: release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases-pages.json"
+          jq -s 'add' "$RUNNER_TEMP/releases-pages.json" > "$RUNNER_TEMP/releases.json"
+          plan=$(python3 scripts/release_checks.py "$RUNNER_TEMP/releases.json")
+          echo "pending=$(jq -r .pending <<< "$plan")" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r .version <<< "$plan")" >> "$GITHUB_OUTPUT"
+          echo "tag=$(jq -r .tag <<< "$plan")" >> "$GITHUB_OUTPUT"
       - name: Determine CI scope
         id: scope
         shell: bash
@@ -38,7 +46,11 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
         run: |
           set -euo pipefail
-          mode=$(python3 scripts/ci_checks.py scope "$BASE_SHA" "$GITHUB_SHA")
+          if [[ '${{ steps.release.outputs.pending }}' == true ]]; then
+            mode=$(python3 scripts/ci_checks.py scope "$BASE_SHA" "$GITHUB_SHA" --release)
+          else
+            mode=$(python3 scripts/ci_checks.py scope "$BASE_SHA" "$GITHUB_SHA")
+          fi
           case "$mode" in docs|verifier|full) ;; *) exit 1 ;; esac
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "CI scope: $mode"
@@ -158,7 +170,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' && needs.validate.outputs.scope == 'full' && needs.validate.result == 'success' && needs.shell-integration.result == 'success'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.validate.outputs.release == 'true' && needs.validate.outputs.scope == 'full' && needs.validate.result == 'success' && needs.shell-integration.result == 'success'
     needs: [validate, shell-integration]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -176,25 +188,35 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          TAG: ${{ needs.validate.outputs.tag }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           [[ "$(jq -r .version package.json)" == "$VERSION" ]]
           [[ "$(jq -r '.["version-name"]' src/metadata.json)" == "$VERSION" ]]
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" == "$GITHUB_SHA" ]]
-          tag="v$VERSION"
+          tag="$TAG"
           asset=dist/dash-suggestions@vyachean.github.io.shell-extension.zip
           name="$(basename "$asset")"
           digest="sha256:$(sha256sum "$asset" | cut -d' ' -f1)"
-          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | .tag_name')"
-          if grep -Fxq "$tag" <<< "$existing"; then
-            echo "Release already exists; never overwrite published or draft assets" >&2
-            exit 1
-          fi
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100")"
+          release_json="$(jq -c --arg tag "$tag" '[.[] | select(.tag_name == $tag)]' <<< "$releases")"
+          count="$(jq length <<< "$release_json")"
+          if (( count > 1 )); then echo "Multiple releases use $tag" >&2; exit 1; fi
           refs="$(git ls-remote --tags origin "refs/tags/$tag")"
-          [[ -z "$refs" ]]
-          gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Dash Suggestions $tag" --notes-file "docs/releases/$tag.md"
+          if (( count == 0 )); then
+            [[ -z "$refs" ]]
+            gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Dash Suggestions $tag" --notes-file "docs/releases/$tag.md"
+          else
+            draft="$(jq -r '.[0].draft' <<< "$release_json")"
+            published="$(jq -r '.[0].published_at // ""' <<< "$release_json")"
+            release_id="$(jq -r '.[0].id' <<< "$release_json")"
+            target="$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)"
+            [[ "$draft" == true && -z "$published" && "$target" == "$GITHUB_SHA" ]]
+            assets="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets")"
+            [[ "$(jq length <<< "$assets")" == 1 && "$(jq -r '.[0].name' <<< "$assets")" == "$name" && "$(jq -r '.[0].digest' <<< "$assets")" == "$digest" ]]
+          fi
           release_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\" and .draft) | .id")"
           [[ "$release_id" =~ ^[0-9]+$ ]]
           actual="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets" --jq ".[] | select(.name == \"$name\") | .digest")"
