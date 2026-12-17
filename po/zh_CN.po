@@ -64,6 +64,7 @@ msgstr "清除"
 msgid "Excluded apps"
 msgstr "排除的应用"
 
+#. Used for the Dash icon action and the matching Excluded apps preference heading.
 msgid "Never recommend"
 msgstr "永不推荐"
 

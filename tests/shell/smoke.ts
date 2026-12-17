@@ -9,7 +9,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
 import {measurePhase} from './performance.js';
-import {ACTIVE, INACTIVE, assert, required, method, extension, extensionSettings, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconFor, openMenu, favoriteAction, actorProperty, iconEntries, markerEntries, assertMarkerSize, overviewSwipeTracker, nextOverview as commitOverview} from './native-fixture.js';
+import {ACTIVE, INACTIVE, assert, required, method, extension, extensionSettings, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconFor, openMenu, favoriteAction, neverRecommendAction, neverRecommendActions, actorProperty, iconEntries, markerEntries, assertMarkerSize, overviewSwipeTracker, nextOverview as commitOverview} from './native-fixture.js';
 
 const UUID = 'dash-suggestions@vyachean.github.io';
 const id = (name: string) => 'dash-test-' + name + '.desktop';
@@ -97,6 +97,11 @@ function is_activation(value: unknown): value is Pick<typeof import('../../build
 
 function is_notification_context(value: unknown): value is Pick<typeof import('../../build/notification-context.js'), 'observeNotifications'> {
     return typeof value === 'object' && value !== null && 'observeNotifications' in value && typeof value.observeNotifications === 'function';
+}
+
+function is_shell_context(value: unknown): value is Pick<typeof import('../../build/context.js'), 'createShellSource'> {
+    return typeof value === 'object' && value !== null && 'createShellSource' in value &&
+        typeof value.createShellSource === 'function';
 }
 
 async function checkStorage() {
@@ -401,6 +406,19 @@ export async function run() {
     const originalNotifications = settings.get_boolean('use-notifications');
     const originalExclusions = settings.get_strv('excluded-apps');
 
+    const shellContextModule: unknown = await import(extension().dir.get_child('context.js').get_uri());
+    if (!is_shell_context(shellContextModule)) throw new Error('missing shell context source factory');
+    const exclusionSource = shellContextModule.createShellSource(settings);
+    const originalSetStrv = settings.set_strv.bind(settings);
+    try {
+        settings.set_strv = () => false;
+        assert(!exclusionSource.exclude('failed-write.desktop'), 'failed exclusion write reported success');
+        assert(equalIds(settings.get_strv('excluded-apps'), originalExclusions),
+            'failed exclusion write changed the exclusion list');
+    } finally {
+        settings.set_strv = originalSetStrv;
+    }
+
     // Fixture inputs only: real Shell.App, native Dash and lifecycle remain unmocked.
     // No AccountsService/usage history dependency in the disposable container.
     let usageReads = 0;
@@ -428,6 +446,10 @@ export async function run() {
         const runCycle = async (cycle: number): Promise<void> => {
             await toggle(true);
             await until(() => equalIds(ids(), expected), 'recommendations: ' + JSON.stringify(ids()));
+            const reenabledMenu = openMenu(iconFor(pinned));
+            assert(neverRecommendActions(reenabledMenu).length === 0,
+                'ordinary pinned app got exclusion action after re-enable');
+            reenabledMenu.close();
             await Scripting.sleep(300);
             assertMarkers(expected.slice(1));
             assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]),
@@ -525,6 +547,45 @@ export async function run() {
                 'fill excluded slot while hidden');
             settings.set_strv('excluded-apps', []);
             await nextOverview(() => equalIds(ids(), expected), 'restore excluded recommendation');
+            const ordinaryMenu = openMenu(iconFor(pinned));
+            assert(favoriteAction(ordinaryMenu).visible, 'native favorite action preserved on pinned app');
+            assert(neverRecommendActions(ordinaryMenu).length === 0, 'ordinary pinned app got exclusion action');
+            ordinaryMenu.close();
+            const neverIcon = iconFor(id('alpha'));
+            const neverMenu = openMenu(neverIcon);
+            assert(favoriteAction(neverMenu).visible, 'native favorite action preserved');
+            assert(neverRecommendAction(neverMenu).label.text === 'Never recommend', 'localized native exclusion action');
+            // Reopening uses the same native menu and must not duplicate the extension action.
+            neverMenu.close();
+            const reopenedNeverMenu = openMenu(neverIcon);
+            const neverItems = neverRecommendActions(reopenedNeverMenu);
+            assert(neverItems.length === 1, 'repeated open duplicated exclusion action');
+            const staleAction = neverRecommendAction(reopenedNeverMenu);
+            settings.set_strv('excluded-apps', ['preserved-existing.desktop']);
+            settings.set_uint('recommendation-count', 0);
+            queueRedisplay().call(nativeDash());
+            staleAction.activate(null);
+            assert(equalIds(settings.get_strv('excluded-apps'), ['preserved-existing.desktop']),
+                'stale queued menu action changed exclusions');
+            reopenedNeverMenu.close();
+            await until(() => equalIds(ids(), [pinned]), 'queued removal before stale action redisplay');
+            await until(() => !iconEntries().some(entry => entry.id === id('alpha')),
+                'destroyed recommendation icon cleanup');
+            assert(neverRecommendActions(reopenedNeverMenu).length === 0,
+                'destroyed recommendation left an owned menu section');
+            settings.set_uint('recommendation-count', 3);
+            await nextOverview(() => equalIds(ids(), expected), 'restore recommendation after stale action check');
+            const currentNeverIcon = iconFor(id('alpha'));
+            const currentNeverMenu = openMenu(currentNeverIcon);
+            settings.set_strv('excluded-apps', [pinned, 'preserved-existing.desktop']);
+            neverRecommendAction(currentNeverMenu).activate(null);
+            currentNeverIcon.set_hover(false);
+            await until(() => equalIds(settings.get_strv('excluded-apps'),
+                [pinned, 'preserved-existing.desktop', id('alpha')]), 'persist exclusion without replacing existing entries');
+            await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma')]), 'menu exclusion removes suggestion immediately');
+            assertMarkers([id('beta'), id('gamma')]);
+            settings.set_strv('excluded-apps', []); // Preferences can undo the same persisted exclusion.
+            await nextOverview(() => equalIds(ids(), expected), 'restore recommendation after preference undo');
             // Activate the real favorite item in the native menu. Only this
             // explicit user action is allowed to change the favorite setting.
             const pinIcon = iconFor(id('alpha'));
@@ -583,9 +644,47 @@ export async function run() {
             privacy.set_boolean('remember-app-usage', true);
             await nextOverview(() => equalIds(ids(), expected), 'privacy opt-in');
 
+            if (cycle === 1) {
+                const appSystem = Shell.AppSystem.get_default();
+                const runningId = 'org.gnome.DashTest.Running.desktop';
+                required(appSystem.lookup_app(runningId), 'missing running-only fixture app');
+                // A process without a Shell-tracked window is not in
+                // AppSystem.get_running(). Launch the installed GTK fixture
+                // with its matching desktop identity so Shell observes the
+                // actual native running state deterministically.
+                const runningProcess = Gio.Subprocess.new(
+                    ['gjs', '-m', '/opt/dash-test/learning-window.js', 'org.gnome.DashTest.Running'],
+                    Gio.SubprocessFlags.NONE);
+                try {
+                    await until(() => appSystem.get_running().some(app => app.get_id() === runningId),
+                        'running-only app entered native running set');
+                    await until(() => iconEntries().some(entry => entry.id === runningId),
+                        'running-only native Dash icon');
+                    const runningIcon = iconFor(runningId);
+                    const runningEntry = required(markerEntries().find(entry => entry.id === runningId),
+                        'missing running-only icon entry');
+                    assert(runningEntry.marker === undefined,
+                        'running-only app got recommendation marker');
+                    const runningMenu = openMenu(runningIcon);
+                    assert(neverRecommendActions(runningMenu).length === 0,
+                        'running-only app got exclusion action');
+                    runningMenu.close();
+                } finally {
+                    runningProcess.force_exit();
+                }
+                await until(() => !appSystem.get_running().some(app => app.get_id() === runningId),
+                    'running-only fixture stopped');
+                await until(() => !iconEntries().some(entry => entry.id === runningId),
+                    'running-only Dash icon removed');
+            }
+
             await toggle(false);
             await until(() => equalIds(ids(), [pinned]), 'recommendation cleanup');
             assertMarkers([]);
+            const disabledMenu = openMenu(iconFor(pinned));
+            assert(neverRecommendActions(disabledMenu).length === 0,
+                'ordinary pinned app got exclusion action after disable');
+            disabledMenu.close();
             assert(queueRedisplay() === originalQueue,
                 'Native queue hook not restored');
             assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]),

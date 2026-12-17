@@ -14,10 +14,17 @@ for name in pinned alpha beta gamma delta hidden; do
 done
 printf 'NoDisplay=true\n' >> /usr/share/applications/dash-test-hidden.desktop
 sed -i 's|^Exec=.*|Exec=/usr/bin/touch /run/user/1000/dash-test-launch|' /usr/share/applications/dash-test-alpha.desktop
+cat > /usr/local/bin/dash-test-running <<'EOF'
+#!/bin/sh
+printf '%s\n' "$$" > /run/user/1000/dash-test-running.pid
+exec /usr/bin/sleep 120
+EOF
+chmod 0755 /usr/local/bin/dash-test-running
+printf '[Desktop Entry]\nType=Application\nName=Dash Test Running\nExec=/usr/local/bin/dash-test-running\nIcon=application-x-executable\nTerminal=false\n' > /usr/share/applications/dash-test-running.desktop
 for i in $(seq 0 85); do
   printf '[Desktop Entry]\nType=Application\nName=Dash Geometry %s\nExec=/usr/bin/true\nIcon=application-x-executable\nTerminal=false\n' "$i" > "/usr/share/applications/dash-geometry-$i.desktop"
 done
-for name in Alpha Beta; do
+for name in Alpha Beta Running; do
   app_id="org.gnome.DashTest.$name"
   printf '[Desktop Entry]\nType=Application\nName=Learning fixture %s\nExec=gjs -m /opt/dash-test/learning-window.js %s\nIcon=application-x-executable\nTerminal=false\n' "$name" "$app_id" > "/usr/share/applications/$app_id.desktop"
 done

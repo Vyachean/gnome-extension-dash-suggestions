@@ -64,6 +64,7 @@ msgstr "Cancella"
 msgid "Excluded apps"
 msgstr "Applicazioni escluse"
 
+#. Used for the Dash icon action and the matching Excluded apps preference heading.
 msgid "Never recommend"
 msgstr "Non suggerire mai"
 

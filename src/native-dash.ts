@@ -7,6 +7,7 @@ import St from "gi://St";
 import { gettext as _ } from "resource:///org/gnome/shell/extensions/extension.js";
 import * as Dash from "resource:///org/gnome/shell/ui/dash.js";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
+import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 import { type Application, type FavoriteReaders, withProjectedFavorites } from "./projection.js";
 import { fitSuggestions } from "./capacity.js";
 
@@ -54,23 +55,31 @@ class SuggestionMarkers {
   private readonly marks = new Map<NativeItem, {
     marker: St.Label;
     name: string;
+    icon: NativeIcon;
     destroySignal: number;
+    menuSignal: number;
+    section: PopupMenu.PopupMenuSection | null;
   }>();
+
+  constructor(private readonly exclude: (id: string) => boolean,
+    private readonly isRecommended: (id: string) => boolean) {}
 
   sync(actor: DashActor, ids: ReadonlySet<string>): void {
     const box = boxOf(actor);
     if (box === null) { this.clear(); return; }
-    const wanted = new Map<NativeItem, string>();
+    const wanted = new Map<NativeItem, { name: string; id: string }>();
     for (const item of box.get_children()) {
       if (!(item instanceof Dash.DashItemContainer)) continue;
       const icon = iconOf(item);
       if (icon === null) continue;
       const app = Dash.Dash.getAppFromSource(icon);
-      if (app !== null && ids.has(app.get_id())) wanted.set(item, app.get_name());
+      if (app !== null && ids.has(app.get_id())) wanted.set(item, { name: app.get_name(), id: app.get_id() });
     }
     for (const item of this.marks.keys()) if (!wanted.has(item)) this.remove(item);
-    for (const [item, name] of wanted) {
+    for (const [item, { name, id }] of wanted) {
       if (this.marks.has(item)) continue;
+      const icon = iconOf(item);
+      if (icon === null) continue;
       const marker = new St.Label({
         name: "dash-suggestions-marker",
         text: "✦",
@@ -80,8 +89,30 @@ class SuggestionMarkers {
         x_align: Clutter.ActorAlign.END,
         y_align: Clutter.ActorAlign.START,
       });
-      const destroySignal = item.connect("destroy", () => { this.marks.delete(item); });
-      this.marks.set(item, { marker, name, destroySignal });
+      const destroySignal = icon.connect("destroy", () => {
+        const mark = this.marks.get(item);
+        if (mark === undefined) return;
+        this.marks.delete(item);
+        // DashItemContainer destruction does not own sections attached to the
+        // icon's AppMenu. Remove our section explicitly while that menu lives.
+        mark.section?.destroy();
+        mark.marker.destroy();
+      });
+      const menuSignal = icon.connect("menu-state-changed", () => {
+        if (!this.isRecommended(id)) return;
+        const rawMenu: unknown = Reflect.get(icon, "_menu");
+        if (!isNativeAppMenu(rawMenu)) return;
+        const menu = rawMenu;
+        const mark = this.marks.get(item);
+        if (mark === undefined || mark.section !== null) return;
+        const section = new PopupMenu.PopupMenuSection();
+        section.addAction(_("Never recommend"), () => {
+          if (this.isRecommended(id)) this.exclude(id);
+        });
+        menu.addMenuItem(section);
+        mark.section = section;
+      });
+      this.marks.set(item, { marker, name, icon, destroySignal, menuSignal, section: null });
       item.add_child(marker);
       item.setLabelText(`${name} — ${_("Recommendation")}`);
     }
@@ -91,7 +122,9 @@ class SuggestionMarkers {
     const mark = this.marks.get(item);
     if (mark === undefined) return;
     this.marks.delete(item);
-    item.disconnect(mark.destroySignal);
+    mark.icon.disconnect(mark.destroySignal);
+    mark.icon.disconnect(mark.menuSignal);
+    mark.section?.destroy();
     mark.marker.destroy();
     item.setLabelText(mark.name);
   }
@@ -99,6 +132,15 @@ class SuggestionMarkers {
   clear(): void {
     for (const item of this.marks.keys()) this.remove(item);
   }
+}
+
+interface NativeAppMenu {
+  addMenuItem(item: PopupMenu.PopupMenuSection): void;
+}
+
+function isNativeAppMenu(value: unknown): value is NativeAppMenu {
+  return typeof value === "object" && value !== null && "addMenuItem" in value &&
+    typeof value.addMenuItem === "function";
 }
 
 // Native redisplay inserts new actors before removing obsolete ones. When
@@ -188,6 +230,7 @@ export interface DashSource<App extends Application> {
   readonly filterAllowed: (apps: readonly App[]) => readonly App[];
   readonly select: (count: number, displayed: ReadonlySet<string>, previousIds: readonly string[]) => readonly App[];
   readonly subscribe: (refresh: () => void) => () => void;
+  readonly exclude: (id: string) => boolean;
 }
 
 // The only module that knows private native Dash internals.
@@ -224,7 +267,14 @@ export class NativeDashController<App extends Application> {
     let previousIds: readonly string[] = [];
     let committed: readonly App[] = [];
     let initialized = false;
-    const markers = new SuggestionMarkers();
+    let recommendationIds = new Set<string>();
+    const ownsRecommendation = (id: string): boolean => recommendationIds.has(id) &&
+      !this.source.getDisplayed().has(id) &&
+      !Object.hasOwn(favorites.getFavoriteMap(), id) &&
+      this.source.getRequestedCount() > 0 &&
+      this.source.filterAllowed(committed).some((app) => app.get_id() === id);
+    const markers = new SuggestionMarkers((id) => this.source.exclude(id),
+      ownsRecommendation);
 
     const cancel = (): void => {
       if (idle !== 0) {
@@ -285,7 +335,17 @@ export class NativeDashController<App extends Application> {
       // Only correct the native multi-item diff when the recommendation
       // projection is active and invisible. Never manually move visible icons.
       if (hidden && suggestions.length > 0) restoreOrder(actor, expected, projectedIds.length);
-      markers.sync(actor, new Set(suggestions.map((app) => app.get_id())));
+      // Running apps may remain in their committed native slots until the
+      // hidden ranking pass, but they are not recommendation-owned icons.
+      // Redisplay may have changed native running membership after `displayed`
+      // was sampled above. Re-read it after Shell commits its icon diff so a
+      // newly running projected app never receives recommendation UI.
+      const nativeDisplayed = this.source.getDisplayed();
+      const nativeFavorites = favorites.getFavoriteMap();
+      recommendationIds = new Set(suggestions.filter((app) =>
+        !nativeDisplayed.has(app.get_id()) && !Object.hasOwn(nativeFavorites, app.get_id()))
+        .map((app) => app.get_id()));
+      markers.sync(actor, recommendationIds);
     };
 
     const reconcile = (): void => {

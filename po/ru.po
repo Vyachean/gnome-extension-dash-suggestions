@@ -64,6 +64,7 @@ msgstr "Очистить"
 msgid "Excluded apps"
 msgstr "Исключённые приложения"
 
+#. Used for the Dash icon action and the matching Excluded apps preference heading.
 msgid "Never recommend"
 msgstr "Не рекомендовать"
 

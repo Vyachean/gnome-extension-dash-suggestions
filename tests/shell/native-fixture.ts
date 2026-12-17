@@ -105,6 +105,33 @@ interface Menu {
     readonly isOpen: boolean;
     close(): void;
     readonly [TOGGLE]: {readonly visible: boolean; activate(event: null): void};
+  // oxlint-disable-next-line eslint/no-underscore-dangle
+  _getMenuItems(): unknown[];
+}
+
+interface MenuContainer {
+  // oxlint-disable-next-line eslint/no-underscore-dangle
+  _getMenuItems(): unknown[];
+}
+
+function isMenuContainer(value: unknown): value is MenuContainer {
+    // oxlint-disable-next-line eslint/no-underscore-dangle
+    return typeof value === 'object' && value !== null &&
+        // oxlint-disable-next-line eslint/no-underscore-dangle
+        '_getMenuItems' in value &&
+        // oxlint-disable-next-line eslint/no-underscore-dangle
+        typeof value._getMenuItems === 'function';
+}
+
+function menuItems(menu: MenuContainer): unknown[] {
+    const items: unknown[] = [];
+    // oxlint-disable-next-line eslint/no-underscore-dangle
+    for (const item of menu._getMenuItems()) {
+        items.push(item);
+        if (isMenuContainer(item))
+            items.push(...menuItems(item));
+    }
+    return items;
 }
 
 function isMenu(value: unknown): value is Menu {
@@ -116,6 +143,35 @@ function isMenu(value: unknown): value is Menu {
 }
 
 export function favoriteAction(menu: Menu) { return menu[TOGGLE]; }
+
+interface NeverRecommendMenuItem {
+    readonly label: { readonly text: string };
+    activate(event: null): void;
+}
+
+function isNeverRecommendMenuItem(value: unknown): value is NeverRecommendMenuItem {
+    if (typeof value !== 'object' || value === null || !('label' in value) ||
+        typeof value.label !== 'object' || value.label === null || !('text' in value.label) ||
+        typeof value.label.text !== 'string' || value.label.text !== 'Never recommend' ||
+        !('activate' in value)) return false;
+    return typeof value.activate === 'function';
+}
+
+export function neverRecommendAction(menu: Menu): NeverRecommendMenuItem {
+    // The extension adds the action through a PopupMenuSection, so inspect its
+    // real child items as well as the native menu's top-level items.
+    const item = menuItems(menu).find((candidate) => typeof candidate === 'object' && candidate !== null &&
+        'label' in candidate && typeof candidate.label === 'object' && candidate.label !== null &&
+        'text' in candidate.label && candidate.label.text === 'Never recommend');
+    if (!isNeverRecommendMenuItem(item)) throw new Error('missing Never recommend action');
+    return item;
+}
+
+export function neverRecommendActions(menu: Menu): unknown[] {
+    return menuItems(menu).filter((candidate) => typeof candidate === 'object' && candidate !== null &&
+        'label' in candidate && typeof candidate.label === 'object' && candidate.label !== null &&
+        'text' in candidate.label && candidate.label.text === 'Never recommend');
+}
 
 export function openMenu(icon: NativeIcon): Menu {
     if (!('popupMenu' in icon) || typeof icon.popupMenu !== 'function') throw new Error('missing native menu action');
