@@ -74,11 +74,11 @@ class SuggestionMarkers {
   private readonly marks = new Map<NativeItem, {
     marker: St.Widget;
     name: string;
-    icon: NativeIcon;
+    icon: NativeIcon | null;
     destroySignal: number;
     allocationSignals: SignalOwner[];
-    artwork: Clutter.Actor | null;
-    artworkSignals: SignalOwner[];
+    iconBin: St.Widget | null;
+    iconBinSignal: number;
     menuSignal: number;
     section: PopupMenu.PopupMenuSection | null;
   }>();
@@ -115,19 +115,22 @@ class SuggestionMarkers {
         y_align: Clutter.ActorAlign.START,
       });
       const destroySignal = icon.connect("destroy", () => {
-        this.remove(item);
+        this.remove(item, true);
       });
       const allocationSignals: SignalOwner[] = [];
       for (const signal of ["notify::x", "notify::y", "notify::width", "notify::height", "allocation-changed"]) {
         trackSignal(allocationSignals, icon, signal, () => this.updateItem(item));
         trackSignal(allocationSignals, item, signal, () => this.updateItem(item));
       }
-      const baseSignals: SignalOwner[] = [];
+      let iconBin: St.Widget | null = null;
+      let iconBinSignal = 0;
       const baseActor: unknown = "icon" in icon ? icon.icon : null;
       if (baseActor instanceof GObject.Object) {
-        trackSignal(baseSignals, baseActor, "style-changed", () => this.updateItem(item));
         const bin: unknown = ICON_BIN in baseActor ? Reflect.get(baseActor, ICON_BIN) : null;
-        if (bin instanceof GObject.Object) trackSignal(baseSignals, bin, "notify::child", () => this.updateItem(item));
+        if (bin instanceof St.Widget) {
+          iconBin = bin;
+          iconBinSignal = connectSignal(bin, "notify::child", () => this.updateItem(item)) ?? 0;
+        }
       }
       const menuSignal = icon.connect("menu-state-changed", () => {
         if (!this.isRecommended(id)) return;
@@ -143,8 +146,8 @@ class SuggestionMarkers {
         menu.addMenuItem(section);
         mark.section = section;
       });
-      this.marks.set(item, { marker, name, icon, destroySignal, allocationSignals: [...allocationSignals, ...baseSignals],
-        artwork: null, artworkSignals: [], menuSignal, section: null });
+      this.marks.set(item, { marker, name, icon, destroySignal, allocationSignals,
+        iconBin, iconBinSignal, menuSignal, section: null });
       item.add_child(marker);
       item.setLabelText(`${name} — ${_("Recommendation")}`);
     }
@@ -158,19 +161,8 @@ class SuggestionMarkers {
   private updateItem(item: NativeItem): void {
     const mark = this.marks.get(item);
     if (mark === undefined) return;
-    const base: unknown = "icon" in mark.icon ? mark.icon.icon : null;
-    const current: unknown = typeof base === "object" && base !== null && "icon" in base ? base.icon : null;
+    const current: unknown = mark.iconBin !== null && "child" in mark.iconBin ? mark.iconBin.child : null;
     const artwork = current instanceof Clutter.Actor ? current : null;
-    if (artwork !== mark.artwork) {
-      for (const pair of mark.artworkSignals) pair.actor.disconnect(pair.signal);
-      mark.artworkSignals = [];
-      mark.artwork = artwork;
-      if (artwork !== null) {
-        for (const signal of ["notify::x", "notify::y", "notify::width", "notify::height", "allocation-changed"]) {
-          trackSignal(mark.artworkSignals, artwork, signal, () => this.updateItem(item));
-        }
-      }
-    }
     const visible = this.show();
     if (!visible || artwork === null || !artwork.is_visible() || artwork.width <= 0 || artwork.height <= 0) {
       if (mark.marker.visible) mark.marker.visible = false;
@@ -201,17 +193,37 @@ class SuggestionMarkers {
     if (!mark.marker.visible) mark.marker.visible = true;
   }
 
-  private remove(item: NativeItem): void {
+  private remove(item: NativeItem, iconDestroyed = false): void {
     const mark = this.marks.get(item);
     if (mark === undefined) return;
     this.marks.delete(item);
-    mark.icon.disconnect(mark.destroySignal);
-    for (const pair of mark.allocationSignals) pair.actor.disconnect(pair.signal);
-    for (const pair of mark.artworkSignals) pair.actor.disconnect(pair.signal);
-    mark.icon.disconnect(mark.menuSignal);
+    const icon = mark.icon;
+    const destroySignal = mark.destroySignal;
+    const menuSignal = mark.menuSignal;
+    const allocationSignals = mark.allocationSignals;
+    const iconBin = mark.iconBin;
+    const iconBinSignal = mark.iconBinSignal;
+    mark.iconBin = null;
+    mark.icon = null;
+    mark.iconBinSignal = 0;
+    mark.allocationSignals = [];
+    mark.destroySignal = 0;
+    mark.menuSignal = 0;
+    if (!iconDestroyed) {
+      if (icon !== null && destroySignal !== 0 && GObject.signal_handler_is_connected(icon, destroySignal)) icon.disconnect(destroySignal);
+      if (icon !== null && menuSignal !== 0 && GObject.signal_handler_is_connected(icon, menuSignal)) icon.disconnect(menuSignal);
+    }
+    for (const pair of allocationSignals) {
+      if (iconDestroyed && pair.actor === icon) continue;
+      if (GObject.signal_handler_is_connected(pair.actor, pair.signal)) pair.actor.disconnect(pair.signal);
+    }
+    if (!iconDestroyed && iconBin !== null && iconBinSignal !== 0 &&
+        GObject.signal_handler_is_connected(iconBin, iconBinSignal)) {
+      iconBin.disconnect(iconBinSignal);
+    }
     mark.section?.destroy();
     mark.marker.destroy();
-    item.setLabelText(mark.name);
+    if (!iconDestroyed) item.setLabelText(mark.name);
   }
 
   clear(): void {

@@ -107,6 +107,13 @@ export async function run() {
             assertMarkerSize(item, marker);
         }
         let markerTargets = markerEntries().filter(entry => entry.marker !== undefined && candidates.includes(entry.id));
+        print('DASH_SUGGESTIONS_MARKER_DIAGNOSTIC ' + JSON.stringify({
+            requestedCount: settings.get_uint('recommendation-count'), iconSize: dash.iconSize,
+            maxWidth: Reflect.get(dash, '_maxWidth') as unknown,
+            dashWidth: w, boxWidth, shownIds: shown,
+            recommendationIds: shown.slice(pinned.length),
+            markerIds: markerTargets.map(({id}) => id),
+        }));
         assert(markerTargets.length === 3, 'expected three recommendation markers');
         const corners = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
         for (const corner of corners) {
