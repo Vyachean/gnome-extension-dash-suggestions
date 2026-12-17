@@ -106,7 +106,15 @@ export async function run() {
             'marker outside artwork bounds');
             assertMarkerSize(item, marker);
         }
-        let markerTargets = markerEntries().filter(entry => entry.marker !== undefined && candidates.includes(entry.id));
+        // Keep the unlimited-capacity measurement above, then return to the
+        // three-item fixture before asserting three markers. Native IDs are
+        // stable across the recommendation-count change.
+        const expectedRecommendations = shown.slice(pinned.length, pinned.length + 3);
+        settings.set_uint('recommendation-count', 3);
+        await nextOverview(() => ids().length === pinned.length + 3 &&
+            expectedRecommendations.every((id, i) => ids()[pinned.length + i] === id),
+        'three stable recommendations not visible for marker settings');
+        const markerTargets = markerEntries().filter(entry => entry.marker !== undefined && candidates.includes(entry.id));
         print('DASH_SUGGESTIONS_MARKER_DIAGNOSTIC ' + JSON.stringify({
             requestedCount: settings.get_uint('recommendation-count'), iconSize: dash.iconSize,
             maxWidth: Reflect.get(dash, '_maxWidth') as unknown,
@@ -155,9 +163,6 @@ export async function run() {
         assert(showWidth > 0 && showX >= monitor.x - 1 && showX + showWidth <= monitor.x + monitor.width + 1,
             'Show Apps outside monitor');
         assert(JSON.stringify(global.settings.get_strv('favorite-apps')) === JSON.stringify(pinned), 'favorites mutated');
-        settings.set_uint('recommendation-count', 3);
-        await nextOverview(() => ids().length === pinned.length + 3, 'requested count restore failed');
-        markerTargets = markerEntries().filter(entry => entry.marker !== undefined && candidates.includes(entry.id));
         assert(markerTargets.length === 3, 'expected markers after restoring requested count');
         settings.set_uint('marker-size', 10);
         await until(() => markerTargets.every(({marker}) => marker !== undefined && marker.width > 0),
@@ -177,8 +182,26 @@ export async function run() {
         if (typeof update !== 'function') throw new Error('BaseIcon update method unavailable');
         Reflect.apply(update, baseIcon, []);
         await until(() => actorProperty(baseIcon, 'icon') !== oldArtwork &&
-            replacementTarget.marker === oldMarker && oldMarker.visible,
-        'artwork replacement did not preserve and update its marker');
+            markerEntries().some(entry => entry.id === replacementTarget.id && entry.icon === replacementTarget.icon &&
+                entry.marker === oldMarker && oldMarker.visible),
+        'artwork replacement did not preserve the current marker identity');
+        const currentTarget = required(markerEntries().find(entry => entry.id === replacementTarget.id),
+            'replacement recommendation disappeared');
+        const currentArtwork = actorProperty(actorProperty(currentTarget.icon, 'icon'), 'icon');
+        const [sx, sy] = currentArtwork.get_transformed_position();
+        const [sw, sh] = currentArtwork.get_transformed_size();
+        const [okA, ax, ay] = currentTarget.item.transform_stage_point(sx, sy);
+        const [okB, bx, by] = currentTarget.item.transform_stage_point(sx + sw, sy + sh);
+        assert(okA && okB, 'replacement artwork conversion failed');
+        const [mx, my] = currentTarget.marker?.get_position() ?? [NaN, NaN];
+        const [mw, mh] = currentTarget.marker?.get_size() ?? [NaN, NaN];
+        const inset = Math.max(1, Math.round(mw * 0.12));
+        const corner = settings.get_string('marker-position');
+        const expectedX = corner.endsWith('right') ? bx - mw - inset : ax + inset;
+        const expectedY = corner.startsWith('bottom') ? by - mh - inset : ay + inset;
+        assert(currentTarget.marker === oldMarker && mw > 0 && mh > 0 &&
+            Math.abs(mx - expectedX) <= 1 && Math.abs(my - expectedY) <= 1,
+        'marker geometry did not follow replacement artwork');
         assert(Main.extensionManager.disableExtension(UUID), 'disable failed');
         await until(() => JSON.stringify(ids()) === JSON.stringify(pinned), 'cleanup failed');
         assert(markerEntries().every(({marker}) => marker === undefined), 'marker remained after extension cleanup');
