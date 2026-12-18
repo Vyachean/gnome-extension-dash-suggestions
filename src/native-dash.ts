@@ -336,7 +336,7 @@ function overhead(button: St.Widget, baseIcon: unknown): readonly [number, numbe
   return [Math.max(0, buttonWidth - iconWidth), Math.max(0, buttonHeight - iconHeight)];
 }
 
-export function availableCount(actor: InstanceType<typeof Dash.Dash>, displayed: number, requested: number): number {
+function availableCount(actor: InstanceType<typeof Dash.Dash>, displayed: number, requested: number): number {
   if (!(MAX_WIDTH in actor) || typeof actor[MAX_WIDTH] !== "number" ||
       !(MAX_HEIGHT in actor) || typeof actor[MAX_HEIGHT] !== "number" ||
       !(BOX in actor) || !(actor[BOX] instanceof St.Widget)) return 0;
@@ -423,11 +423,6 @@ export class NativeDashController<App extends Application> {
     let committed: readonly App[] = [];
     let initialized = false;
     let recommendationIds = new Set<string>();
-    // Visible membership may shrink when native running apps or monitor
-    // geometry consume slots. Keep those evictions for the rest of this
-    // Overview session so a later capacity increase cannot refill the Dash
-    // and move icons under the pointer. The next hidden pass may select anew.
-    let visibleSuggestionIds: Set<string> | null = null;
     const ownsRecommendation = (id: string): boolean => recommendationIds.has(id) &&
       !this.source.getDisplayed().has(id) &&
       !Object.hasOwn(favorites.getFavoriteMap(), id) &&
@@ -465,7 +460,6 @@ export class NativeDashController<App extends Application> {
         const count = availableCount(actor, displayed.size, requested);
         committed = count === 0 ? [] : this.source.select(count, displayed, previousIds);
         previousIds = committed.map((app) => app.get_id());
-        visibleSuggestionIds = new Set(committed.map((app) => app.get_id()));
         // Unknown initial allocation may become usable once Overview is shown.
         if (count > 0 || bootstrap) initialized = true;
       } else {
@@ -477,38 +471,15 @@ export class NativeDashController<App extends Application> {
       // A recommendation that starts running remains at its projected slot
       // until hidden reconciliation. Native favorites always take precedence.
       const candidates = committed.filter((app) => !realSet.has(app.get_id()));
-      // Bound the retained visible membership before calculating its capacity
-      // allowance. Otherwise IDs already evicted earlier in this Overview
-      // session can occupy the leading slots and prevent retained IDs later
-      // in the order from using newly available capacity. Running projected
-      // apps remain eligible even if they started after the visible snapshot.
-      const retainedVisibleIds = visibleSuggestionIds;
-      const visibleCandidates = hidden || retainedVisibleIds === null
-        ? candidates
-        : candidates.filter((app) => displayed.has(app.get_id()) || retainedVisibleIds.has(app.get_id()));
       // A running app consumes a native slot whether projected or not.
       // Only non-running recommendations consume additional capacity.
-      let budget = visibleCandidates.length === 0
-        ? 0 : availableCount(actor, displayed.size, visibleCandidates.length);
-      const capacitySuggestions = visibleCandidates.filter((app) => {
+      let budget = candidates.length === 0 ? 0 : availableCount(actor, displayed.size, candidates.length);
+      const suggestions = candidates.filter((app) => {
         if (displayed.has(app.get_id())) return true;
         if (budget === 0) return false;
         budget -= 1;
         return true;
       });
-      let suggestions: App[];
-      if (hidden) {
-        suggestions = capacitySuggestions;
-        visibleSuggestionIds = new Set(suggestions.map((app) => app.get_id()));
-      } else {
-        // A capacity increase while visible must not restore IDs already
-        // evicted in this session. Eligibility removals still apply above.
-        // visibleCandidates already excludes evicted IDs. Capacity selection
-        // retains their order, so filtering this list through the same set a
-        // second time is redundant (and could hide newly running candidates).
-        suggestions = capacitySuggestions;
-        visibleSuggestionIds = new Set(suggestions.map((app) => app.get_id()));
-      }
       const projectedIds = [...realIds, ...suggestions.map((app) => app.get_id())];
       const projectedSet = new Set(projectedIds);
       const expected = [...projectedIds, ...[...displayed].filter((id) => !projectedSet.has(id))];

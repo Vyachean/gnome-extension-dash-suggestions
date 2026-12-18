@@ -18,7 +18,7 @@ for catalog in po/*.po; do
   language="$(basename "$catalog" .po)"
   locale_files+=("locale/$language/LC_MESSAGES/dash-suggestions.mo")
 done
-files=(extension.js projection.js recommendations.js activation.js capacity.js context.js focus-collector.js history.js history-format.js history-storage.js history-session.js state-history.js gio-history-file.js native-dash.js visible-membership.js marker-sizing.js marker.svg notification-context.js notification-policy.js workspace-context.js prefs.js prefs-exclusions.js prefs-ui.js metadata.json LICENSE NOTICE schemas/gschemas.compiled schemas/org.gnome.shell.extensions.dash-suggestions.gschema.xml "${locale_files[@]}")
+files=(extension.js projection.js recommendations.js activation.js capacity.js context.js focus-collector.js history.js history-format.js history-storage.js history-session.js state-history.js gio-history-file.js native-dash.js marker-sizing.js marker.svg notification-context.js notification-policy.js workspace-context.js prefs.js prefs-exclusions.js prefs-ui.js metadata.json LICENSE NOTICE schemas/gschemas.compiled schemas/org.gnome.shell.extensions.dash-suggestions.gschema.xml "${locale_files[@]}")
 (
   cd build
   # ZIP stores DOS local timestamps and file permissions. Normalize both,

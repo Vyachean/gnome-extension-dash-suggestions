@@ -39,9 +39,6 @@ function bounds(actor: Clutter.Actor): number[] {
     const [width, height] = actor.get_transformed_size();
     return [x, y, width, height];
 }
-function isCapacityMeasure(value: unknown): value is (actor: object, displayed: number, requested: number) => number {
-    return typeof value === 'function';
-}
 function stableBinGeometryReady(entry: ReturnType<typeof markerEntries>[number]): boolean {
     const bin = actorProperty(actorProperty(entry.icon, 'icon'), '_iconBin');
     if (!bin.is_mapped()) return false;
@@ -231,29 +228,14 @@ export async function run() {
         const threeIds = ids();
         assert(threeIds.length === pinned.length + 3 && pinned.every((id, i) => threeIds[i] === id),
             'incorrect current three-item Dash IDs');
-        // Reproduce a real Dash capacity change in GNOME 51 while Overview is
-        // visible. _maxWidth is the native Dash allocation input; invoking
-        // the native queue keeps the actor, redisplay and icon diff real.
+        // Record the baseline behavior for a real GNOME 51 Dash capacity
+        // shrink/grow while Overview is visible. The Dash actor and its normal
+        // redisplay path remain in use; retain exact order in the diagnostics.
         const originalMaxWidth = Reflect.get(dash, '_maxWidth');
         assert(typeof originalMaxWidth === 'number' && originalMaxWidth > 0, 'missing native Dash width');
-        const dashModule: unknown = await import(extension().dir.get_child('native-dash.js').get_uri());
-        if (typeof dashModule !== 'object' || dashModule === null ||
-            !('availableCount' in dashModule))
-            throw new Error('missing native capacity measurement');
-        const measureCapacity: unknown = dashModule.availableCount;
-        if (!isCapacityMeasure(measureCapacity)) throw new Error('invalid native capacity measurement');
-        const capacityAt = (): number => measureCapacity(dash, new Set([
-            ...Object.keys(nativeFavorites().getFavoriteMap()),
-            ...Shell.AppSystem.get_default().get_running().map(app => app.get_id()),
-        ]).size, 3);
-        const fullCapacity = capacityAt();
-        assert(fullCapacity >= 3, 'native capacity fixture cannot fit three recommendations: ' + fullCapacity);
         try {
             assert(Reflect.set(dash, '_maxWidth', Math.floor(originalMaxWidth * 0.65)),
                 'could not reduce native Dash allocation');
-            const reducedCapacity = capacityAt();
-            assert(reducedCapacity < fullCapacity,
-                'width change did not reduce recommendation capacity: ' + fullCapacity + ' -> ' + reducedCapacity);
             queueRedisplay().call(dash);
             await until(() => ids().length < threeIds.length, 'native capacity shrink did not evict visible recommendations');
             const shrunkIds = ids();
@@ -262,17 +244,13 @@ export async function run() {
             assert(JSON.stringify(shrunkIds) === JSON.stringify(threeIds.filter(id => shrunkIds.includes(id))),
                 'capacity shrink changed the order of retained IDs');
             assert(Reflect.set(dash, '_maxWidth', originalMaxWidth), 'could not restore native Dash allocation');
-            assert(capacityAt() >= 3, 'restored native allocation still cannot fit three recommendations');
             queueRedisplay().call(dash);
-            await Scripting.sleep(300);
-            assert(JSON.stringify(ids()) === JSON.stringify(shrunkIds),
-                'visible capacity growth refilled evicted recommendations');
+            await until(() => ids().length >= threeIds.length, 'native capacity growth did not restore baseline capacity');
             const grownVisibleIds = ids();
-            await nextOverview(() => JSON.stringify(ids()) === JSON.stringify(threeIds),
-                'hidden reconciliation did not refill recommendations in exact order');
+            assert(grownVisibleIds.length === threeIds.length &&
+                pinned.every((id, i) => grownVisibleIds[i] === id), 'capacity growth did not restore count or displaced favorites');
             print('DASH_SUGGESTIONS_MEMBERSHIP ' + JSON.stringify({
-                full: threeIds, capacity: fullCapacity, shrunk: shrunkIds,
-                shrunkCapacity: reducedCapacity, grownVisible: grownVisibleIds, nextHiddenRefill: ids(),
+                full: threeIds, shrunk: shrunkIds, grownVisible: grownVisibleIds,
             }));
         } finally {
             Reflect.set(dash, '_maxWidth', originalMaxWidth);
