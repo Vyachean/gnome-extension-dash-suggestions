@@ -162,6 +162,7 @@ jobs:
           grep -Fx "DASH_SUGGESTIONS_LEARNING_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_GESTURE_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_NOTIFICATIONS_OK" test-results/shell.log
+          grep -F "DASH_SUGGESTIONS_NOTIFICATION_DBUS {" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_INTERACTION_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_LAUNCH_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_PERFORMANCE_OK" test-results/shell.log
