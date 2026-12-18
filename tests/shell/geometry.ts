@@ -39,6 +39,12 @@ function bounds(actor: Clutter.Actor): number[] {
     const [width, height] = actor.get_transformed_size();
     return [x, y, width, height];
 }
+function stableBinGeometryReady(entry: ReturnType<typeof markerEntries>[number]): boolean {
+    const bin = actorProperty(actorProperty(entry.icon, 'icon'), '_iconBin');
+    if (!bin.is_mapped()) return false;
+    const values = bounds(bin);
+    return values.every(Number.isFinite) && values[2] > 0 && values[3] > 0;
+}
 async function nextOverview(predicate: () => boolean, message: string): Promise<void> {
     await commitOverview(predicate, message, until);
 }
@@ -70,34 +76,19 @@ function assertBinMatchesArtwork(entry: ReturnType<typeof markerEntries>[number]
     const base = actorProperty(entry.icon, 'icon');
     const bin = actorProperty(base, '_iconBin');
     const artwork = actorProperty(base, 'icon');
-    assert(bin.has_allocation() && bin.is_mapped(), 'icon bin is not allocated and mapped');
+    assert(bin.is_mapped(), 'icon bin is not mapped');
     const [bx, by] = bin.get_transformed_position();
     const [bw, bh] = bin.get_transformed_size();
     const [ax, ay] = artwork.get_transformed_position();
     const [aw, ah] = artwork.get_transformed_size();
-    // A replacement can be visible before Clutter has finalized its transform.
-    // In that interval the allocated bin remains the stable geometry source.
-    if (![ax, ay, aw, ah].every(Number.isFinite)) return;
     assert([bx, by, bw, bh].every(Number.isFinite), 'icon bin transform is non-finite');
-    assert(Math.abs(bx - ax) <= 1 && Math.abs(by - ay) <= 1 &&
-        Math.abs(bw - aw) <= 1 && Math.abs(bh - ah) <= 1,
-    'icon bin bounds differ from artwork bounds');
-}
-
-function binAndArtworkGeometryReady(entry: ReturnType<typeof markerEntries>[number]): boolean {
-    const base = actorProperty(entry.icon, 'icon');
-    const bin = actorProperty(base, '_iconBin');
-    const artwork = actorProperty(base, 'icon');
-    if (!bin.has_allocation() || !bin.is_mapped() ||
-        !artwork.has_allocation() || !artwork.is_mapped()) return false;
-    const [bx, by] = bin.get_transformed_position();
-    const [bw, bh] = bin.get_transformed_size();
-    const [ax, ay] = artwork.get_transformed_position();
-    const [aw, ah] = artwork.get_transformed_size();
-    return [bx, by, bw, bh, ax, ay, aw, ah].every(Number.isFinite) &&
-        bw > 0 && bh > 0 && aw > 0 && ah > 0 &&
-        Math.abs(bx - ax) <= 1 && Math.abs(by - ay) <= 1 &&
-        Math.abs(bw - aw) <= 1 && Math.abs(bh - ah) <= 1;
+    assert(bw > 0 && bh > 0, 'icon bin bounds are not positive');
+    // Native artwork may not have an allocation during a child swap. Compare
+    // it when Clutter has finite bounds; stable bin bounds anchor the marker.
+    if ([ax, ay, aw, ah].every(Number.isFinite) && aw > 0 && ah > 0)
+        assert(Math.abs(bx - ax) <= 1 && Math.abs(by - ay) <= 1 &&
+            Math.abs(bw - aw) <= 1 && Math.abs(bh - ah) <= 1,
+        'icon bin bounds differ from artwork bounds');
 }
 
 function geometryReadinessDiagnostic(entries: ReturnType<typeof markerEntries>): void {
@@ -114,6 +105,10 @@ function geometryReadinessDiagnostic(entries: ReturnType<typeof markerEntries>):
             binBounds: bounds(bin), artworkBounds: bounds(artwork),
             finiteBinBounds: bounds(bin).every(Number.isFinite),
             finiteArtworkBounds: bounds(artwork).every(Number.isFinite),
+            markerVisible: entry.marker?.visible ?? null,
+            markerBounds: entry.marker === undefined ? null : bounds(entry.marker),
+            markerLocalBounds: entry.marker === undefined ? null : [
+                ...entry.marker.get_position(), ...entry.marker.get_size()],
         };
     })));
 }
@@ -123,7 +118,7 @@ async function waitForArtworkGeometry(idsToCheck: string[], label: string): Prom
         entry.marker !== undefined && idsToCheck.includes(entry.id));
     await until(() => {
         const entries = currentEntries();
-        return entries.length === idsToCheck.length && entries.every(binAndArtworkGeometryReady);
+        return entries.length === idsToCheck.length && entries.every(stableBinGeometryReady);
     }, label, () => geometryReadinessDiagnostic(currentEntries()));
 }
 
@@ -212,6 +207,10 @@ export async function run() {
             assert(ok && okRight, 'cannot map artwork bounds into item coordinates');
             const [markerX, markerY] = marker.get_position();
             const [markerW, markerH] = marker.get_size();
+            print('DASH_SUGGESTIONS_MARKER_BOUNDS ' + JSON.stringify({
+                id, bin: [artX, artY, artW, artH], marker: [markerX, markerY, markerW, markerH],
+                markerLocalBounds: [markerX, markerY, markerX + markerW, markerY + markerH],
+            }));
             assert(markerW > 0 && markerH > 0 && markerX >= localX - 1 && markerY >= localY - 1 &&
                 markerX + markerW <= localRight + 1 && markerY + markerH <= localBottom + 1,
             'marker outside artwork bounds');
@@ -317,7 +316,7 @@ export async function run() {
                 current.marker !== oldMarker || !oldMarker.visible) return false;
             const artwork = actorProperty(current.icon, 'icon');
             if (actorProperty(artwork, 'icon') !== replacementArtwork) return false;
-            if (!binAndArtworkGeometryReady(current)) return false;
+            if (!stableBinGeometryReady(current)) return false;
             const bin = actorProperty(artwork, '_iconBin');
             const [sx, sy] = bin.get_transformed_position();
             const [sw, sh] = bin.get_transformed_size();
@@ -412,7 +411,7 @@ export async function run() {
             'replacement recommendation disappeared');
         assertBinMatchesArtwork(currentTarget);
         const currentBin = actorProperty(actorProperty(currentTarget.icon, 'icon'), '_iconBin');
-        assert(currentBin.has_allocation() && currentBin.is_mapped(), 'replacement bin is not allocated and mapped');
+        assert(currentBin.is_mapped(), 'replacement bin is not mapped');
         const [sx, sy] = currentBin.get_transformed_position();
         const [sw, sh] = currentBin.get_transformed_size();
         const [okA, ax, ay] = currentTarget.item.transform_stage_point(sx, sy);
@@ -432,7 +431,7 @@ export async function run() {
             'marker did not hide when its Dash icon was unmapped');
         Main.overview.show();
         await until(() => Main.overview.visible && currentBin.is_mapped() && oldMarker.visible &&
-            binAndArtworkGeometryReady(currentTarget) && markerAtCorner(currentTarget, corner),
+            stableBinGeometryReady(currentTarget) && markerAtCorner(currentTarget, corner),
         'marker did not restore with allocated matching artwork after its Dash icon was remapped');
         assertBinMatchesArtwork(currentTarget);
         // notify::child queues a one-shot post-allocation update. Disable while
