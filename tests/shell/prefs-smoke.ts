@@ -65,9 +65,14 @@ learn.active = true;
 settle();
 assert(settings.get_boolean('learn-usage'), 'learning opt-in');
 const generation = settings.get_uint('history-reset-generation');
+const optOutObservations: Array<[boolean, number]> = [];
+const observeOptOut = () => optOutObservations.push([settings.get_boolean('learn-usage'), settings.get_uint('history-reset-generation')]);
+settings.connect('changed::learn-usage', observeOptOut);
+settings.connect('changed::history-reset-generation', observeOptOut);
 learn.active = false;
 settle();
 assert(!settings.get_boolean('learn-usage') && settings.get_uint('history-reset-generation') !== generation, 'learning opt-out invalidation');
+assert(optOutObservations.length > 0 && optOutObservations.every(([enabled, resetGeneration]) => !enabled && resetGeneration !== generation), 'opt-out publishes both privacy settings atomically');
 for (const [title, key] of [['Time and weekday', 'use-time-context'], ['Application context', 'use-app-context'], ['Consider notifications', 'use-notifications']] as const) {
     const toggle = row(title, Adw.SwitchRow);
     const before = settings.get_boolean(key);

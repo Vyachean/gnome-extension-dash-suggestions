@@ -8,6 +8,10 @@ import { exclusionsPage } from "./prefs-exclusions.js";
 // Standalone UI construction; translation domain and settings are supplied by
 // the GNOME preferences entrypoint, not by a test-only Shell shim.
 export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Settings, _: (message: string) => string): void {
+  // Use a private delayed view for the two-key privacy transaction. Applying
+  // it publishes the opt-out and history invalidation together.
+  const privacySettings = new Gio.Settings({ settings_schema: settings.settings_schema, path: settings.path });
+  privacySettings.delay();
   const page = new Adw.PreferencesPage({ title: _("Recommendations") });
   const group = new Adw.PreferencesGroup({ title: _("Dash") });
   const row = new Adw.SpinRow({
@@ -24,9 +28,47 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
     title: _("Learn from app usage"),
     subtitle: _("Learn locally across sessions. Turning off invalidates learned history."),
   });
-  settings.bind("learn-usage", learn, "active", Gio.SettingsBindFlags.DEFAULT);
+  const learnSubtitle = learn.subtitle;
+  let syncingLearn = false;
+  const reportLearnFailure = () => { learn.subtitle = _("Could not update learning privacy settings. Check that the settings are writable and try again."); };
+  // Preferences only observes the current value; an external off/on cycle
+  // while Shell is absent cannot be detected without a new persisted protocol.
+  const syncLearn = () => {
+    syncingLearn = true;
+    learn.active = settings.get_boolean("learn-usage");
+    syncingLearn = false;
+  };
+  settings.connect("changed::learn-usage", () => {
+    syncLearn();
+    learn.subtitle = learnSubtitle;
+  });
+  settings.connect("writable-changed::learn-usage", () => { learn.sensitive = settings.is_writable("learn-usage"); });
+  learn.sensitive = settings.is_writable("learn-usage");
+  learn.active = settings.get_boolean("learn-usage");
   learn.connect("notify::active", () => {
-    if (!learn.active) settings.set_uint("history-reset-generation", (settings.get_uint("history-reset-generation") + 1) % 4294967296);
+    if (syncingLearn) return;
+    const enabled = learn.active;
+    if (!settings.is_writable("learn-usage") || (!enabled && !settings.is_writable("history-reset-generation"))) {
+      syncLearn();
+      reportLearnFailure();
+      return;
+    }
+    if (enabled) {
+      if (!settings.set_boolean("learn-usage", true)) {
+        syncLearn();
+        reportLearnFailure();
+      }
+      return;
+    }
+    const stagedLearn = privacySettings.set_boolean("learn-usage", false);
+    const stagedReset = privacySettings.set_uint("history-reset-generation", (settings.get_uint("history-reset-generation") + 1) % 4294967296);
+    if (!stagedLearn || !stagedReset) {
+      privacySettings.revert();
+      syncLearn();
+      reportLearnFailure();
+      return;
+    }
+    privacySettings.apply();
   });
   privacy.add(learn);
   const time = new Adw.SwitchRow({
@@ -52,8 +94,13 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
     subtitle: _("Invalidates this extension's history, not GNOME's own usage statistics."),
   });
   const button = new Gtk.Button({ label: _("Clear"), valign: Gtk.Align.CENTER });
+  const resetSubtitle = reset.subtitle;
   button.connect("clicked", () => {
-    settings.set_uint("history-reset-generation", (settings.get_uint("history-reset-generation") + 1) % 4294967296);
+    if (!settings.is_writable("history-reset-generation") || !settings.set_uint("history-reset-generation", (settings.get_uint("history-reset-generation") + 1) % 4294967296)) {
+      reset.subtitle = _("Could not clear learned history. Check that the settings are writable and try again.");
+      return;
+    }
+    reset.subtitle = resetSubtitle;
   });
   reset.add_suffix(button);
   privacy.add(reset);
