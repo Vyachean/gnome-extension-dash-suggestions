@@ -28,7 +28,11 @@ export function queueRedisplay(): () => void {
     const actor = dash();
     const value: unknown = Reflect.get(actor, QUEUE);
     if (typeof value !== 'function') throw new Error('native Dash queue hook unavailable');
-    return value;
+    const nativeQueue: Function = value;
+    const callable: () => void = function (this: unknown): void {
+        Reflect.apply(nativeQueue, this ?? actor, []);
+    };
+    return callable;
 }
 
 export function ids(): string[] {
@@ -74,7 +78,16 @@ export function favorites(): Favorites {
     const value: unknown = AppFavorites.getAppFavorites();
     if (typeof value !== 'object' || value === null || !('reload' in value) || typeof value.reload !== 'function')
         throw new Error('native favorites API unavailable');
-    return value;
+    const reload = value.reload;
+    const callableReload: (...args: never[]) => unknown = function (...args: never[]): unknown {
+        return Reflect.apply(reload, value, args);
+    };
+    const callable: Favorites = {
+        reload(): void {
+            Reflect.apply(callableReload, value, []);
+        },
+    };
+    return callable;
 }
 
 export async function until(predicate: () => boolean, message: string): Promise<void> {

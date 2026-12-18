@@ -6,6 +6,7 @@ set -euo pipefail
 test -f /input/dash-suggestions@vyachean.github.io.shell-extension.zip
 install -d -m 0755 /opt/dash-test
 install -m 0644 /test-build/deferred-lifecycle.js /opt/dash-test/
+install -m 0644 /test-build/deferred-fixture.js /opt/dash-test/
 mkdir -p /usr/share/applications
 for name in pinned alpha beta gamma; do
   printf '[Desktop Entry]\nType=Application\nName=Dash Test %s\nExec=/usr/bin/true\nIcon=application-x-executable\nTerminal=false\n' "$name" > "/usr/share/applications/dash-test-$name.desktop"

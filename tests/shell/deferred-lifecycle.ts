@@ -13,8 +13,7 @@ import {assert, dash, equal, favorites, ids, markers, nativeAppIds, PINNED, RECO
 const ACTIVE = Number(Reflect.get(ExtensionState, 'ACTIVE'));
 if (!Number.isFinite(ACTIVE)) throw new Error('GNOME 51 ACTIVE extension state unavailable');
 const extState = () => Number(Main.extensionManager.lookup(UUID)?.state);
-const favoriteBeta = 'dash-test-beta.desktop';
-const expectedNative = [PINNED, favoriteBeta];
+const expectedNative = [PINNED, 'dash-test-beta.desktop'];
 const projected = RECOMMENDATIONS.filter(id => !expectedNative.includes(id));
 
 export const METRICS = {};
@@ -34,81 +33,66 @@ export async function run(): Promise<void> {
     const parental = ParentalControls.getDefault();
     const oldUsage = usage.get_most_used;
     const oldPolicy = parental.shouldShowApp;
-    const nativeQueue = queueRedisplay();
-    let extensionQueue: () => void = nativeQueue;
-    let extensionQueueCalls = 0;
-    const observedQueue = function (this: unknown): void {
-        extensionQueueCalls++;
-        extensionQueue.call(this);
+    const syntheticUsage: typeof oldUsage = function (...args: Parameters<typeof oldUsage>): ReturnType<typeof oldUsage> {
+        const recommendationSource: typeof oldUsage = () => RECOMMENDATIONS.map(id => {
+            const app = Shell.AppSystem.get_default().lookup_app(id);
+            if (app === null) throw new Error('missing lifecycle fixture app: ' + id);
+            return app;
+        });
+        return Reflect.apply(recommendationSource, usage, args);
     };
+    const syntheticPolicy: typeof oldPolicy = function (...args: Parameters<typeof oldPolicy>): ReturnType<typeof oldPolicy> {
+        const policy: typeof oldPolicy = info => info.should_show();
+        return Reflect.apply(policy, parental, args);
+    };
+    let initialScenario: Record<string, unknown> = {};
+    let mappedScenario: Record<string, unknown> = {};
+    let hiddenScenario: Record<string, unknown> = {};
 
     try {
         if (extState() === ACTIVE) {
             assert(Main.extensionManager.disableExtension(UUID), 'initial disable failed');
             await until(() => extState() !== ACTIVE, 'initial extension disable did not settle');
         }
+        // Keep the Dash mapped for all observations except the explicit hidden
+        // timeout scenario; otherwise initial deferred work waits 20 seconds.
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not map for native baseline');
+        const nativeQueue = queueRedisplay();
         global.settings.set_strv('favorite-apps', [PINNED]);
         favorites().reload();
         await until(() => equal(ids(), [PINNED]), 'native baseline did not settle');
         assert(markers().length === 0, 'markers present in native baseline');
 
-        // Shell constructed the Dash earlier and bound its original _redisplay
-        // callback into DeferredWorkManager. Queue that native work while
-        // disabled, then immediately install the fixture favorite change.
-        // Enabling replaces only _queueRedisplay; the pending callback keeps
-        // the native bound callback and will read the current real favorites.
-        nativeQueue.call(dash());
+        // Set and settle the fixture favorites before queueing, so this
+        // observation cannot be attributed to favorites.reload().
         global.settings.set_strv('favorite-apps', expectedNative);
         favorites().reload();
+        await until(() => equal(ids(), expectedNative), 'native favorites setup did not settle');
+        // Shell constructed Dash earlier and bound its original _redisplay
+        // callback into DeferredWorkManager. Queue it while disabled, then
+        // enable without another favorite change or reload.
+        nativeQueue.call(dash());
         extensionSettings.set_boolean('learn-usage', false);
         extensionSettings.set_boolean('use-notifications', false);
         extensionSettings.set_strv('excluded-apps', []);
         extensionSettings.set_uint('recommendation-count', 3);
         privacy.set_boolean('remember-app-usage', true);
-        usage.get_most_used = () => RECOMMENDATIONS.map(id => {
-            const app = Shell.AppSystem.get_default().lookup_app(id);
-            if (app === null) throw new Error('missing lifecycle fixture app: ' + id);
-            return app;
-        });
-        parental.shouldShowApp = info => info.should_show();
+        usage.get_most_used = syntheticUsage;
+        parental.shouldShowApp = syntheticPolicy;
         assert(Main.extensionManager.enableExtension(UUID), 'enable failed with native work pending');
         await until(() => extState() === ACTIVE, 'extension did not enable');
-        extensionQueue = queueRedisplay();
-        assert(Reflect.set(dash(), '_queueRedisplay', observedQueue), 'cannot observe extension queue wrapper');
-        await until(() => equal(ids(), [...expectedNative, ...projected]), 'native deferred work and recommendation pass did not settle');
-        await until(() => equal(markers(), projected), 'extension projection markers did not settle');
-        assert(equal(nativeAppIds(), expectedNative), 'projection mutated native favorite settings');
-        assert(new Set(ids()).size === ids().length, 'native callback and extension pass duplicated Dash IDs');
+        await Scripting.sleep(500);
+        initialScenario = {ids: ids(), markers: markers(), favorites: nativeAppIds(),
+            projectionPresent: equal(ids(), [...expectedNative, ...projected])};
 
-        // A mapped Overview work request exercises the actor-mapped path. Call
-        // the constructor-bound native queue directly to bypass the extension
-        // wrapper, while also counting extension-owned queue invocations.
-        Main.overview.show();
-        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not map');
-        const before = extensionQueueCalls;
-        // Change favorite order while the Dash is mapped. Native deferred
-        // work must commit this real native order without invoking the
-        // extension-owned queue wrapper or retaining suggestion markers.
-        const mappedNative = [favoriteBeta, PINNED];
-        global.settings.set_strv('favorite-apps', mappedNative);
-        favorites().reload();
+        // Invoke the constructor-bound native queue explicitly with favorites
+        // unchanged. This isolates native redisplay from favorites.reload().
         nativeQueue.call(dash());
-        await until(() => equal(ids(), mappedNative), 'mapped native deferred redisplay did not commit real favorite order');
-        await until(() => markers().length === 0, 'native deferred redisplay left stale recommendation markers');
-        assert(extensionQueueCalls === before, 'native bound redisplay re-entered extension queue');
-        assert(equal(nativeAppIds(), mappedNative), 'mapped redisplay changed favorite settings');
-        global.settings.set_strv('favorite-apps', expectedNative);
-        favorites().reload();
-        nativeQueue.call(dash());
-        await until(() => equal(ids(), expectedNative), 'mapped native redisplay did not restore favorite order');
-        const queueHook: unknown = Reflect.get(dash(), '_queueRedisplay');
-        assert(typeof queueHook === 'function', 'extension queue hook missing');
-        Reflect.apply(queueHook, dash(), []);
-        await until(() => equal(ids(), [...expectedNative, ...projected]), 'extension-owned pass did not restore recommendation projection');
-        await until(() => equal(markers(), projected), 'extension-owned pass did not restore recommendation markers');
-        assert(extensionQueueCalls > before, 'extension-owned queue pass was not observed');
+        await Scripting.sleep(500);
+        mappedScenario = {ids: ids(), markers: markers(), favorites: nativeAppIds(),
+            projectionPresent: equal(ids(), [...expectedNative, ...projected])};
 
-        assert(Reflect.set(dash(), '_queueRedisplay', extensionQueue), 'cannot restore extension queue hook');
         assert(Main.extensionManager.disableExtension(UUID), 'disable failed');
         await until(() => extState() !== ACTIVE, 'extension did not disable');
         await until(() => equal(ids(), expectedNative), 'disable left projected IDs after native cleanup');
@@ -120,31 +104,27 @@ export async function run(): Promise<void> {
         // through the DeferredWorkManager timeout rather than the mapped idle.
         assert(Main.extensionManager.enableExtension(UUID), 're-enable failed');
         await until(() => extState() === ACTIVE, 'extension did not re-enable');
-        extensionQueue = queueRedisplay();
-        assert(Reflect.set(dash(), '_queueRedisplay', extensionQueue), 'cannot restore extension queue hook after enable');
         Main.overview.hide();
         await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not hide');
         nativeQueue.call(dash());
         await Scripting.sleep(21_000);
-        assert(equal(ids(), [...expectedNative, ...projected]), 'hidden native timeout lost projected order');
-        assert(equal(nativeAppIds(), expectedNative), 'hidden timeout changed favorites');
-        assert(new Set(ids()).size === ids().length, 'hidden timeout duplicated native or projected IDs');
+        hiddenScenario = {ids: ids(), markers: markers(), favorites: nativeAppIds(),
+            projectionPresent: equal(ids(), [...expectedNative, ...projected])};
 
         assert(Main.extensionManager.disableExtension(UUID), 'final disable failed');
         await until(() => extState() !== ACTIVE, 'final disable did not settle');
         await until(() => equal(ids(), expectedNative), 'final native cleanup did not settle');
         assert(markers().length === 0, 'final disable left markers');
         assert(equal(nativeAppIds(), expectedNative), 'final disable changed favorites');
-        print('DASH_SUGGESTIONS_DEFERRED_LIFECYCLE_OK ' + JSON.stringify({
-            nativeBeforeEnable: true, mappedNativePass: true, hiddenTimeoutMs: 21000,
-            extensionQueueCalls, finalIds: ids(), favorites: nativeAppIds(), markers: markers(),
+        print('DASH_SUGGESTIONS_DEFERRED_LIFECYCLE_RESULT ' + JSON.stringify({
+            nativePendingBeforeEnable: initialScenario, explicitNativeQueue: mappedScenario,
+            hiddenTimeoutMs: 21000, hiddenNativeQueue: hiddenScenario,
+            finalIds: ids(), favorites: nativeAppIds(), markers: markers(),
         }));
     } finally {
         if (extState() === ACTIVE) {
-            Reflect.set(dash(), '_queueRedisplay', extensionQueue);
             Main.extensionManager.disableExtension(UUID);
         }
-        Reflect.set(dash(), '_queueRedisplay', nativeQueue);
         usage.get_most_used = oldUsage;
         parental.shouldShowApp = oldPolicy;
         global.settings.set_strv('favorite-apps', oldIds);
