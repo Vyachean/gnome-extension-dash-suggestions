@@ -5,9 +5,16 @@ import Gio from "gi://Gio";
 import Gtk from "gi://Gtk";
 import { exclusionsPage } from "./prefs-exclusions.js";
 
+export interface PreferencesSettingsOperations {
+  setBoolean?: (key: string, value: boolean, write: () => boolean) => boolean;
+  setUint?: (key: string, value: number, write: () => boolean) => boolean;
+}
+
 // Standalone UI construction; translation domain and settings are supplied by
 // the GNOME preferences entrypoint, not by a test-only Shell shim.
-export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Settings, _: (message: string) => string): void {
+export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Settings, _: (message: string) => string, operations: PreferencesSettingsOperations = {}): void {
+  const setBoolean = (key: string, value: boolean, write: () => boolean): boolean => operations.setBoolean?.(key, value, write) ?? write();
+  const setUint = (key: string, value: number, write: () => boolean): boolean => operations.setUint?.(key, value, write) ?? write();
   // Use a private delayed view for the two-key privacy transaction. Applying
   // it publishes the opt-out and history invalidation together.
   const privacySettings = new Gio.Settings({ settings_schema: settings.settings_schema, path: settings.path });
@@ -55,14 +62,15 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
       return;
     }
     if (enabled) {
-      if (!settings.set_boolean("learn-usage", true)) {
+      if (!setBoolean("learn-usage", true, () => settings.set_boolean("learn-usage", true))) {
         syncLearn();
         reportLearnFailure();
       }
       return;
     }
-    const stagedLearn = privacySettings.set_boolean("learn-usage", false);
-    const stagedReset = privacySettings.set_uint("history-reset-generation", (settings.get_uint("history-reset-generation") + 1) % 4294967296);
+    const nextGeneration = (settings.get_uint("history-reset-generation") + 1) % 4294967296;
+    const stagedLearn = setBoolean("learn-usage", false, () => privacySettings.set_boolean("learn-usage", false));
+    const stagedReset = setUint("history-reset-generation", nextGeneration, () => privacySettings.set_uint("history-reset-generation", nextGeneration));
     if (!stagedLearn || !stagedReset) {
       privacySettings.revert();
       syncLearn();
@@ -99,7 +107,8 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
   const button = new Gtk.Button({ label: _("Clear"), valign: Gtk.Align.CENTER });
   const resetSubtitle = reset.subtitle;
   button.connect("clicked", () => {
-    if (!settings.is_writable("history-reset-generation") || !settings.set_uint("history-reset-generation", (settings.get_uint("history-reset-generation") + 1) % 4294967296)) {
+    const nextGeneration = (settings.get_uint("history-reset-generation") + 1) % 4294967296;
+    if (!settings.is_writable("history-reset-generation") || !setUint("history-reset-generation", nextGeneration, () => settings.set_uint("history-reset-generation", nextGeneration))) {
       reset.subtitle = _("Could not clear learned history. Check that the settings are writable and try again.");
       return;
     }
