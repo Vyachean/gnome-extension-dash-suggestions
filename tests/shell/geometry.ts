@@ -3,6 +3,7 @@
 import Gio from 'gi://Gio';
 import Clutter from 'gi://Clutter';
 import Shell from 'gi://Shell';
+import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
@@ -233,8 +234,34 @@ export async function run() {
         // redisplay path remain in use; retain exact order in the diagnostics.
         const originalMaxWidth = Reflect.get(dash, '_maxWidth');
         assert(typeof originalMaxWidth === 'number' && originalMaxWidth > 0, 'missing native Dash width');
+        const theme = dash.get_theme_node();
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const overhead = (button: St.Widget, texture: Clutter.Actor): number => {
+            if (texture instanceof St.Widget) texture.ensure_style();
+            const [, , textureWidth] = texture.get_preferred_size();
+            const [, , buttonWidth] = button.get_preferred_size();
+            return Math.max(0, buttonWidth - textureWidth);
+        };
+        let padding = overhead(dash.showAppsButton, dash.showAppsButton.child);
+        for (const {icon} of iconEntries()) {
+            const texture = actorProperty(icon, 'icon');
+            padding = Math.max(padding, overhead(icon, texture));
+        }
+        const spacing = Math.max(0, theme.get_length('spacing'));
+        const displayed = new Set([...pinned, ...Shell.AppSystem.get_default().get_running().map(app => app.get_id())]).size;
+        const capacityAt = (width: number): number => Math.min(3,
+            Math.max(0, Math.floor((width - theme.get_horizontal_padding() + spacing) /
+                (16 * scale + padding + spacing)) - displayed - 2));
+        let shrinkWidth = Math.floor(originalMaxWidth);
+        while (shrinkWidth > 0 && capacityAt(shrinkWidth) >= 3) shrinkWidth -= 1;
+        const shrinkBudget = capacityAt(shrinkWidth);
+        print('DASH_SUGGESTIONS_CAPACITY_INPUT ' + JSON.stringify({
+            originalMaxWidth, shrinkWidth, displayed, iconWidth: 16 * scale, padding, spacing,
+            horizontalPadding: theme.get_horizontal_padding(), resultingBudget: shrinkBudget,
+        }));
+        assert(shrinkWidth > 0 && shrinkBudget < 3, 'could not select a width below the current recommendation budget');
         try {
-            assert(Reflect.set(dash, '_maxWidth', Math.floor(originalMaxWidth * 0.65)),
+            assert(Reflect.set(dash, '_maxWidth', shrinkWidth),
                 'could not reduce native Dash allocation');
             queueRedisplay().call(dash);
             await until(() => ids().length < threeIds.length, 'native capacity shrink did not evict visible recommendations');
