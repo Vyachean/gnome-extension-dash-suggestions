@@ -82,12 +82,8 @@ export function rankRecommendations(input: RankingInput): string[] {
     const sample = observations.get(id);
     if (sample === undefined) return { id, score: baseWeight * (maxFrequency > 0 ? 0.25 * p : p) + boost };
     const frequency = sample.frequency / maxFrequency;
-    // Relative normalization alone gives a lone activation the same frequency
-    // score as a well-established routine. Discount sparse aggregate evidence
-    // with the same three-observation confidence scale used for context.
-    const frequencyConfidence = confidence(sample.frequency, 1);
     const recency = 2 ** (-(input.now - sample.lastUsedAt) / RECENCY_HALF_LIFE_MS);
-    const baseScore = 0.25 * p + 0.45 * frequency * frequencyConfidence + 0.30 * recency;
+    const baseScore = 0.25 * p + 0.45 * frequency + 0.30 * recency;
     const contextual = normalized(evidence(sample, "contextFrequency"), maxContext);
     const transition = normalized(evidence(sample, "transitionFrequency"), maxTransition);
     const running = normalized(evidence(sample, "runningFrequency"), maxRunning);
