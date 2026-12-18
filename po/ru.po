@@ -73,3 +73,30 @@ msgstr "Исключённые приложения по-прежнему мог
 
 msgid "Recommendation"
 msgstr "Рекомендация"
+
+msgid "Recommendation marker"
+msgstr "Маркер рекомендации"
+
+msgid "Show recommendation marker"
+msgstr "Показывать маркер рекомендации"
+
+msgid "Marker size"
+msgstr "Размер маркера"
+
+msgid "Percentage of icon size; rendered size is clamped to 8–20 logical pixels."
+msgstr "Процент от размера значка; отображаемый размер ограничен 8–20 логическими пикселями."
+
+msgid "Marker position"
+msgstr "Положение маркера"
+
+msgid "Top left"
+msgstr "Сверху слева"
+
+msgid "Top right"
+msgstr "Сверху справа"
+
+msgid "Bottom left"
+msgstr "Снизу слева"
+
+msgid "Bottom right"
+msgstr "Снизу справа"

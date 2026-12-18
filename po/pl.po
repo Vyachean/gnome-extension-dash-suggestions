@@ -73,3 +73,30 @@ msgstr "Wykluczone aplikacje nadal mogą być widoczne jako ulubione lub uruchom
 
 msgid "Recommendation"
 msgstr "Polecana aplikacja"
+
+msgid "Recommendation marker"
+msgstr "Znacznik polecenia"
+
+msgid "Show recommendation marker"
+msgstr "Pokaż znacznik polecenia"
+
+msgid "Marker size"
+msgstr "Rozmiar znacznika"
+
+msgid "Percentage of icon size; rendered size is clamped to 8–20 logical pixels."
+msgstr "Procent rozmiaru ikony; wyświetlany rozmiar jest ograniczony do 8–20 pikseli logicznych."
+
+msgid "Marker position"
+msgstr "Położenie znacznika"
+
+msgid "Top left"
+msgstr "U góry po lewej"
+
+msgid "Top right"
+msgstr "U góry po prawej"
+
+msgid "Bottom left"
+msgstr "U dołu po lewej"
+
+msgid "Bottom right"
+msgstr "U dołu po prawej"

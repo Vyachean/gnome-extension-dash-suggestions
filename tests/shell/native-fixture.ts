@@ -220,12 +220,12 @@ export function markerEntries() {
         const markers = item.get_children().filter(child => child.name === 'dash-suggestions-marker');
         assert(markers.length <= 1, 'duplicate recommendation marker');
         const marker = markers[0];
-        if (marker !== undefined && !(marker instanceof St.Label)) throw new Error('invalid recommendation marker');
+        if (marker !== undefined && !(marker instanceof St.Widget)) throw new Error('invalid recommendation marker');
         return {id, icon, item, app, marker};
     });
 }
 
-export function assertMarkerSize(item: Clutter.Actor, marker: St.Label): void {
+export function assertMarkerSize(item: Clutter.Actor, marker: St.Widget): void {
     const preferred = item.get_preferred_size();
     marker.hide();
     try {
