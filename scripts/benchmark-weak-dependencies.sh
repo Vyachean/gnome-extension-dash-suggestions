@@ -24,6 +24,17 @@ if [[ ${1:-} == --summarize ]]; then
   python3 - "$results" <<'PY'
 import pathlib, re, statistics, sys
 root = pathlib.Path(sys.argv[1])
+expected_keys = {
+    'compressed_oci_bytes',
+    'cold_build_ms',
+    'local_deduplicated_import_load_ms',
+    'oci_export_ms',
+}
+expected_records = {
+    (round_, variant)
+    for round_ in (1, 2, 3)
+    for variant in ('current', 'no-weak-deps')
+}
 rows = {}
 for round_ in (1, 2, 3):
     current = set((root / f'round-{round_}-current-packages.txt').read_text().splitlines())
@@ -35,8 +46,38 @@ for round_ in (1, 2, 3):
             diff.write(f'+ {package}\n')
 for path in root.glob('round-*-metrics.txt'):
     match = re.fullmatch(r'round-(\d+)-(current|no-weak-deps)-metrics\.txt', path.name)
-    values = dict(line.split('=', 1) for line in path.read_text().splitlines())
-    rows[(int(match.group(1)), match.group(2))] = {key: int(value) for key, value in values.items()}
+    if not match:
+        continue
+    record = (int(match.group(1)), match.group(2))
+    if record in rows:
+        raise SystemExit(f'{path}: duplicate metrics record for {record}')
+    values = {}
+    for line_number, line in enumerate(path.read_text().splitlines(), 1):
+        if not line or '=' not in line:
+            if any(line.startswith(key) for key in expected_keys):
+                raise SystemExit(f'{path}:{line_number}: malformed metric line {line!r}')
+            continue  # Older artifacts contain the runner log around the metric lines.
+        key, value = line.split('=', 1)
+        if key not in expected_keys:
+            continue  # Ignore stage and resource log fields in older artifacts.
+        if key in values:
+            raise SystemExit(f'{path}:{line_number}: duplicate metric key {key!r}')
+        if not re.fullmatch(r'[0-9]+', value):
+            raise SystemExit(f'{path}:{line_number}: metric {key!r} must be a non-negative integer, got {value!r}')
+        values[key] = int(value)
+    missing_keys = expected_keys - values.keys()
+    if missing_keys:
+        raise SystemExit(f'{path}: missing metric keys: {", ".join(sorted(missing_keys))}')
+    rows[record] = values
+missing_records = expected_records - rows.keys()
+extra_records = rows.keys() - expected_records
+if missing_records or extra_records or len(rows) != 6:
+    details = []
+    if missing_records:
+        details.append('missing records: ' + ', '.join(f'round-{r}-{v}' for r, v in sorted(missing_records)))
+    if extra_records:
+        details.append('unexpected records: ' + ', '.join(f'round-{r}-{v}' for r, v in sorted(extra_records)))
+    raise SystemExit('expected exactly six benchmark metric records (' + '; '.join(details or [f'found {len(rows)}']) + ')')
 with (root / 'summary.md').open('w') as out:
     out.write('| Metric | Current median (range) | No weak deps median (range) |\n|---|---:|---:|\n')
     for key in ('compressed_oci_bytes', 'cold_build_ms', 'local_deduplicated_import_load_ms', 'oci_export_ms'):
@@ -71,12 +112,14 @@ expected_markers=(DASH_SUGGESTIONS_PREFS_OK DASH_SUGGESTIONS_TRANSLATION_OK DASH
     image="weak-deps-${variant}:round-${round}"
     dockerfile="$results/Dockerfile.$variant"
     log="$results/round-${round}-${variant}.log"
+    metrics_file="$results/round-${round}-${variant}-metrics.txt"
+    : > "$metrics_file"
     stage "round $round/$variant: image build"
     # No cache import or export: each build measures a cold package installation.
     start=$(date +%s%N)
     docker buildx build --no-cache --provenance=false --file "$dockerfile" --tag "$image" --load tests/shell 2>&1 | tee "$results/round-${round}-${variant}-build.log"
     build_ms=$(( ($(date +%s%N) - start) / 1000000 ))
-    printf 'cold_build_ms=%s\n' "$build_ms" >> "$log"
+    printf 'cold_build_ms=%s\n' "$build_ms" >> "$metrics_file"
     stage "round $round/$variant: RPM inventory and required package checks"
     package_file="$results/round-${round}-${variant}-packages.txt"
     docker run --rm --entrypoint rpm "$image" -qa --qf '%{NAME}-%{EVR}.%{ARCH}\n' > "$package_file"
@@ -108,7 +151,7 @@ expected_markers=(DASH_SUGGESTIONS_PREFS_OK DASH_SUGGESTIONS_TRANSLATION_OK DASH
     stage "round $round/$variant: local OCI import (skopeo copy)"
     skopeo copy "oci-archive:$archive:$image" "docker-daemon:$image" 2>&1 | tee "$results/round-${round}-${variant}-load.log"
     load_ms=$(( ($(date +%s%N) - start) / 1000000 ))
-    printf 'compressed_oci_bytes=%s\nlocal_deduplicated_import_load_ms=%s\noci_export_ms=%s\n' "$bytes" "$load_ms" "$save_ms" >> "$log"
+    printf 'compressed_oci_bytes=%s\nlocal_deduplicated_import_load_ms=%s\noci_export_ms=%s\n' "$bytes" "$load_ms" "$save_ms" >> "$metrics_file"
 
     mkdir -p "$results/test-$round-$variant"
     stage "round $round/$variant: offline shell tests (CI-equivalent invocation)"
@@ -124,7 +167,6 @@ expected_markers=(DASH_SUGGESTIONS_PREFS_OK DASH_SUGGESTIONS_TRANSLATION_OK DASH
     for marker in "${expected_markers[@]}"; do grep -Fx "$marker" "$results/test-$round-$variant/shell.log"; done
     sed -n 's/^DASH_SUGGESTIONS_PERF //p' "$results/test-$round-$variant/shell.log" > "$results/test-$round-$variant/performance.jsonl"
     test "$(wc -l < "$results/test-$round-$variant/performance.jsonl")" -eq 9
-    cp "$log" "$results/round-${round}-${variant}-metrics.txt"
     rm -f "$archive"
     docker image rm "$image"
 } 2>&1 | tee "$results/round-${round}-${variant}.log"
