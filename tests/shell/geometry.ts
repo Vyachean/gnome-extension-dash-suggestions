@@ -6,7 +6,7 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
-import {ACTIVE, assert, required, method, extensionSettings, extension, favorites as nativeFavorites, dash as nativeDash, ids, iconEntries, textureGeometry, actorProperty, markerEntries, assertMarkerSize, nextOverview as commitOverview} from './native-fixture.js';
+import {ACTIVE, assert, required, method, extensionSettings, extension, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconEntries, textureGeometry, actorProperty, markerEntries, assertMarkerSize, nextOverview as commitOverview} from './native-fixture.js';
 export const METRICS = {};
 const UUID = 'dash-suggestions@vyachean.github.io';
 const until = async (predicate: () => boolean, message: string, onTimeout?: () => void) => {
@@ -228,6 +228,36 @@ export async function run() {
         const threeIds = ids();
         assert(threeIds.length === pinned.length + 3 && pinned.every((id, i) => threeIds[i] === id),
             'incorrect current three-item Dash IDs');
+        // Reproduce a real Dash capacity change in GNOME 51 while Overview is
+        // visible. _maxWidth is the native Dash allocation input; invoking
+        // the native queue keeps the actor, redisplay and icon diff real.
+        const originalMaxWidth = Reflect.get(dash, '_maxWidth');
+        assert(typeof originalMaxWidth === 'number' && originalMaxWidth > 0, 'missing native Dash width');
+        try {
+            assert(Reflect.set(dash, '_maxWidth', Math.floor(originalMaxWidth * 0.65)),
+                'could not reduce native Dash allocation');
+            queueRedisplay().call(dash);
+            await until(() => ids().length < threeIds.length, 'native capacity shrink did not evict visible recommendations');
+            const shrunkIds = ids();
+            assert(shrunkIds.length >= pinned.length && pinned.every((id, i) => shrunkIds[i] === id),
+                'capacity shrink displaced native favorites');
+            assert(JSON.stringify(shrunkIds) === JSON.stringify(threeIds.filter(id => shrunkIds.includes(id))),
+                'capacity shrink changed the order of retained IDs');
+            assert(Reflect.set(dash, '_maxWidth', originalMaxWidth), 'could not restore native Dash allocation');
+            queueRedisplay().call(dash);
+            await Scripting.sleep(300);
+            assert(JSON.stringify(ids()) === JSON.stringify(shrunkIds),
+                'visible capacity growth refilled evicted recommendations');
+            const grownVisibleIds = ids();
+            await nextOverview(() => JSON.stringify(ids()) === JSON.stringify(threeIds),
+                'hidden reconciliation did not refill recommendations in exact order');
+            print('DASH_SUGGESTIONS_MEMBERSHIP ' + JSON.stringify({
+                full: threeIds, shrunk: shrunkIds, grownVisible: grownVisibleIds, nextHiddenRefill: ids(),
+            }));
+        } finally {
+            Reflect.set(dash, '_maxWidth', originalMaxWidth);
+            queueRedisplay().call(dash);
+        }
         const markerTargets = markerEntries().filter(entry => entry.marker !== undefined && threeIds.includes(entry.id));
         await waitForArtworkGeometry(markerTargets.map(entry => entry.id), 'three-item artwork geometry not ready');
         for (const entry of markerTargets) assertBinMatchesArtwork(entry);

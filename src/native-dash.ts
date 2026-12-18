@@ -478,10 +478,20 @@ export class NativeDashController<App extends Application> {
       // A recommendation that starts running remains at its projected slot
       // until hidden reconciliation. Native favorites always take precedence.
       const candidates = committed.filter((app) => !realSet.has(app.get_id()));
+      // Bound the retained visible membership before calculating its capacity
+      // allowance. Otherwise IDs already evicted earlier in this Overview
+      // session can occupy the leading slots and prevent retained IDs later
+      // in the order from using newly available capacity. Running projected
+      // apps remain eligible even if they started after the visible snapshot.
+      const retainedVisibleIds = visibleSuggestionIds;
+      const visibleCandidates = hidden || retainedVisibleIds === null
+        ? candidates
+        : candidates.filter((app) => displayed.has(app.get_id()) || retainedVisibleIds.has(app.get_id()));
       // A running app consumes a native slot whether projected or not.
       // Only non-running recommendations consume additional capacity.
-      let budget = candidates.length === 0 ? 0 : availableCount(actor, displayed.size, candidates.length);
-      const capacitySuggestions = candidates.filter((app) => {
+      let budget = visibleCandidates.length === 0
+        ? 0 : availableCount(actor, displayed.size, visibleCandidates.length);
+      const capacitySuggestions = visibleCandidates.filter((app) => {
         if (displayed.has(app.get_id())) return true;
         if (budget === 0) return false;
         budget -= 1;
