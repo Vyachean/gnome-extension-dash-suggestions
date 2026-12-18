@@ -11,6 +11,7 @@ import {ACTIVE, assert, required, iconEntries, extensionSettings, extension, ope
 
 const directory = required(GLib.getenv('DASH_SCREENSHOT_DIR'), 'DASH_SCREENSHOT_DIR is required');
 const desktop = Gio.Settings.new('org.gnome.desktop.interface');
+const originalColorScheme = desktop.get_string('color-scheme');
 const usage = Shell.AppUsage.get_default();
 const appSystem = Shell.AppSystem.get_default();
 const UUID = 'dash-suggestions@vyachean.github.io';
@@ -58,7 +59,7 @@ async function saveDash(name: string): Promise<void> {
     print('DASH_SCREENSHOT_CAPTURED ' + name + ' ' + bounds.width + 'x' + bounds.height);
 }
 
-async function savePreferences(): Promise<void> {
+async function savePreferences(name: string): Promise<void> {
     let rect: ReturnType<Meta.Window['get_frame_rect']> | null = null;
     for (let attempt = 0; attempt < 100; attempt++) {
         const preferencesWindow = global.get_window_actors().map(candidate => candidate.meta_window)
@@ -75,13 +76,13 @@ async function savePreferences(): Promise<void> {
         await Scripting.sleep(100);
     }
     const frame = required(rect, 'Packaged GTK preferences window did not map with a capturable frame');
-    const file = Gio.File.new_for_path(GLib.build_filenamev([directory, 'preferences.png']));
+    const file = Gio.File.new_for_path(GLib.build_filenamev([directory, name]));
     const stream = file.replace(null, false, Gio.FileCreateFlags.REPLACE_DESTINATION, null);
     await Shell.Screenshot.new().screenshot_area(frame.x, frame.y, frame.width, frame.height, stream);
     if (!stream.close(null)) throw new Error('Could not close preferences screenshot stream');
     assert(file.query_info('standard::size', Gio.FileQueryInfoFlags.NONE, null).get_size() > 4096,
         'Preferences capture is empty');
-    print('DASH_SCREENSHOT_CAPTURED preferences.png ' + frame.width + 'x' + frame.height);
+    print('DASH_SCREENSHOT_CAPTURED ' + name + ' ' + frame.width + 'x' + frame.height);
 }
 
 export async function run(): Promise<void> {
@@ -111,44 +112,40 @@ export async function run(): Promise<void> {
         global.settings.set_strv('favorite-apps', [required(ids[0], 'Missing pinned fixture id')]);
         Main.extensionManager.enableExtension(UUID);
         await waitFor(() => Number(Main.extensionManager.lookup(UUID)?.state) === ACTIVE, 'extension activation');
-        for (const scheme of ['default', 'prefer-dark']) {
-            desktop.set_string('color-scheme', scheme);
-            // These awaits advance a stateful UI scenario in order.
+        desktop.set_string('color-scheme', 'default');
+        await Scripting.sleep(500);
+        Main.overview.show();
+        await waitFor(() => Main.overview.visible && !Main.overview.animationInProgress, 'Overview');
+        await waitFor(() => iconEntries().length === 4, 'recommendation Dash icons');
+        await saveStage('overview.png');
+        await saveDash('dash.png');
+        const recommended = required(iconEntries().find(entry => entry.id === ids[1]), 'Missing recommended menu fixture');
+        const menu = openMenu(recommended.icon);
+        assert(neverRecommendAction(menu).label.text === 'Never recommend', 'Native exclusion menu action missing');
+        await Scripting.sleep(300);
+        await saveStage('context-menu.png');
+        menu.close();
+        Main.overview.hide();
+        desktop.set_string('color-scheme', originalColorScheme);
+        await waitFor(() => !Main.overview.visible, 'Overview close');
+        for (const preference of [{scheme: 'default', name: 'preferences-light.png'},
+            {scheme: 'prefer-dark', name: 'preferences-dark.png'}]) {
+            desktop.set_string('color-scheme', preference.scheme);
             // oxlint-disable-next-line eslint/no-await-in-loop
-            await Scripting.sleep(500);
-            Main.overview.show();
-            // oxlint-disable-next-line eslint/no-await-in-loop
-            await waitFor(() => Main.overview.visible && !Main.overview.animationInProgress, 'Overview');
-            // oxlint-disable-next-line eslint/no-await-in-loop
-            await waitFor(() => iconEntries().length === 4, 'recommendation Dash icons');
-            // oxlint-disable-next-line eslint/no-await-in-loop
-            await saveStage('overview-' + (scheme === 'default' ? 'light' : 'dark') + '.png');
-            // oxlint-disable-next-line eslint/no-await-in-loop
-            await saveDash('dash-' + (scheme === 'default' ? 'light' : 'dark') + '.png');
-            if (scheme === 'default') {
-                const recommended = required(iconEntries().find(entry => entry.id === ids[1]), 'Missing recommended menu fixture');
-                const menu = openMenu(recommended.icon);
-                assert(neverRecommendAction(menu).label.text === 'Never recommend', 'Native exclusion menu action missing');
+            await Scripting.sleep(300);
+            const preferences = Gio.Subprocess.new(['gjs', '-m', '/opt/dash-test/prefs-capture.js', required(ext.dir.get_path(), 'Extension path unavailable')],
+                Gio.SubprocessFlags.NONE);
+            try {
                 // oxlint-disable-next-line eslint/no-await-in-loop
-                await Scripting.sleep(300);
-                // oxlint-disable-next-line eslint/no-await-in-loop
-                await saveStage('context-menu.png');
-                menu.close();
+                await savePreferences(preference.name);
+            } finally {
+                preferences.force_exit();
             }
-            Main.overview.hide();
-            // oxlint-disable-next-line eslint/no-await-in-loop
-            await waitFor(() => !Main.overview.visible, 'Overview close');
-        }
-        const preferences = Gio.Subprocess.new(['gjs', '-m', '/opt/dash-test/prefs-capture.js', required(ext.dir.get_path(), 'Extension path unavailable')],
-            Gio.SubprocessFlags.NONE);
-        try {
-            await savePreferences();
-        } finally {
-            preferences.force_exit();
         }
         print('DASH_SCREENSHOT_SHELL_OK');
     } finally {
         Main.overview.hide();
+        desktop.set_string('color-scheme', originalColorScheme);
         Main.extensionManager.disableExtension(UUID);
         usage.get_most_used = originalUsage;
         global.settings.set_strv('favorite-apps', originalFavorites);

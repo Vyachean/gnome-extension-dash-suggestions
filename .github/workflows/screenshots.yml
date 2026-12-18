@@ -20,7 +20,7 @@ concurrency:
 jobs:
   capture:
     runs-on: ubuntu-26.04
-    timeout-minutes: 35
+    timeout-minutes: 25
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -32,9 +32,10 @@ jobs:
           cache: npm
       - name: Install gettext tools
         run: sudo apt-get update && sudo apt-get install -y gettext
-      - name: Run package and existing CI checks
-        run: npm ci --ignore-scripts && npm run check
+      - name: Build packaged extension and Shell capture scripts
+        run: npm ci --ignore-scripts && npm run package && npm run build:shell-tests
       - name: Capture and compare two GNOME 51 runs
+        timeout-minutes: 15
         env:
           SCREENSHOT_REUSE_BUILD: '1'
           SCREENSHOT_OUTPUT_DIR: ${{ runner.temp }}/screenshots
