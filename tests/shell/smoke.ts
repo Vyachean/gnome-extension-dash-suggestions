@@ -259,6 +259,7 @@ async function checkNotificationDbusDelivery(): Promise<void> {
     const gtkName = 'org.gtk.Notifications';
     const gtkPath = '/org/gtk/Notifications';
     const gtkInterface = 'org.gtk.Notifications';
+    const gtkAppId = 'org.example.dash-test-beta';
     const fdoHints = {
         'desktop-entry': new GLib.Variant('s', 'dash-test-alpha'),
         urgency: new GLib.Variant('y', 1),
@@ -276,7 +277,7 @@ async function checkNotificationDbusDelivery(): Promise<void> {
     let fdoNotificationId = 0;
     try {
         await callSession(gtkName, gtkPath, gtkInterface, 'AddNotification',
-            new GLib.Variant('(ssa{sv})', ['dash-test-beta', gtkId, gtkData]), null);
+            new GLib.Variant('(ssa{sv})', [gtkAppId, gtkId, gtkData]), null);
         const fdoReply = (await fdoId).deepUnpack();
         if (!Array.isArray(fdoReply) || typeof fdoReply[0] !== 'number')
             throw new Error('invalid FDO Notify reply');
@@ -318,7 +319,7 @@ async function checkNotificationDbusDelivery(): Promise<void> {
             sameSenderConnection: Gio.DBus.session.get_unique_name(),
         };
         assert(report.fdo.appId === 'dash-test-alpha.desktop', 'FDO desktop-entry did not resolve app');
-        assert(report.gtk.appId === 'dash-test-beta.desktop', 'GTK app_id did not resolve app');
+        assert(report.gtk.appId === gtkAppId + '.desktop', 'GTK app_id did not resolve installed fixture app');
         assert(report.fdo.notificationTitle === 'Synthetic FDO title' && report.fdo.body === 'Synthetic FDO body',
             'FDO title/body not retained');
         assert(report.gtk.notificationTitle === 'Synthetic GTK title' && report.gtk.body === 'Synthetic GTK body',
@@ -329,7 +330,11 @@ async function checkNotificationDbusDelivery(): Promise<void> {
             await callSession(fdoName, fdoPath, fdoInterface, 'CloseNotification',
                 new GLib.Variant('(u)', [fdoNotificationId]), null);
         await callSession(gtkName, gtkPath, gtkInterface, 'RemoveNotification',
-            new GLib.Variant('(ss)', ['dash-test-beta', gtkId]), null);
+            new GLib.Variant('(ss)', [gtkAppId, gtkId]), null);
+        await until(() => !Main.messageTray.getSources().filter(isProbeSource)
+            .some(source => source.notifications.some(notification =>
+                notification.title === 'Synthetic FDO title' || notification.title === 'Synthetic GTK title')),
+        'synthetic D-Bus notifications cleaned up');
     }
 }
 
