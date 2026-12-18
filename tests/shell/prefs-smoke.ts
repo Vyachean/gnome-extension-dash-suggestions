@@ -86,9 +86,30 @@ learn.active = true;
 settle();
 assert(settings.get_boolean('learn-usage'), 'learning opt-in');
 const generation = settings.get_uint('history-reset-generation');
+const optOutObservations: Array<[boolean, number]> = [];
+// Read through the original settings instance while the UI applies its
+// separate delayed instance, proving both instances observe one backend.
+const observeOptOut = () => optOutObservations.push([settings.get_boolean('learn-usage'), settings.get_uint('history-reset-generation')]);
+settings.connect('changed::learn-usage', observeOptOut);
+settings.connect('changed::history-reset-generation', observeOptOut);
 learn.active = false;
 settle();
 assert(!settings.get_boolean('learn-usage') && settings.get_uint('history-reset-generation') !== generation, 'learning opt-out invalidation');
+assert(optOutObservations.length > 0 && optOutObservations.every(([enabled, resetGeneration]) => !enabled && resetGeneration !== generation), 'source settings observes delayed opt-out atomically on the shared backend');
+const generationAfterOptOut = settings.get_uint('history-reset-generation');
+learn.active = true;
+learn.active = false;
+settle();
+assert(!settings.get_boolean('learn-usage') && settings.get_uint('history-reset-generation') !== generationAfterOptOut, 'rapid opt-in then opt-out ends with invalidated history');
+const secondWindow = new Adw.PreferencesWindow();
+fillPreferences(secondWindow, settings, t);
+secondWindow.present();
+settle();
+const secondLearn = required([...walk(secondWindow)].find((widget): widget is Adw.SwitchRow => widget instanceof Adw.SwitchRow && widget.title === t('Learn from app usage')), 'second learning row');
+assert(!secondLearn.active, 'second preferences window starts synchronized');
+settings.set_boolean('learn-usage', true);
+settle();
+assert(learn.active && secondLearn.active, 'external learning setting synchronizes across preferences windows');
 for (const [title, key] of [['Time and weekday', 'use-time-context'], ['Application context', 'use-app-context'], ['Consider notifications', 'use-notifications']] as const) {
     const toggle = row(title, Adw.SwitchRow);
     const before = settings.get_boolean(key);
@@ -117,6 +138,73 @@ assert(external.active && !excluded.active, 'new missing exclusion appears witho
 external.active = false;
 settle();
 assert(settings.get_strv('excluded-apps').length === 0, 'remove externally added missing exclusion');
+secondWindow.close();
 window.close();
+settle();
+settings.set_boolean('learn-usage', false);
+settle();
+assert(learn.active && secondLearn.active, 'closed preferences windows disconnect settings handlers');
+// Inject failures through a factory for the actual delayed transaction. The
+// factory keeps a real Gio.Settings object and wraps only its instance methods;
+// no global Gio.Settings prototype is changed.
+settings.set_boolean('learn-usage', true);
+const failureWindow = new Adw.PreferencesWindow();
+const setterCalls = {learn: 0, generation: 0, clear: 0};
+let delayedFactoryCalls = 0;
+let delayedMatchesSourceSchemaAndPath = false;
+fillPreferences(failureWindow, settings, t, {
+    createDelayedSettings: source => {
+        delayedFactoryCalls++;
+        const delayed = new Gio.Settings({settings_schema: source.settings_schema, path: source.path});
+        delayedMatchesSourceSchemaAndPath = delayed.settings_schema.get_id() === source.settings_schema.get_id() &&
+            delayed.path === source.path;
+        delayed.delay();
+        return {
+            set_boolean: (key, value) => {
+                if (key === 'learn-usage') {
+                    setterCalls.learn++;
+                    delayed.set_boolean(key, value);
+                    return false;
+                }
+                return delayed.set_boolean(key, value);
+            },
+            set_uint: (key, value) => {
+                if (key === 'history-reset-generation') {
+                    setterCalls.generation++;
+                    delayed.set_uint(key, value);
+                    return false;
+                }
+                return delayed.set_uint(key, value);
+            },
+            apply: () => delayed.apply(),
+            revert: () => delayed.revert(),
+        };
+    },
+    setUint: (key, _value, write) => {
+        if (key === 'history-reset-generation') {
+            setterCalls.clear++;
+            return false;
+        }
+        return write();
+    },
+});
+failureWindow.present();
+settle();
+const failedLearn = required([...walk(failureWindow)].find((widget): widget is Adw.SwitchRow => widget instanceof Adw.SwitchRow && widget.title === t('Learn from app usage')), 'failure test learning row');
+const failureGeneration = settings.get_uint('history-reset-generation');
+failedLearn.active = false;
+settle();
+assert(setterCalls.learn === 1 && setterCalls.generation === 1, 'opt-out failure injection reaches both staged setters');
+assert(delayedFactoryCalls === 1, 'failure injection uses the private delayed settings transaction');
+assert(delayedMatchesSourceSchemaAndPath, 'delayed transaction uses the source settings schema id and path');
+assert(failedLearn.active && failedLearn.subtitle === t('Could not update learning privacy settings. Check that the settings are writable and try again.'), 'learning write failure restores switch and reports localized error');
+assert(settings.get_boolean('learn-usage') && settings.get_uint('history-reset-generation') === failureGeneration, 'failed staged opt-out reverts both settings');
+const failedReset = required([...walk(failureWindow)].find((widget): widget is Adw.ActionRow => widget instanceof Adw.ActionRow && widget.title === t('Clear learned history')), 'failure test clear row');
+const failedButton = required([...walk(failedReset)].find((widget): widget is Gtk.Button => widget instanceof Gtk.Button && widget.label === t('Clear')), 'failure test reset button');
+failedButton.emit('clicked');
+assert(setterCalls.clear === 1, 'Clear failure injection reaches its setter');
+assert(settings.get_uint('history-reset-generation') === failureGeneration, 'failed Clear leaves history generation unchanged');
+assert(failedReset.subtitle === t('Could not clear learned history. Check that the settings are writable and try again.'), 'clear write failure reports localized error');
+failureWindow.close();
 settle();
 print(translated ? 'DASH_SUGGESTIONS_TRANSLATION_OK' : 'DASH_SUGGESTIONS_PREFS_OK');
