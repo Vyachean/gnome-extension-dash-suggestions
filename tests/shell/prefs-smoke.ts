@@ -73,6 +73,20 @@ learn.active = false;
 settle();
 assert(!settings.get_boolean('learn-usage') && settings.get_uint('history-reset-generation') !== generation, 'learning opt-out invalidation');
 assert(optOutObservations.length > 0 && optOutObservations.every(([enabled, resetGeneration]) => !enabled && resetGeneration !== generation), 'opt-out publishes both privacy settings atomically');
+const generationAfterOptOut = settings.get_uint('history-reset-generation');
+learn.active = true;
+learn.active = false;
+settle();
+assert(!settings.get_boolean('learn-usage') && settings.get_uint('history-reset-generation') !== generationAfterOptOut, 'rapid opt-in then opt-out ends with invalidated history');
+const secondWindow = new Adw.PreferencesWindow();
+fillPreferences(secondWindow, settings, t);
+secondWindow.present();
+settle();
+const secondLearn = required([...walk(secondWindow)].find((widget): widget is Adw.SwitchRow => widget instanceof Adw.SwitchRow && widget.title === t('Learn from app usage')), 'second learning row');
+assert(!secondLearn.active, 'second preferences window starts synchronized');
+settings.set_boolean('learn-usage', true);
+settle();
+assert(learn.active && secondLearn.active, 'external learning setting synchronizes across preferences windows');
 for (const [title, key] of [['Time and weekday', 'use-time-context'], ['Application context', 'use-app-context'], ['Consider notifications', 'use-notifications']] as const) {
     const toggle = row(title, Adw.SwitchRow);
     const before = settings.get_boolean(key);
@@ -101,6 +115,55 @@ assert(external.active && !excluded.active, 'new missing exclusion appears witho
 external.active = false;
 settle();
 assert(settings.get_strv('excluded-apps').length === 0, 'remove externally added missing exclusion');
+secondWindow.close();
 window.close();
+settle();
+settings.set_boolean('learn-usage', false);
+settle();
+assert(learn.active && secondLearn.active, 'closed preferences windows disconnect settings handlers');
+// Exercise UI failures with a settings facade that simulates lockdown. GSettings
+// has no public API to make a memory-backend key non-writable.
+const failureWindow = new Adw.PreferencesWindow();
+settings.set_boolean('learn-usage', true);
+class LockedSettings extends Gio.Settings {
+    override is_writable(key: string): boolean {
+        return key === 'recommendation-count' || key === 'use-time-context' || key === 'use-app-context' || key === 'use-notifications' || key === 'excluded-apps';
+    }
+}
+const lockedSettings = new LockedSettings({settings_schema: settings.settings_schema, path: settings.path});
+fillPreferences(failureWindow, lockedSettings, t);
+failureWindow.present();
+settle();
+const failedLearn = required([...walk(failureWindow)].find((widget): widget is Adw.SwitchRow => widget instanceof Adw.SwitchRow && widget.title === t('Learn from app usage')), 'failure test learning row');
+failedLearn.active = false;
+settle();
+assert(failedLearn.active && failedLearn.subtitle === t('Could not update learning privacy settings. Check that the settings are writable and try again.'), 'learning write failure restores switch and reports localized error');
+const failedReset = required([...walk(failureWindow)].find((widget): widget is Adw.ActionRow => widget instanceof Adw.ActionRow && widget.title === t('Clear learned history')), 'failure test clear row');
+const failedButton = required([...walk(failedReset)].find((widget): widget is Gtk.Button => widget instanceof Gtk.Button && widget.label === t('Clear')), 'failure test reset button');
+failedButton.emit('clicked');
+assert(failedReset.subtitle === t('Could not clear learned history. Check that the settings are writable and try again.'), 'clear write failure reports localized error');
+failureWindow.close();
+settle();
+class FailedSetterSettings extends Gio.Settings {
+    override set_boolean(key: string, value: boolean): boolean {
+        return key === 'learn-usage' ? false : super.set_boolean(key, value);
+    }
+    override set_uint(key: string, value: number): boolean {
+        return key === 'history-reset-generation' ? false : super.set_uint(key, value);
+    }
+}
+settings.set_boolean('learn-usage', false);
+const failedSetterWindow = new Adw.PreferencesWindow();
+fillPreferences(failedSetterWindow, new FailedSetterSettings({settings_schema: settings.settings_schema, path: settings.path}), t);
+failedSetterWindow.present();
+settle();
+const failedSetterLearn = required([...walk(failedSetterWindow)].find((widget): widget is Adw.SwitchRow => widget instanceof Adw.SwitchRow && widget.title === t('Learn from app usage')), 'failed setter learning row');
+failedSetterLearn.active = true;
+settle();
+assert(!failedSetterLearn.active && failedSetterLearn.subtitle === t('Could not update learning privacy settings. Check that the settings are writable and try again.'), 'failed learning setter restores switch and reports localized error');
+const failedSetterReset = required([...walk(failedSetterWindow)].find((widget): widget is Adw.ActionRow => widget instanceof Adw.ActionRow && widget.title === t('Clear learned history')), 'failed setter clear row');
+required([...walk(failedSetterReset)].find((widget): widget is Gtk.Button => widget instanceof Gtk.Button && widget.label === t('Clear')), 'failed setter reset button').emit('clicked');
+assert(failedSetterReset.subtitle === t('Could not clear learned history. Check that the settings are writable and try again.'), 'failed clear setter reports localized error');
+failedSetterWindow.close();
 settle();
 print(translated ? 'DASH_SUGGESTIONS_TRANSLATION_OK' : 'DASH_SUGGESTIONS_PREFS_OK');

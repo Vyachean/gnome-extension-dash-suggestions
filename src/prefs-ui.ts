@@ -38,11 +38,12 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
     learn.active = settings.get_boolean("learn-usage");
     syncingLearn = false;
   };
-  settings.connect("changed::learn-usage", () => {
+  const settingsSignals: number[] = [];
+  settingsSignals.push(settings.connect("changed::learn-usage", () => {
     syncLearn();
     learn.subtitle = learnSubtitle;
-  });
-  settings.connect("writable-changed::learn-usage", () => { learn.sensitive = settings.is_writable("learn-usage"); });
+  }));
+  settingsSignals.push(settings.connect("writable-changed::learn-usage", () => { learn.sensitive = settings.is_writable("learn-usage"); }));
   learn.sensitive = settings.is_writable("learn-usage");
   learn.active = settings.get_boolean("learn-usage");
   learn.connect("notify::active", () => {
@@ -68,6 +69,8 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
       reportLearnFailure();
       return;
     }
+    // apply() has no result: success here means the request was staged and
+    // submitted, not that the backend durably stored it.
     privacySettings.apply();
   });
   privacy.add(learn);
@@ -109,8 +112,17 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
   const exclusions = exclusionsPage(settings, _);
   window.add(exclusions.page);
   window.search_enabled = true;
-  window.connect("close-request", () => {
+  let disposed = false;
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    for (const signal of settingsSignals) settings.disconnect(signal);
+    privacySettings.revert();
     exclusions.dispose();
+  };
+  window.connect("close-request", () => {
+    dispose();
     return false;
   });
+  window.connect("destroy", dispose);
 }
