@@ -34,6 +34,11 @@ function actorAllocation(value: unknown): number[] | null {
     return value instanceof Clutter.Actor
         ? [value.x, value.y, value.width, value.height] : null;
 }
+function bounds(actor: Clutter.Actor): number[] {
+    const [x, y] = actor.get_transformed_position();
+    const [width, height] = actor.get_transformed_size();
+    return [x, y, width, height];
+}
 async function nextOverview(predicate: () => boolean, message: string): Promise<void> {
     await commitOverview(predicate, message, until);
 }
@@ -100,11 +105,6 @@ function geometryReadinessDiagnostic(entries: ReturnType<typeof markerEntries>):
         const base = actorProperty(entry.icon, 'icon');
         const bin = actorProperty(base, '_iconBin');
         const artwork = actorProperty(base, 'icon');
-        const bounds = (actor: Clutter.Actor): number[] => {
-            const [x, y] = actor.get_transformed_position();
-            const [width, height] = actor.get_transformed_size();
-            return [x, y, width, height];
-        };
         return {
             id: entry.id,
             item: actorId(entry.item), icon: actorId(entry.icon), marker: actorId(entry.marker),
