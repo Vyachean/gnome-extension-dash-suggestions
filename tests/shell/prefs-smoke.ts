@@ -106,7 +106,6 @@ settle();
 const secondLearn = required([...walk(secondWindow)].find((widget): widget is Adw.SwitchRow => widget instanceof Adw.SwitchRow && widget.title === t('Learn from app usage')), 'second learning row');
 assert(!secondLearn.active, 'second preferences window starts synchronized');
 settings.set_boolean('learn-usage', true);
-const failureGeneration = settings.get_uint('history-reset-generation');
 settle();
 assert(learn.active && secondLearn.active, 'external learning setting synchronizes across preferences windows');
 for (const [title, key] of [['Time and weekday', 'use-time-context'], ['Application context', 'use-app-context'], ['Consider notifications', 'use-notifications']] as const) {
@@ -150,10 +149,12 @@ settings.set_boolean('learn-usage', true);
 const failureWindow = new Adw.PreferencesWindow();
 const setterCalls = {learn: 0, generation: 0, clear: 0};
 let delayedFactoryCalls = 0;
+let delayedUsesSource = false;
 fillPreferences(failureWindow, settings, t, {
     createDelayedSettings: source => {
         delayedFactoryCalls++;
         const delayed = new Gio.Settings({settings_schema: source.settings_schema, path: source.path});
+        delayedUsesSource = delayed.settings_schema === source.settings_schema && delayed.path === source.path;
         delayed.delay();
         return {
             set_boolean: (key, value) => {
@@ -187,16 +188,19 @@ fillPreferences(failureWindow, settings, t, {
 failureWindow.present();
 settle();
 const failedLearn = required([...walk(failureWindow)].find((widget): widget is Adw.SwitchRow => widget instanceof Adw.SwitchRow && widget.title === t('Learn from app usage')), 'failure test learning row');
+const failureGeneration = settings.get_uint('history-reset-generation');
 failedLearn.active = false;
 settle();
 assert(setterCalls.learn === 1 && setterCalls.generation === 1, 'opt-out failure injection reaches both staged setters');
 assert(delayedFactoryCalls === 1, 'failure injection uses the private delayed settings transaction');
+assert(delayedUsesSource, 'delayed transaction uses the source settings schema and path');
 assert(failedLearn.active && failedLearn.subtitle === t('Could not update learning privacy settings. Check that the settings are writable and try again.'), 'learning write failure restores switch and reports localized error');
 assert(settings.get_boolean('learn-usage') && settings.get_uint('history-reset-generation') === failureGeneration, 'failed staged opt-out reverts both settings');
 const failedReset = required([...walk(failureWindow)].find((widget): widget is Adw.ActionRow => widget instanceof Adw.ActionRow && widget.title === t('Clear learned history')), 'failure test clear row');
 const failedButton = required([...walk(failedReset)].find((widget): widget is Gtk.Button => widget instanceof Gtk.Button && widget.label === t('Clear')), 'failure test reset button');
 failedButton.emit('clicked');
 assert(setterCalls.clear === 1, 'Clear failure injection reaches its setter');
+assert(settings.get_uint('history-reset-generation') === failureGeneration, 'failed Clear leaves history generation unchanged');
 assert(failedReset.subtitle === t('Could not clear learned history. Check that the settings are writable and try again.'), 'clear write failure reports localized error');
 failureWindow.close();
 settle();
