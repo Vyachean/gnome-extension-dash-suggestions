@@ -615,6 +615,13 @@ export async function run() {
                 // oxlint-disable-next-line eslint/no-await-in-loop
                 await until(() => equalIds(ids(), expected), 'projection after rapid lifecycle ' + pass);
             }
+            // Reopen before the hide animation settles. The queued hide work
+            // must not strand the controller in the hidden projection.
+            Main.overview.hide();
+            Main.overview.show();
+            await until(() => Main.overview.visible && !Main.overview.animationInProgress,
+                'overlapping hide/show settled');
+            await until(() => equalIds(ids(), expected), 'projection after overlapping hide/show');
             assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]),
                 'rapid lifecycle changed native favorites');
             const reenabledMenu = openMenu(iconFor(pinned));

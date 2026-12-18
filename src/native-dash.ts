@@ -481,6 +481,10 @@ export class NativeDashController<App extends Application> {
 
     const redisplay = (): void => {
       if (!active || destroyed || Main.overview.dash !== actor) return;
+      // Native deferred callbacks can outlive the queue hook and request a
+      // reconciliation from transition/allocation signal stacks. Keep the
+      // actor rebuild boundary guarded even when scheduling was bypassed.
+      if (Main.overview.animationInProgress) return;
       const hidden = !Main.overview.visible && !Main.overview.animationInProgress;
       const displayed = this.source.getDisplayed();
       const realIds = Object.keys(favorites.getFavoriteMap());
