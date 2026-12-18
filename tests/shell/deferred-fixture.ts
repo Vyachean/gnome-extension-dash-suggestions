@@ -28,9 +28,8 @@ export function queueRedisplay(): () => void {
     const actor = dash();
     const value: unknown = Reflect.get(actor, QUEUE);
     if (typeof value !== 'function') throw new Error('native Dash queue hook unavailable');
-    const nativeQueue: Function = value;
-    const callable: () => void = function (this: unknown): void {
-        Reflect.apply(nativeQueue, this ?? actor, []);
+    const callable: () => void = function (): void {
+        Reflect.apply(value, actor, []);
     };
     return callable;
 }
@@ -65,7 +64,9 @@ export function settings(): Gio.Settings {
     if (ext === null || typeof ext.stateObj !== 'object' || ext.stateObj === null ||
         !('getSettings' in ext.stateObj) || typeof ext.stateObj.getSettings !== 'function')
         throw new Error('extension settings unavailable');
-    const value: unknown = Reflect.apply(ext.stateObj.getSettings, ext.stateObj, []);
+    const getSettings: unknown = Reflect.get(ext.stateObj, 'getSettings');
+    if (typeof getSettings !== 'function') throw new Error('extension settings unavailable');
+    const value: unknown = Reflect.apply(getSettings, ext.stateObj, []);
     if (!(value instanceof Gio.Settings)) throw new Error('invalid extension settings');
     return value;
 }
@@ -76,9 +77,10 @@ interface Favorites {
 
 export function favorites(): Favorites {
     const value: unknown = AppFavorites.getAppFavorites();
-    if (typeof value !== 'object' || value === null || !('reload' in value) || typeof value.reload !== 'function')
+    if (typeof value !== 'object' || value === null)
         throw new Error('native favorites API unavailable');
-    const reload = value.reload;
+    const reload: unknown = Reflect.get(value, 'reload');
+    if (typeof reload !== 'function') throw new Error('native favorites API unavailable');
     const callableReload: (...args: never[]) => unknown = function (...args: never[]): unknown {
         return Reflect.apply(reload, value, args);
     };
@@ -93,6 +95,8 @@ export function favorites(): Favorites {
 export async function until(predicate: () => boolean, message: string): Promise<void> {
     for (let i = 0; i < 100; i++) {
         if (predicate()) return;
+        // Poll sequentially so the next predicate sees updated Shell state.
+        // oxlint-disable-next-line eslint/no-await-in-loop
         await Scripting.sleep(100);
     }
     throw new Error(message);

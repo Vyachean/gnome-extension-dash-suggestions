@@ -15,6 +15,21 @@ if (!Number.isFinite(ACTIVE)) throw new Error('GNOME 51 ACTIVE extension state u
 const extState = () => Number(Main.extensionManager.lookup(UUID)?.state);
 const expectedNative = [PINNED, 'dash-test-beta.desktop'];
 const projected = RECOMMENDATIONS.filter(id => !expectedNative.includes(id));
+type UsageMethod = typeof Shell.AppUsage.prototype.get_most_used;
+type PolicyMethod = ReturnType<typeof ParentalControls.getDefault>['shouldShowApp'];
+const recommendationSource: UsageMethod = function (this: unknown, ..._args: Parameters<UsageMethod>): ReturnType<UsageMethod> {
+    return RECOMMENDATIONS.map(id => {
+        const app = Shell.AppSystem.get_default().lookup_app(id);
+        if (app === null) throw new Error('missing lifecycle fixture app: ' + id);
+        return app;
+    });
+};
+const syntheticPolicy: PolicyMethod = function (this: unknown, ...args: Parameters<PolicyMethod>): ReturnType<PolicyMethod> {
+    const info = args[0];
+    const shouldShow = Reflect.get(info, 'should_show');
+    if (typeof shouldShow !== 'function') throw new Error('native app visibility API unavailable');
+    return Reflect.apply(shouldShow, info, []);
+};
 
 export const METRICS = {};
 
@@ -31,20 +46,8 @@ export async function run(): Promise<void> {
     const oldPrivacy = privacy.get_boolean('remember-app-usage');
     const usage = Shell.AppUsage.get_default();
     const parental = ParentalControls.getDefault();
-    const oldUsage = usage.get_most_used;
-    const oldPolicy = parental.shouldShowApp;
-    const syntheticUsage: typeof oldUsage = function (...args: Parameters<typeof oldUsage>): ReturnType<typeof oldUsage> {
-        const recommendationSource: typeof oldUsage = () => RECOMMENDATIONS.map(id => {
-            const app = Shell.AppSystem.get_default().lookup_app(id);
-            if (app === null) throw new Error('missing lifecycle fixture app: ' + id);
-            return app;
-        });
-        return Reflect.apply(recommendationSource, usage, args);
-    };
-    const syntheticPolicy: typeof oldPolicy = function (...args: Parameters<typeof oldPolicy>): ReturnType<typeof oldPolicy> {
-        const policy: typeof oldPolicy = info => info.should_show();
-        return Reflect.apply(policy, parental, args);
-    };
+    const oldUsage: typeof usage.get_most_used = Reflect.get(usage, 'get_most_used');
+    const oldPolicy: typeof parental.shouldShowApp = Reflect.get(parental, 'shouldShowApp');
     let initialScenario: Record<string, unknown> = {};
     let mappedScenario: Record<string, unknown> = {};
     let hiddenScenario: Record<string, unknown> = {};
@@ -78,7 +81,7 @@ export async function run(): Promise<void> {
         extensionSettings.set_strv('excluded-apps', []);
         extensionSettings.set_uint('recommendation-count', 3);
         privacy.set_boolean('remember-app-usage', true);
-        usage.get_most_used = syntheticUsage;
+        usage.get_most_used = recommendationSource;
         parental.shouldShowApp = syntheticPolicy;
         assert(Main.extensionManager.enableExtension(UUID), 'enable failed with native work pending');
         await until(() => extState() === ACTIVE, 'extension did not enable');
