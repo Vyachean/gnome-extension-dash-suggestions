@@ -184,16 +184,26 @@ class SuggestionMarkers {
   private updateItem(item: NativeItem): void {
     const mark = this.marks.get(item);
     if (mark === undefined) return;
-    const current: unknown = mark.iconBin !== null && "child" in mark.iconBin ? mark.iconBin.child : null;
-    const artwork = current instanceof Clutter.Actor ? current : null;
-    const visible = this.show();
-    if (!visible || artwork === null || !artwork.is_visible() || artwork.width <= 0 || artwork.height <= 0) {
+    if (!mark.iconBinState.alive) {
       if (mark.marker.visible) mark.marker.visible = false;
       return;
     }
-    const [stageX, stageY] = artwork.get_transformed_position();
-    const [width, height] = artwork.get_transformed_size();
-    if (!(width > 0 && height > 0)) {
+    const current: unknown = mark.iconBin !== null && "child" in mark.iconBin ? mark.iconBin.child : null;
+    const artwork = current instanceof Clutter.Actor ? current : null;
+    const visible = this.show();
+    const iconBin = mark.iconBin;
+    if (!visible || artwork === null || !artwork.is_visible() || iconBin === null || !iconBin.has_allocation() ||
+        !iconBin.is_mapped() || !iconBin.is_visible() || iconBin.width <= 0 || iconBin.height <= 0) {
+      if (mark.marker.visible) mark.marker.visible = false;
+      return;
+    }
+    // BaseIcon retains this bin allocation while replacing its child. The
+    // replacement child may not have a finite transformed size until a later
+    // allocation pass, while the bin already matches the rendered artwork box.
+    const [stageX, stageY] = iconBin.get_transformed_position();
+    const [width, height] = iconBin.get_transformed_size();
+    if (!(Number.isFinite(stageX) && Number.isFinite(stageY) && Number.isFinite(width) &&
+        Number.isFinite(height) && width > 0 && height > 0)) {
       if (mark.marker.visible) mark.marker.visible = false;
       return;
     }

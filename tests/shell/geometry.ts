@@ -41,9 +41,9 @@ async function nextOverview(predicate: () => boolean, message: string): Promise<
 function markerAtCorner(entry: ReturnType<typeof markerEntries>[number], corner: string): boolean {
     const {icon, item, marker} = entry;
     if (marker === undefined || !marker.visible) return false;
-    const artwork = actorProperty(actorProperty(icon, 'icon'), 'icon');
-    const [sx, sy] = artwork.get_transformed_position();
-    const [sw, sh] = artwork.get_transformed_size();
+    const bin = actorProperty(actorProperty(icon, 'icon'), '_iconBin');
+    const [sx, sy] = bin.get_transformed_position();
+    const [sw, sh] = bin.get_transformed_size();
     const [okA, ax, ay] = item.transform_stage_point(sx, sy);
     const [okB, bx, by] = item.transform_stage_point(sx + sw, sy + sh);
     if (!okA || !okB) return false;
@@ -56,9 +56,27 @@ function markerAtCorner(entry: ReturnType<typeof markerEntries>[number], corner:
 }
 
 function expectedMarkerSize(entry: ReturnType<typeof markerEntries>[number], percent: number): number {
-    const artwork = actorProperty(actorProperty(entry.icon, 'icon'), 'icon');
-    const [width, height] = artwork.get_transformed_size();
+    const bin = actorProperty(actorProperty(entry.icon, 'icon'), '_iconBin');
+    const [width, height] = bin.get_transformed_size();
     return Math.max(8, Math.min(20, Math.min(width, height) * percent / 100));
+}
+
+function assertBinMatchesArtwork(entry: ReturnType<typeof markerEntries>[number]): void {
+    const base = actorProperty(entry.icon, 'icon');
+    const bin = actorProperty(base, '_iconBin');
+    const artwork = actorProperty(base, 'icon');
+    assert(bin.has_allocation() && bin.is_mapped(), 'icon bin is not allocated and mapped');
+    const [bx, by] = bin.get_transformed_position();
+    const [bw, bh] = bin.get_transformed_size();
+    const [ax, ay] = artwork.get_transformed_position();
+    const [aw, ah] = artwork.get_transformed_size();
+    // A replacement can be visible before Clutter has finalized its transform.
+    // In that interval the allocated bin remains the stable geometry source.
+    if (![ax, ay, aw, ah].every(Number.isFinite)) return;
+    assert([bx, by, bw, bh].every(Number.isFinite), 'icon bin transform is non-finite');
+    assert(Math.abs(bx - ax) <= 1 && Math.abs(by - ay) <= 1 &&
+        Math.abs(bw - aw) <= 1 && Math.abs(bh - ah) <= 1,
+    'icon bin bounds differ from artwork bounds');
 }
 
 export async function run() {
@@ -132,10 +150,12 @@ export async function run() {
         for (const {id, icon, item, marker} of markerEntries()) {
             assert((marker !== undefined) === candidates.includes(id), 'incorrect marker at small icon size');
             if (marker === undefined) continue;
+            const measured = required(markerEntries().find(entry => entry.id === id), 'missing marker geometry entry');
+            assertBinMatchesArtwork(measured);
             const base = actorProperty(icon, 'icon');
-            const artwork = actorProperty(base, 'icon');
-            const [artX, artY] = artwork.get_transformed_position();
-            const [artW, artH] = artwork.get_transformed_size();
+            const bin = actorProperty(base, '_iconBin');
+            const [artX, artY] = bin.get_transformed_position();
+            const [artW, artH] = bin.get_transformed_size();
             const [ok, localX, localY] = item.transform_stage_point(artX, artY);
             const [okRight, localRight, localBottom] = item.transform_stage_point(artX + artW, artY + artH);
             assert(ok && okRight, 'cannot map artwork bounds into item coordinates');
@@ -156,6 +176,7 @@ export async function run() {
         assert(threeIds.length === pinned.length + 3 && pinned.every((id, i) => threeIds[i] === id),
             'incorrect current three-item Dash IDs');
         const markerTargets = markerEntries().filter(entry => entry.marker !== undefined && threeIds.includes(entry.id));
+        for (const entry of markerTargets) assertBinMatchesArtwork(entry);
         const threeIconGeometry = iconEntries().map(({id, icon}) => {
             const {left, width} = textureGeometry(icon);
             return {id, left, width, right: left + width};
@@ -233,9 +254,11 @@ export async function run() {
                 current.marker !== oldMarker || !oldMarker.visible) return false;
             const artwork = actorProperty(current.icon, 'icon');
             if (actorProperty(artwork, 'icon') !== replacementArtwork) return false;
-            const [sx, sy] = replacementArtwork.get_transformed_position();
-            const [sw, sh] = replacementArtwork.get_transformed_size();
-            if (!(sw > 0 && sh > 0)) return false;
+            const bin = actorProperty(artwork, '_iconBin');
+            if (!bin.has_allocation() || !bin.is_mapped()) return false;
+            const [sx, sy] = bin.get_transformed_position();
+            const [sw, sh] = bin.get_transformed_size();
+            if (![sx, sy, sw, sh].every(Number.isFinite) || !(sw > 0 && sh > 0)) return false;
             const [okA, ax, ay] = current.item.transform_stage_point(sx, sy);
             const [okB, bx, by] = current.item.transform_stage_point(sx + sw, sy + sh);
             if (!okA || !okB) return false;
@@ -259,24 +282,49 @@ export async function run() {
             let actual: number[] | null = null;
             let expected: number[] | null = null;
             let artworkAllocation: number[] | null = null;
+            let artworkTransform: number[] | null = null;
             let artworkVisible: boolean | null = null;
+            let artworkHasAllocation: boolean | null = null;
+            let artworkMapped: boolean | null = null;
+            let artworkTransformFinite: boolean | null = null;
+            let binAllocation: number[] | null = null;
+            let binTransform: number[] | null = null;
+            let binHasAllocation: boolean | null = null;
+            let binMapped: boolean | null = null;
+            let binTransformFinite: boolean | null = null;
             if (replacementArtwork instanceof Clutter.Actor) {
                 const [sx, sy] = replacementArtwork.get_transformed_position();
                 const [sw, sh] = replacementArtwork.get_transformed_size();
                 artworkAllocation = [replacementArtwork.x, replacementArtwork.y,
                     replacementArtwork.width, replacementArtwork.height, sw, sh];
+                artworkTransform = [sx, sy, sw, sh];
+                artworkTransformFinite = [sx, sy, sw, sh].every(Number.isFinite);
                 artworkVisible = replacementArtwork.is_visible();
-                if (current?.item !== undefined && currentMarker instanceof Clutter.Actor) {
-                    const [okA, ax, ay] = current.item.transform_stage_point(sx, sy);
-                    const [okB, bx, by] = current.item.transform_stage_point(sx + sw, sy + sh);
+                artworkHasAllocation = replacementArtwork.has_allocation();
+                artworkMapped = replacementArtwork.is_mapped();
+                if (iconBin instanceof Clutter.Actor) {
+                    const [bx, by] = iconBin.get_transformed_position();
+                    const [bw, bh] = iconBin.get_transformed_size();
+                    binAllocation = [iconBin.x, iconBin.y, iconBin.width, iconBin.height];
+                    binTransform = [bx, by, bw, bh];
+                    binTransformFinite = [bx, by, bw, bh].every(Number.isFinite);
+                    binHasAllocation = iconBin.has_allocation();
+                    binMapped = iconBin.is_mapped();
+                }
+                if (iconBin instanceof Clutter.Actor && current?.item !== undefined && currentMarker instanceof Clutter.Actor) {
+                    const [bx, by] = iconBin.get_transformed_position();
+                    const [bw, bh] = iconBin.get_transformed_size();
+                    const [okA] = current.item.transform_stage_point(bx, by);
+                    const [okB, right, bottom] = current.item.transform_stage_point(bx + bw, by + bh);
+                    const [okOrigin, binX, binY] = current.item.transform_stage_point(bx, by);
                     const [mx, my] = currentMarker.get_position();
                     const [mw, mh] = currentMarker.get_size();
                     actual = [mx, my];
-                    if (okA && okB) {
+                    if (okA && okB && okOrigin) {
                         const inset = Math.max(1, Math.round(mw * 0.12));
                         const corner = settings.get_string('marker-position');
-                        expected = [corner.endsWith('right') ? bx - mw - inset : ax + inset,
-                            corner.startsWith('bottom') ? by - mh - inset : ay + inset];
+                        expected = [corner.endsWith('right') ? right - mw - inset : binX + inset,
+                            corner.startsWith('bottom') ? bottom - mh - inset : binY + inset];
                     }
                 }
             }
@@ -289,15 +337,21 @@ export async function run() {
                 visible: {replacementArtwork: artworkVisible,
                     marker: currentMarker instanceof Clutter.Actor ? currentMarker.visible : null},
                 allocation: {artwork: artworkAllocation, item: actorAllocation(currentItem),
-                    icon: actorAllocation(currentIcon), marker: actorAllocation(currentMarker)}, actual, expected,
+                    icon: actorAllocation(currentIcon), marker: actorAllocation(currentMarker), bin: binAllocation},
+                hasAllocation: {artwork: artworkHasAllocation, bin: binHasAllocation},
+                mapped: {artwork: artworkMapped, bin: binMapped},
+                transformFinite: {artwork: artworkTransformFinite, bin: binTransformFinite},
+                transformed: {artwork: artworkTransform, bin: binTransform}, actual, expected,
                 bin: actorId(iconBin), binChild: actorId(binChild),
             }));
         });
         const currentTarget = required(markerEntries().find(entry => entry.id === replacementTarget.id),
             'replacement recommendation disappeared');
-        const currentArtwork = actorProperty(actorProperty(currentTarget.icon, 'icon'), 'icon');
-        const [sx, sy] = currentArtwork.get_transformed_position();
-        const [sw, sh] = currentArtwork.get_transformed_size();
+        assertBinMatchesArtwork(currentTarget);
+        const currentBin = actorProperty(actorProperty(currentTarget.icon, 'icon'), '_iconBin');
+        assert(currentBin.has_allocation() && currentBin.is_mapped(), 'replacement bin is not allocated and mapped');
+        const [sx, sy] = currentBin.get_transformed_position();
+        const [sw, sh] = currentBin.get_transformed_size();
         const [okA, ax, ay] = currentTarget.item.transform_stage_point(sx, sy);
         const [okB, bx, by] = currentTarget.item.transform_stage_point(sx + sw, sy + sh);
         assert(okA && okB, 'replacement artwork conversion failed');
