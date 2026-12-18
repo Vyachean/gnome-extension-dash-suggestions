@@ -76,6 +76,13 @@ function expectedMarkerSize(entry: ReturnType<typeof markerEntries>[number], per
     return Math.max(8, Math.min(20, Math.min(width, height) * percent / 100));
 }
 
+function overhead(button: St.Widget, texture: Clutter.Actor): number {
+    if (texture instanceof St.Widget) texture.ensure_style();
+    const [, , textureWidth] = texture.get_preferred_size();
+    const [, , buttonWidth] = button.get_preferred_size();
+    return Math.max(0, buttonWidth - textureWidth);
+}
+
 function assertBinMatchesArtwork(entry: ReturnType<typeof markerEntries>[number]): void {
     const base = actorProperty(entry.icon, 'icon');
     const bin = actorProperty(base, '_iconBin');
@@ -236,12 +243,6 @@ export async function run() {
         assert(typeof originalMaxWidth === 'number' && originalMaxWidth > 0, 'missing native Dash width');
         const theme = dash.get_theme_node();
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const overhead = (button: St.Widget, texture: Clutter.Actor): number => {
-            if (texture instanceof St.Widget) texture.ensure_style();
-            const [, , textureWidth] = texture.get_preferred_size();
-            const [, , buttonWidth] = button.get_preferred_size();
-            return Math.max(0, buttonWidth - textureWidth);
-        };
         let padding = overhead(dash.showAppsButton, dash.showAppsButton.child);
         for (const {icon} of iconEntries()) {
             const texture = actorProperty(icon, 'icon');
