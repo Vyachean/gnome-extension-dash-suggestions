@@ -376,8 +376,12 @@ async function checkLearningToDash(settings: Gio.Settings, usageReads: () => num
 }
 
 export async function run() {
+    print('DASH_TEST_STAGE smoke-script-start');
+    print('DASH_TEST_STAGE initial-extension-activation-wait');
     await until(() => state() === ACTIVE, 'initial extension activation');
+    print('DASH_TEST_STAGE initial-extension-activation-ready');
     await toggle(false);
+    print('DASH_TEST_STAGE initial-extension-disabled');
     print('DASH_TEST_STAGE storage');
     await checkStorage();
     print('DASH_TEST_STAGE focus');
