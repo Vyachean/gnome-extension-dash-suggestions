@@ -22,3 +22,11 @@ timeout --kill-after=10s 150s dbus-run-session -- gnome-shell-test-tool --headle
 
 printf '%s\n' 'DASH_TEST_STAGE geometry'
 timeout --kill-after=10s 60s dbus-run-session -- gnome-shell-test-tool --headless --disable-animations --wrap /opt/dash-test/small-monitor.sh --extension "$archive" /opt/dash-test/geometry.js
+
+if [[ "${DASH_SCREENSHOT_CAPTURE:-0}" == 1 ]]; then
+  output="${DASH_SCREENSHOT_DIR:?DASH_SCREENSHOT_DIR is required for capture}"
+  mkdir -p "$output"
+  printf '%s\n' 'DASH_TEST_STAGE screenshots'
+  timeout --kill-after=10s 90s dbus-run-session -- env DASH_SCREENSHOT_DIR="$output" \
+    gnome-shell-test-tool --headless --disable-animations --extension "$archive" /opt/dash-test/capture.js
+fi

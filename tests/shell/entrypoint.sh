@@ -6,11 +6,19 @@ set -euo pipefail
 # Keep them outside the reusable system image. Install only inside this
 # disposable container, never modify the checkout or mounted artifact.
 install -d -m 0755 /opt/dash-test
-install -m 0644 /test-build/{prefs-smoke,geometry,performance,native-fixture,smoke,learning-window}.js /opt/dash-test/
+install -m 0644 /test-build/{prefs-smoke,geometry,performance,native-fixture,smoke,learning-window,capture,prefs-capture}.js /opt/dash-test/
 install -m 0755 /test-source/{small-monitor,run}.sh /opt/dash-test/
 mkdir -p /usr/share/applications
 for name in pinned alpha beta gamma delta hidden; do
-  printf '[Desktop Entry]\nType=Application\nName=Dash Test %s\nExec=/usr/bin/true\nIcon=application-x-executable\nTerminal=false\n' "$name" > "/usr/share/applications/dash-test-$name.desktop"
+  title="Dash Test $name"
+  icon=application-x-executable
+  case "$name" in
+    pinned) title='Files'; icon=system-file-manager ;;
+    alpha) title='Text Editor'; icon=accessories-text-editor ;;
+    beta) title='Calculator'; icon=accessories-calculator ;;
+    gamma) title='Calendar'; icon=x-office-calendar ;;
+  esac
+  printf '[Desktop Entry]\nType=Application\nName=%s\nExec=/usr/bin/true\nIcon=%s\nTerminal=false\n' "$title" "$icon" > "/usr/share/applications/dash-test-$name.desktop"
 done
 printf 'NoDisplay=true\n' >> /usr/share/applications/dash-test-hidden.desktop
 sed -i 's|^Exec=.*|Exec=/usr/bin/touch /run/user/1000/dash-test-launch|' /usr/share/applications/dash-test-alpha.desktop

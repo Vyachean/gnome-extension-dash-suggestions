@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
+name: Demonstration screenshots
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/shell/**'
+      - 'scripts/capture-screenshots.sh'
+      - 'scripts/validate-screenshot.py'
+      - '.github/workflows/screenshots.yml'
+      - 'package.json'
+      - 'package-lock.json'
+permissions:
+  contents: read
+concurrency:
+  group: screenshots-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  capture:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install gettext tools
+        run: sudo apt-get update && sudo apt-get install -y gettext
+      - name: Run package and existing CI checks
+        run: npm ci --ignore-scripts && npm run check
+      - name: Capture and compare two GNOME 51 runs
+        env:
+          SCREENSHOT_REUSE_BUILD: '1'
+          SCREENSHOT_OUTPUT_DIR: ${{ runner.temp }}/screenshots
+        run: bash scripts/capture-screenshots.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: gnome-demonstration-screenshots
+          path: ${{ runner.temp }}/screenshots/
+          if-no-files-found: ignore
+          retention-days: 14
+          compression-level: 0
