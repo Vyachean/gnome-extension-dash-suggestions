@@ -28,6 +28,7 @@ function hasNativeRedisplay(value: object): value is NativeDash {
 
 // GJS provides logError globally; it is not part of the ES standard library.
 declare function logError(error: unknown, message: string): void;
+declare function print(message: string): void;
 
 const MAX_WIDTH = "_maxWidth";
 const BOX = "_box";
@@ -404,6 +405,8 @@ export class NativeDashController<App extends Application> {
     let unsubscribe: (() => void) | null = null;
     let unsubscribeMarker: (() => void) | null = null;
     let idle = 0;
+    let scheduledReconciliations = 0;
+    let nativeMutationCallbacks = 0;
     const overviewSignals: number[] = [];
     const overviewGroup = Main.layoutManager.overviewGroup;
     let entrySignal = 0;
@@ -519,6 +522,7 @@ export class NativeDashController<App extends Application> {
     const schedule = (): void => {
       if (!active || destroyed) return;
       if (idle !== 0) return;
+      scheduledReconciliations++;
       idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
         idle = 0;
         reconcile();
@@ -532,10 +536,15 @@ export class NativeDashController<App extends Application> {
     // once the native operation has completed. Internal redisplays are guarded
     // so this cannot recursively queue itself.
     const onNativeBoxMutation = (): void => {
+      nativeMutationCallbacks++;
       if (!active || destroyed || redisplaying || dragging ||
           Main.overview.dash !== actor || !Main.overview.visible ||
-          recommendationIds.size === 0) return;
+          recommendationIds.size === 0) {
+        print(`Dash Suggestions native box callback=${nativeMutationCallbacks} scheduled=${scheduledReconciliations} ignored=true`);
+        return;
+      }
       schedule();
+      print(`Dash Suggestions native box callback=${nativeMutationCallbacks} scheduled=${scheduledReconciliations} ignored=false`);
     };
 
     // GNOME can emit hidden and immediately begin a queued reopening in
@@ -609,9 +618,21 @@ export class NativeDashController<App extends Application> {
     try {
       dash[QUEUE_REDISPLAY] = schedule;
       const box = boxOf(actor);
-      if (box !== null) for (const signal of ["actor-added", "actor-removed"]) {
-        const id = connectSignal(box, signal, onNativeBoxMutation);
-        if (id !== null) boxSignals.push(id);
+      if (box !== null) {
+        const connected: string[] = [];
+        const changeSignals: readonly [string, string][] = [
+          ["child-added", "actor-added"], ["child-removed", "actor-removed"],
+        ];
+        for (const [primary, fallback] of changeSignals) {
+          const primaryId = connectSignal(box, primary, onNativeBoxMutation);
+          const id = primaryId ?? connectSignal(box, fallback, onNativeBoxMutation);
+          if (id !== null) {
+            boxSignals.push(id);
+            connected.push(primaryId !== null ? primary : fallback);
+          }
+        }
+        print(`Dash Suggestions native box signals=${connected.join(",") || "none"}`);
+        if (connected.length === 0) throw new Error("Cannot observe native Dash box child changes");
       }
       overviewSignals.push(Main.overview.connect("shown", schedule));
       overviewSignals.push(Main.overview.connect("hidden", onHidden));

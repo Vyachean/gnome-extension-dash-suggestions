@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 // Isolated helpers for deferred-lifecycle.ts; intentionally independent of native-fixture.ts.
 import Clutter from 'gi://Clutter';
+import GObject from 'gi://GObject';
 import Gio from 'gi://Gio';
 import Shell from 'gi://Shell';
 import * as Dash from 'resource:///org/gnome/shell/ui/dash.js';
@@ -56,6 +57,36 @@ export function dashItems(): Clutter.Actor[] {
 export function itemsChanged(before: readonly Clutter.Actor[]): boolean {
     const after = dashItems();
     return before.length !== after.length || before.some((item, index) => item !== after[index]);
+}
+
+export function observeDashBoxChanges(): {signals: string[]; count: () => number; disconnect: () => void} {
+    const box: unknown = Reflect.get(dash(), '_box');
+    if (!(box instanceof Clutter.Actor)) throw new Error('native Dash box unavailable');
+    const signals: string[] = [];
+    const handlers: number[] = [];
+    let callbacks = 0;
+    const gtypeObject: unknown = Reflect.get(box.constructor, '$gtype');
+    const gtypeName: unknown = typeof gtypeObject === 'object' && gtypeObject !== null ? Reflect.get(gtypeObject, 'name') : null;
+    if (typeof gtypeName !== 'string') throw new Error('native Dash box GType unavailable');
+    const gtype = GObject.type_from_name(gtypeName);
+    const changeSignals: readonly [string, string][] = [
+        ['child-added', 'actor-added'], ['child-removed', 'actor-removed'],
+    ];
+    for (const [primary, fallback] of changeSignals) {
+        const signal = [primary, fallback].find(name => GObject.signal_lookup(name, gtype) !== 0);
+        if (signal === undefined) continue;
+        const connect: unknown = Reflect.get(box, 'connect');
+        if (typeof connect !== 'function') throw new Error('native Dash box connect unavailable');
+        const result: unknown = Reflect.apply(connect, box, [signal, () => { callbacks++; }]);
+        if (typeof result !== 'number' || result <= 0) throw new Error('cannot connect native Dash box signal: ' + signal);
+        signals.push(signal);
+        handlers.push(result);
+    }
+    return {
+        signals,
+        count: () => callbacks,
+        disconnect: () => handlers.forEach(handler => Reflect.apply(Reflect.get(box, 'disconnect'), box, [handler])),
+    };
 }
 
 export function markers(): string[] {

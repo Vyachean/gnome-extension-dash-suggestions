@@ -8,7 +8,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
 import {assert, dash, equal, favorites, ids, markers, nativeAppIds, PINNED, RECOMMENDATIONS,
-    settings, until, UUID, queueRedisplay, dashItems, itemsChanged} from './deferred-fixture.js';
+    settings, until, UUID, queueRedisplay, dashItems, itemsChanged, observeDashBoxChanges} from './deferred-fixture.js';
 
 const ACTIVE = Number(Reflect.get(ExtensionState, 'ACTIVE'));
 if (!Number.isFinite(ACTIVE)) throw new Error('GNOME 51 ACTIVE extension state unavailable');
@@ -133,19 +133,30 @@ export async function run(): Promise<void> {
             nativeRedisplayObserved: itemsChanged(entryItemsBefore)};
 
         const recoveryItemsBefore = dashItems();
+        const boxObserver = observeDashBoxChanges();
         nativeQueue.call(dash());
-        await until(() => equal(ids(), [...expectedNative, ...projected]) &&
-            equal(markers(), projected), 'visible native rebuild did not recover ordered projection');
+        try {
+            await until(() => itemsChanged(recoveryItemsBefore), 'visible native rebuild did not change Dash item identities');
+            await until(() => equal(ids(), [...expectedNative, ...projected]) &&
+                equal(markers(), projected), 'visible native rebuild did not recover ordered projection');
+            assert((boxObserver.signals.includes('child-added') || boxObserver.signals.includes('actor-added')) &&
+                (boxObserver.signals.includes('child-removed') || boxObserver.signals.includes('actor-removed')),
+                'GNOME 51 Dash box did not connect both child mutation signals');
+            assert(boxObserver.count() > 0, 'connected Dash box mutation signals did not report native rebuild callbacks');
+        } finally {
+            boxObserver.disconnect();
+        }
         const recoveredItems = dashItems();
-        await Scripting.sleep(100);
+        await Scripting.sleep(500);
         visibleRecoveryScenario = {ids: ids(), markers: markers(), favorites: nativeAppIds(),
             projectionPresent: equal(ids(), [...expectedNative, ...projected]),
-            nativeQueueInvoked: true, nativeRedisplayObserved: itemsChanged(recoveryItemsBefore)};
+            nativeQueueInvoked: true, nativeRedisplayObserved: itemsChanged(recoveryItemsBefore),
+            connectedBoxSignals: boxObserver.signals, boxMutationCallbacks: boxObserver.count()};
         assert(visibleRecoveryScenario['projectionPresent'], 'visible recovery changed projection order');
         assert(equal(markers(), projected), 'visible recovery did not restore recommendation markers');
         assert(equal(nativeAppIds(), expectedNative), 'visible recovery changed favorites');
         assert(visibleRecoveryScenario['nativeRedisplayObserved'], 'visible native queue did not rebuild Dash items');
-        assert(!itemsChanged(recoveredItems), 'visible recovery caused repeated Dash redisplay work');
+        assert(!itemsChanged(recoveredItems), 'visible recovery identities changed during redraw/leisure');
 
         assert(Main.extensionManager.disableExtension(UUID), 'final disable failed');
         await until(() => extState() !== ACTIVE, 'final disable did not settle');
