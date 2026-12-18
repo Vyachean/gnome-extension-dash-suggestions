@@ -10,7 +10,6 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 import { type Application, type FavoriteReaders, withProjectedFavorites } from "./projection.js";
 import { fitSuggestions } from "./capacity.js";
-import { retainVisibleMembership } from "./visible-membership.js";
 import { markerPosition, markerSize, type MarkerCorner } from "./marker-sizing.js";
 
 // Private Shell methods: limited to the native GNOME 51 proof of concept.
@@ -337,7 +336,7 @@ function overhead(button: St.Widget, baseIcon: unknown): readonly [number, numbe
   return [Math.max(0, buttonWidth - iconWidth), Math.max(0, buttonHeight - iconHeight)];
 }
 
-function availableCount(actor: InstanceType<typeof Dash.Dash>, displayed: number, requested: number): number {
+export function availableCount(actor: InstanceType<typeof Dash.Dash>, displayed: number, requested: number): number {
   if (!(MAX_WIDTH in actor) || typeof actor[MAX_WIDTH] !== "number" ||
       !(MAX_HEIGHT in actor) || typeof actor[MAX_HEIGHT] !== "number" ||
       !(BOX in actor) || !(actor[BOX] instanceof St.Widget)) return 0;
@@ -504,7 +503,10 @@ export class NativeDashController<App extends Application> {
       } else {
         // A capacity increase while visible must not restore IDs already
         // evicted in this session. Eligibility removals still apply above.
-        suggestions = retainVisibleMembership(capacitySuggestions, visibleSuggestionIds);
+        // visibleCandidates already excludes evicted IDs. Capacity selection
+        // retains their order, so filtering this list through the same set a
+        // second time is redundant (and could hide newly running candidates).
+        suggestions = capacitySuggestions;
         visibleSuggestionIds = new Set(suggestions.map((app) => app.get_id()));
       }
       const projectedIds = [...realIds, ...suggestions.map((app) => app.get_id())];
