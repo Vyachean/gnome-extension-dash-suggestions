@@ -25,8 +25,8 @@ for round in 1 2 3; do
     docker buildx build --no-cache --provenance=false --file "$dockerfile" --tag "$image" --load tests/shell 2>&1 | tee "$results/round-${round}-${variant}-build.log"
     build_ms=$(( ($(date +%s%N) - start) / 1000000 ))
     printf 'cold_build_ms=%s\n' "$build_ms" >> "$log"
-    docker run --rm "$image" rpm -qa --qf '%{NAME}-%{EVR}.%{ARCH}\n' | sort > "$results/round-${round}-${variant}-packages.txt"
-    docker run --rm "$image" rpm -q gnome-shell gnome-settings-daemon mesa-dri-drivers dbus-daemon dbus-tools shadow-utils util-linux unzip adwaita-icon-theme xkeyboard-config libadwaita gjs xorg-x11-server-Xvfb xauth glibc-langpack-ru > "$results/round-${round}-${variant}-required-packages.txt"
+    docker run --rm --entrypoint rpm "$image" -qa --qf '%{NAME}-%{EVR}.%{ARCH}\n' | sort > "$results/round-${round}-${variant}-packages.txt"
+    docker run --rm --entrypoint rpm "$image" -q gnome-shell gnome-settings-daemon mesa-dri-drivers dbus-daemon dbus-tools shadow-utils util-linux unzip adwaita-icon-theme xkeyboard-config libadwaita gjs xorg-x11-server-Xvfb xauth glibc-langpack-ru > "$results/round-${round}-${variant}-required-packages.txt"
 
     archive="$RUNNER_TEMP/${variant}-${round}.oci.tar.gz"
     start=$(date +%s%N)
@@ -36,7 +36,7 @@ for round in 1 2 3; do
     start=$(date +%s%N)
     skopeo copy "oci-archive:$archive:$image" "docker-daemon:$image" > "$results/round-${round}-${variant}-load.log"
     load_ms=$(( ($(date +%s%N) - start) / 1000000 ))
-    printf 'compressed_oci_bytes=%s\nwarm_import_load_ms=%s\noci_export_ms=%s\n' "$bytes" "$load_ms" "$save_ms" >> "$log"
+    printf 'compressed_oci_bytes=%s\nlocal_deduplicated_import_load_ms=%s\noci_export_ms=%s\n' "$bytes" "$load_ms" "$save_ms" >> "$log"
 
     mkdir -p "$results/test-$round-$variant"
     set +e
@@ -50,6 +50,8 @@ for round in 1 2 3; do
     sed -n 's/^DASH_SUGGESTIONS_PERF //p' "$results/test-$round-$variant/shell.log" > "$results/test-$round-$variant/performance.jsonl"
     test "$(wc -l < "$results/test-$round-$variant/performance.jsonl")" -eq 9
     cp "$log" "$results/round-${round}-${variant}-metrics.txt"
+    rm -f "$archive"
+    docker image rm "$image"
   done
 done
 
@@ -68,11 +70,11 @@ for path in root.glob('round-*-metrics.txt'):
     rows[(int(match.group(1)), match.group(2))] = {key: int(value) for key, value in values.items()}
 with (root / 'summary.md').open('w') as out:
     out.write('| Metric | Current median (range) | No weak deps median (range) |\n|---|---:|---:|\n')
-    for key in ('compressed_oci_bytes', 'cold_build_ms', 'warm_import_load_ms', 'oci_export_ms'):
+    for key in ('compressed_oci_bytes', 'cold_build_ms', 'local_deduplicated_import_load_ms', 'oci_export_ms'):
         cells = []
         for variant in ('current', 'no-weak-deps'):
             values = [rows[(round_, variant)][key] for round_ in (1, 2, 3)]
             cells.append(f'{statistics.median(values):.0f} ({min(values)}–{max(values)})')
         out.write(f'| {key} | {cells[0]} | {cells[1]} |\n')
-    out.write('\nAll three rounds must pass the same 11 Shell markers and retain nine performance records per run. Package inventories are in the adjacent `round-*` files.\n')
+    out.write('\nImport timing measures a local deduplicated daemon import, not transfer from the GitHub Actions cache. All three rounds must pass the same 11 Shell markers and retain nine performance records per run. Package inventories are in the adjacent `round-*` files.\n')
 PY

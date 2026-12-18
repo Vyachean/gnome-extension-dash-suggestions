@@ -2,6 +2,11 @@
 name: Benchmark weak dependencies
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/benchmark-weak-dependencies.yml
+      - scripts/benchmark-weak-dependencies.sh
+      - tests/shell/Dockerfile
 permissions:
   contents: read
 concurrency:
