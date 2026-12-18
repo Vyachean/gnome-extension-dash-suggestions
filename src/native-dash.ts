@@ -28,7 +28,6 @@ function hasNativeRedisplay(value: object): value is NativeDash {
 
 // GJS provides logError globally; it is not part of the ES standard library.
 declare function logError(error: unknown, message: string): void;
-declare function print(message: string): void;
 
 const MAX_WIDTH = "_maxWidth";
 const BOX = "_box";
@@ -405,8 +404,6 @@ export class NativeDashController<App extends Application> {
     let unsubscribe: (() => void) | null = null;
     let unsubscribeMarker: (() => void) | null = null;
     let idle = 0;
-    let scheduledReconciliations = 0;
-    let nativeMutationCallbacks = 0;
     const overviewSignals: number[] = [];
     const overviewGroup = Main.layoutManager.overviewGroup;
     let entrySignal = 0;
@@ -417,6 +414,7 @@ export class NativeDashController<App extends Application> {
     let swipeSignal = 0;
     let dragging = false;
     let destroySignal = 0;
+    let observedBox: St.Widget | null = null;
     let boxSignals: number[] = [];
     let redisplaying = false;
     let active = true;
@@ -522,7 +520,6 @@ export class NativeDashController<App extends Application> {
     const schedule = (): void => {
       if (!active || destroyed) return;
       if (idle !== 0) return;
-      scheduledReconciliations++;
       idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
         idle = 0;
         reconcile();
@@ -536,15 +533,10 @@ export class NativeDashController<App extends Application> {
     // once the native operation has completed. Internal redisplays are guarded
     // so this cannot recursively queue itself.
     const onNativeBoxMutation = (): void => {
-      nativeMutationCallbacks++;
       if (!active || destroyed || redisplaying || dragging ||
           Main.overview.dash !== actor || !Main.overview.visible ||
-          recommendationIds.size === 0) {
-        print(`Dash Suggestions native box callback=${nativeMutationCallbacks} scheduled=${scheduledReconciliations} ignored=true`);
-        return;
-      }
+          recommendationIds.size === 0) return;
       schedule();
-      print(`Dash Suggestions native box callback=${nativeMutationCallbacks} scheduled=${scheduledReconciliations} ignored=false`);
     };
 
     // GNOME can emit hidden and immediately begin a queued reopening in
@@ -593,11 +585,11 @@ export class NativeDashController<App extends Application> {
       active = false;
       cancel();
       for (const signal of overviewSignals) Main.overview.disconnect(signal);
-      const currentBox = boxOf(actor);
-      if (currentBox !== null) for (const signal of boxSignals) {
-        if (GObject.signal_handler_is_connected(currentBox, signal)) currentBox.disconnect(signal);
+      if (observedBox !== null) for (const signal of boxSignals) {
+        if (GObject.signal_handler_is_connected(observedBox, signal)) observedBox.disconnect(signal);
       }
       boxSignals = [];
+      observedBox = null;
       if (entrySignal !== 0) overviewGroup.disconnect(entrySignal);
       if (swipeSignal !== 0) swipeTracker?.disconnect(swipeSignal);
       unsubscribe?.();
@@ -619,7 +611,7 @@ export class NativeDashController<App extends Application> {
       dash[QUEUE_REDISPLAY] = schedule;
       const box = boxOf(actor);
       if (box !== null) {
-        const connected: string[] = [];
+        observedBox = box;
         const changeSignals: readonly [string, string][] = [
           ["child-added", "actor-added"], ["child-removed", "actor-removed"],
         ];
@@ -628,11 +620,8 @@ export class NativeDashController<App extends Application> {
           const id = primaryId ?? connectSignal(box, fallback, onNativeBoxMutation);
           if (id !== null) {
             boxSignals.push(id);
-            connected.push(primaryId !== null ? primary : fallback);
           }
         }
-        print(`Dash Suggestions native box signals=${connected.join(",") || "none"}`);
-        if (connected.length === 0) throw new Error("Cannot observe native Dash box child changes");
       }
       overviewSignals.push(Main.overview.connect("shown", schedule));
       overviewSignals.push(Main.overview.connect("hidden", onHidden));

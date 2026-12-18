@@ -85,7 +85,10 @@ export function observeDashBoxChanges(): {signals: string[]; count: () => number
     return {
         signals,
         count: () => callbacks,
-        disconnect: () => handlers.forEach(handler => Reflect.apply(Reflect.get(box, 'disconnect'), box, [handler])),
+        disconnect: () => handlers.forEach(handler => {
+            if (GObject.signal_handler_is_connected(box, handler))
+                Reflect.apply(Reflect.get(box, 'disconnect'), box, [handler]);
+        }),
     };
 }
 
