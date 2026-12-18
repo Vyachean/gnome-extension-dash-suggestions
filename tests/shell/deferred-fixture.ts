@@ -46,6 +46,18 @@ export function ids(): string[] {
     return result;
 }
 
+export function dashItems(): Clutter.Actor[] {
+    const box: unknown = Reflect.get(dash(), '_box');
+    if (!(box instanceof Clutter.Actor)) throw new Error('native Dash box unavailable');
+    return box.get_children().filter((child): child is Dash.DashItemContainer =>
+        child instanceof Dash.DashItemContainer && 'child' in child && child.child instanceof Dash.DashIcon);
+}
+
+export function itemsChanged(before: readonly Clutter.Actor[]): boolean {
+    const after = dashItems();
+    return before.length !== after.length || before.some((item, index) => item !== after[index]);
+}
+
 export function markers(): string[] {
     const result: string[] = [];
     const box: unknown = Reflect.get(dash(), '_box');

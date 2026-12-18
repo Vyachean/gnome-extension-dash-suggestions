@@ -8,7 +8,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
 import {assert, dash, equal, favorites, ids, markers, nativeAppIds, PINNED, RECOMMENDATIONS,
-    settings, until, UUID, queueRedisplay} from './deferred-fixture.js';
+    settings, until, UUID, queueRedisplay, dashItems, itemsChanged} from './deferred-fixture.js';
 
 const ACTIVE = Number(Reflect.get(ExtensionState, 'ACTIVE'));
 if (!Number.isFinite(ACTIVE)) throw new Error('GNOME 51 ACTIVE extension state unavailable');
@@ -51,6 +51,8 @@ export async function run(): Promise<void> {
     let initialScenario: Record<string, unknown> = {};
     let mappedScenario: Record<string, unknown> = {};
     let hiddenScenario: Record<string, unknown> = {};
+    let overviewEntryScenario: Record<string, unknown> = {};
+    let visibleRecoveryScenario: Record<string, unknown> = {};
 
     try {
         if (extState() === ACTIVE) {
@@ -91,10 +93,12 @@ export async function run(): Promise<void> {
 
         // Invoke the constructor-bound native queue explicitly with favorites
         // unchanged. This isolates native redisplay from favorites.reload().
+        const mappedItemsBefore = dashItems();
         nativeQueue.call(dash());
         await Scripting.sleep(500);
         mappedScenario = {ids: ids(), markers: markers(), favorites: nativeAppIds(),
-            projectionPresent: equal(ids(), [...expectedNative, ...projected])};
+            projectionPresent: equal(ids(), [...expectedNative, ...projected]),
+            nativeQueueInvoked: true, nativeRedisplayObserved: itemsChanged(mappedItemsBefore)};
 
         assert(Main.extensionManager.disableExtension(UUID), 'disable failed');
         await until(() => extState() !== ACTIVE, 'extension did not disable');
@@ -109,10 +113,31 @@ export async function run(): Promise<void> {
         await until(() => extState() === ACTIVE, 'extension did not re-enable');
         Main.overview.hide();
         await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not hide');
+        const hiddenItemsBefore = dashItems();
         nativeQueue.call(dash());
         await Scripting.sleep(21_000);
         hiddenScenario = {ids: ids(), markers: markers(), favorites: nativeAppIds(),
-            projectionPresent: equal(ids(), [...expectedNative, ...projected])};
+            projectionPresent: equal(ids(), [...expectedNative, ...projected]),
+            nativeQueueInvoked: true, nativeRedisplayObserved: itemsChanged(hiddenItemsBefore)};
+
+        // Check the next Overview entry after hidden timeout loss, then queue
+        // native work while visible to see whether a real redisplay recovers
+        // the projection. Neither observation changes favorites.
+        const entryItemsBefore = dashItems();
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress,
+            'Overview did not reopen after hidden timeout');
+        await Scripting.sleep(500);
+        overviewEntryScenario = {ids: ids(), markers: markers(), favorites: nativeAppIds(),
+            projectionPresent: equal(ids(), [...expectedNative, ...projected]),
+            nativeRedisplayObserved: itemsChanged(entryItemsBefore)};
+
+        const recoveryItemsBefore = dashItems();
+        nativeQueue.call(dash());
+        await Scripting.sleep(500);
+        visibleRecoveryScenario = {ids: ids(), markers: markers(), favorites: nativeAppIds(),
+            projectionPresent: equal(ids(), [...expectedNative, ...projected]),
+            nativeQueueInvoked: true, nativeRedisplayObserved: itemsChanged(recoveryItemsBefore)};
 
         assert(Main.extensionManager.disableExtension(UUID), 'final disable failed');
         await until(() => extState() !== ACTIVE, 'final disable did not settle');
@@ -122,6 +147,7 @@ export async function run(): Promise<void> {
         print('DASH_SUGGESTIONS_DEFERRED_LIFECYCLE_RESULT ' + JSON.stringify({
             nativePendingBeforeEnable: initialScenario, explicitNativeQueue: mappedScenario,
             hiddenTimeoutMs: 21000, hiddenNativeQueue: hiddenScenario,
+            nextOverviewEntry: overviewEntryScenario, visibleRecovery: visibleRecoveryScenario,
             finalIds: ids(), favorites: nativeAppIds(), markers: markers(),
         }));
     } finally {
