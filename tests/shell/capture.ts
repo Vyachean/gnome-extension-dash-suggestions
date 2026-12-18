@@ -7,7 +7,7 @@ import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
-import {ACTIVE, assert, required, iconEntries, extensionSettings, extension, openMenu, neverRecommendAction} from './native-fixture.js';
+import {ACTIVE, assert, required, iconEntries, markerEntries, actorProperty, extensionSettings, extension, openMenu, neverRecommendAction} from './native-fixture.js';
 
 const directory = required(GLib.getenv('DASH_SCREENSHOT_DIR'), 'DASH_SCREENSHOT_DIR is required');
 const desktop = Gio.Settings.new('org.gnome.desktop.interface');
@@ -44,11 +44,19 @@ async function saveStage(name: string): Promise<void> {
 }
 
 async function saveDash(name: string): Promise<void> {
-    const actor = Main.overview.dash;
-    const [x, y] = actor.get_transformed_position();
-    const [width, height] = actor.get_transformed_size();
-    const bounds = {x: Math.floor(x), y: Math.floor(y), width: Math.ceil(width), height: Math.ceil(height)};
-    assert(bounds.width > 100 && bounds.height > 30, 'Dash is not rendered at expected size');
+    const textures = markerEntries().map(({icon}) => actorProperty(icon.icon, 'icon'));
+    assert(textures.length === 4, 'Expected four visible screenshot icons');
+    const boxes = textures.map(texture => {
+        const [x, y] = texture.get_transformed_position();
+        const [width, height] = texture.get_transformed_size();
+        return {x, y, width, height};
+    });
+    const left = Math.floor(Math.min(...boxes.map(box => box.x)) - 12);
+    const top = Math.floor(Math.min(...boxes.map(box => box.y)) - 12);
+    const right = Math.ceil(Math.max(...boxes.map(box => box.x + box.width)) + 12);
+    const bottom = Math.ceil(Math.max(...boxes.map(box => box.y + box.height)) + 12);
+    const bounds = {x: left, y: top, width: right - left, height: bottom - top};
+    assert(bounds.width > 100 && bounds.height > 30, 'Dash icon content is not rendered at expected size');
     const file = Gio.File.new_for_path(GLib.build_filenamev([directory, name]));
     const stream = file.replace(null, false, Gio.FileCreateFlags.REPLACE_DESTINATION, null);
     const screenshot = Shell.Screenshot.new();
@@ -56,7 +64,7 @@ async function saveDash(name: string): Promise<void> {
     if (!stream.close(null)) throw new Error('Could not close Dash screenshot stream');
     assert(file.query_info('standard::size', Gio.FileQueryInfoFlags.NONE, null).get_size() > 1024,
         'Dash capture is empty: ' + name);
-    print('DASH_SCREENSHOT_CAPTURED ' + name + ' ' + bounds.width + 'x' + bounds.height);
+    print('DASH_SCREENSHOT_CAPTURED ' + name + ' icon-content ' + bounds.width + 'x' + bounds.height);
 }
 
 async function savePreferences(name: string): Promise<void> {
@@ -66,7 +74,10 @@ async function savePreferences(name: string): Promise<void> {
             .find(candidate => candidate instanceof Meta.Window && candidate.get_title() === 'Dash Suggestions Preferences');
         if (preferencesWindow instanceof Meta.Window) {
             const frame = preferencesWindow.get_frame_rect();
-            if (frame.width >= 500 && frame.height >= 400) {
+            const stageWidth = global.stage.get_width();
+            const stageHeight = global.stage.get_height();
+            if (frame.width >= 500 && frame.height >= 400 && frame.x >= 0 && frame.y >= 0 &&
+                frame.x + frame.width <= stageWidth && frame.y + frame.height <= stageHeight) {
                 rect = frame;
                 break;
             }
@@ -112,11 +123,23 @@ export async function run(): Promise<void> {
         global.settings.set_strv('favorite-apps', [required(ids[0], 'Missing pinned fixture id')]);
         Main.extensionManager.enableExtension(UUID);
         await waitFor(() => Number(Main.extensionManager.lookup(UUID)?.state) === ACTIVE, 'extension activation');
+        // A mapped fixture application can obscure the Shell Overview in the
+        // headless compositor. Close any such client windows before capture.
+        for (const actor of global.get_window_actors()) {
+            const window = actor.meta_window;
+            if (window instanceof Meta.Window) window.delete(global.get_current_time());
+        }
+        await waitFor(() => global.get_window_actors().length === 0, 'fixture windows closed');
         desktop.set_string('color-scheme', 'default');
         await Scripting.sleep(500);
         Main.overview.show();
         await waitFor(() => Main.overview.visible && !Main.overview.animationInProgress, 'Overview');
         await waitFor(() => iconEntries().length === 4, 'recommendation Dash icons');
+        await waitFor(() => {
+            const recommendations = markerEntries().filter(entry => entry.id !== ids[0]);
+            return recommendations.length === 3 && recommendations.every(entry =>
+                entry.marker?.visible && entry.marker.is_mapped());
+        }, 'visible recommendation markers');
         await saveStage('overview.png');
         await saveDash('dash.png');
         const recommended = required(iconEntries().find(entry => entry.id === ids[1]), 'Missing recommended menu fixture');
@@ -133,7 +156,7 @@ export async function run(): Promise<void> {
             desktop.set_string('color-scheme', preference.scheme);
             // oxlint-disable-next-line eslint/no-await-in-loop
             await Scripting.sleep(300);
-            const preferences = Gio.Subprocess.new(['gjs', '-m', '/opt/dash-test/prefs-capture.js', required(ext.dir.get_path(), 'Extension path unavailable')],
+            const preferences = Gio.Subprocess.new(['gjs', '-m', '/opt/dash-test/prefs-capture.js', required(ext.dir.get_path(), 'Extension path unavailable'), preference.scheme],
                 Gio.SubprocessFlags.NONE);
             try {
                 // oxlint-disable-next-line eslint/no-await-in-loop

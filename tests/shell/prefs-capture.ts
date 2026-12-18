@@ -20,6 +20,11 @@ function isPreferencesUi(value: unknown): value is PreferencesUi {
 Adw.init();
 const path = ARGV[0];
 if (!path) throw new Error('packaged extension directory is required');
+const requestedScheme = ARGV[1];
+if (requestedScheme !== 'default' && requestedScheme !== 'prefer-dark')
+    throw new Error('preferences capture requires an explicit light or dark scheme');
+const styleManager = Adw.StyleManager.get_default();
+styleManager.set_color_scheme(requestedScheme === 'prefer-dark' ? Adw.ColorScheme.FORCE_DARK : Adw.ColorScheme.FORCE_LIGHT);
 const root = Gio.File.new_for_path(path);
 const schemaSource = Gio.SettingsSchemaSource.new_from_directory(
     required(root.get_child('schemas').get_path(), 'packaged schema path is missing'), Gio.SettingsSchemaSource.get_default(), false);
@@ -29,6 +34,7 @@ const settings = new Gio.Settings({settings_schema: schema});
 const prefs: unknown = await import(required(root.get_child('prefs-ui.js').get_uri(), 'packaged preferences module is missing'));
 if (!isPreferencesUi(prefs)) throw new Error('packaged preferences UI is missing');
 const window = new Adw.PreferencesWindow({title: 'Dash Suggestions Preferences', default_width: 760, default_height: 720});
+window.set_default_size(760, 720);
 prefs.fillPreferences(window, settings, (message: string) => message);
 window.present();
 GLib.MainLoop.new(null, false).run();
