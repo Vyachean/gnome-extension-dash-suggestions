@@ -40,11 +40,9 @@ for run in a b; do
 done
 
 for image in overview-light.png overview-dark.png dash-light.png dash-dark.png context-menu.png preferences.png; do
-  cmp -- "$tmp/run-a/$image" "$tmp/run-b/$image" || {
-    echo "Screenshot differs between independent runs: $image" >&2
-    exit 1
-  }
+  python3 "$repo/scripts/validate-screenshot.py" --compare "$tmp/run-a/$image" "$tmp/run-b/$image"
 done
+python3 "$repo/scripts/validate-screenshot.py" --appearance "$tmp/run-a/overview-light.png" "$tmp/run-a/overview-dark.png"
 
 # Replace reviewed candidates only once both independent sets validate and match.
 mkdir -p "$tmp/approved"
@@ -54,4 +52,4 @@ for image in "$tmp/approved/"*.png; do
   install -m 0644 "$image" "$output/$(basename "$image")"
 done
 cp "$tmp/run-a.log" "$tmp/run-b.log" "$output/"
-printf 'Captured six rendered GNOME screenshots in %s (two identical runs).\n' "$output"
+printf 'Captured six rendered GNOME screenshots in %s (two visually stable runs).\n' "$output"

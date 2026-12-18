@@ -59,25 +59,29 @@ async function saveDash(name: string): Promise<void> {
 }
 
 async function savePreferences(): Promise<void> {
-    let window: Meta.Window | null | undefined;
-    for (let attempt = 0; attempt < 80; attempt++) {
-        window = global.get_window_actors().map(candidate => candidate.meta_window)
+    let rect: Meta.Rectangle | null = null;
+    for (let attempt = 0; attempt < 100; attempt++) {
+        const preferencesWindow = global.get_window_actors().map(candidate => candidate.meta_window)
             .find(candidate => candidate instanceof Meta.Window && candidate.get_title() === 'Dash Suggestions Preferences');
-        if (window instanceof Meta.Window) break;
+        if (preferencesWindow instanceof Meta.Window) {
+            const frame = preferencesWindow.get_frame_rect();
+            if (frame.width >= 500 && frame.height >= 400) {
+                rect = frame;
+                break;
+            }
+        }
+        // The separate GTK process can take time to map and negotiate its final size.
         // oxlint-disable-next-line eslint/no-await-in-loop
         await Scripting.sleep(100);
     }
-    const preferencesWindow = required(window, 'Packaged GTK preferences window did not map');
-    await Scripting.sleep(500);
-    const rect = preferencesWindow.get_frame_rect();
-    assert(rect.width >= 500 && rect.height >= 400, 'Preferences window is too small to capture');
+    const frame = required(rect, 'Packaged GTK preferences window did not map with a capturable frame');
     const file = Gio.File.new_for_path(GLib.build_filenamev([directory, 'preferences.png']));
     const stream = file.replace(null, false, Gio.FileCreateFlags.REPLACE_DESTINATION, null);
-    await Shell.Screenshot.new().screenshot_area(rect.x, rect.y, rect.width, rect.height, stream);
+    await Shell.Screenshot.new().screenshot_area(frame.x, frame.y, frame.width, frame.height, stream);
     if (!stream.close(null)) throw new Error('Could not close preferences screenshot stream');
     assert(file.query_info('standard::size', Gio.FileQueryInfoFlags.NONE, null).get_size() > 4096,
         'Preferences capture is empty');
-    print('DASH_SCREENSHOT_CAPTURED preferences.png ' + rect.width + 'x' + rect.height);
+    print('DASH_SCREENSHOT_CAPTURED preferences.png ' + frame.width + 'x' + frame.height);
 }
 
 export async function run(): Promise<void> {

@@ -12,12 +12,14 @@ mkdir -p /usr/share/applications
 for name in pinned alpha beta gamma delta hidden; do
   title="Dash Test $name"
   icon=application-x-executable
-  case "$name" in
-    pinned) title='Files'; icon=system-file-manager ;;
-    alpha) title='Text Editor'; icon=accessories-text-editor ;;
-    beta) title='Calculator'; icon=accessories-calculator ;;
-    gamma) title='Calendar'; icon=x-office-calendar ;;
-  esac
+  if [[ "${DASH_SCREENSHOT_CAPTURE:-0}" == 1 ]]; then
+    case "$name" in
+      pinned) title='Files'; icon=system-file-manager ;;
+      alpha) title='Text Editor'; icon=accessories-text-editor ;;
+      beta) title='Calculator'; icon=accessories-calculator ;;
+      gamma) title='Calendar'; icon=x-office-calendar ;;
+    esac
+  fi
   printf '[Desktop Entry]\nType=Application\nName=%s\nExec=/usr/bin/true\nIcon=%s\nTerminal=false\n' "$title" "$icon" > "/usr/share/applications/dash-test-$name.desktop"
 done
 printf 'NoDisplay=true\n' >> /usr/share/applications/dash-test-hidden.desktop
