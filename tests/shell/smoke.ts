@@ -376,12 +376,8 @@ async function checkLearningToDash(settings: Gio.Settings, usageReads: () => num
 }
 
 export async function run() {
-    print('DASH_TEST_STAGE smoke-script-start');
-    print('DASH_TEST_STAGE initial-extension-activation-wait');
     await until(() => state() === ACTIVE, 'initial extension activation');
-    print('DASH_TEST_STAGE initial-extension-activation-ready');
     await toggle(false);
-    print('DASH_TEST_STAGE initial-extension-disabled');
     print('DASH_TEST_STAGE storage');
     await checkStorage();
     print('DASH_TEST_STAGE focus');
@@ -542,6 +538,35 @@ export async function run() {
                 'stronger challenger replaces gamma in its slot');
             usage.get_most_used = normalUsage;
             await nextOverview(() => equalIds(ids(), expected), 'restore normal ranking');
+
+            if (cycle === 0) {
+                const workspaceManager = global.workspace_manager;
+                const currentIndex = workspaceManager.get_active_workspace_index();
+                const workspaceCount = workspaceManager.get_n_workspaces();
+                assert(workspaceCount > 1, 'workspace switch fixture requires multiple workspaces');
+                const alternateIndex = (currentIndex + 1) % workspaceCount;
+                const alternate = required(workspaceManager.get_workspace_by_index(alternateIndex),
+                    'missing alternate workspace');
+                Main.overview.hide();
+                await until(() => !Main.overview.visible && !Main.overview.animationInProgress,
+                    'hide before workspace switch');
+                alternate.activate(global.get_current_time());
+                await until(() => workspaceManager.get_active_workspace_index() === alternateIndex,
+                    'alternate workspace activated');
+                const readsBeforeSwitchOverview = usageReads;
+                await nextOverview(() => equalIds(ids(), expected), 'ranking after workspace switch');
+                assert(usageReads > readsBeforeSwitchOverview,
+                    'workspace switch was not followed by a fresh Overview ranking');
+                const originalWorkspace = required(workspaceManager.get_workspace_by_index(currentIndex),
+                    'missing original workspace');
+                Main.overview.hide();
+                await until(() => !Main.overview.visible && !Main.overview.animationInProgress,
+                    'hide before workspace restore');
+                originalWorkspace.activate(global.get_current_time());
+                await until(() => workspaceManager.get_active_workspace_index() === currentIndex,
+                    'original workspace restored');
+                await nextOverview(() => equalIds(ids(), expected), 'ranking after workspace restore');
+            }
 
             settings.set_strv('excluded-apps', [pinned, id('alpha'), id('alpha')]);
             await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma')]),

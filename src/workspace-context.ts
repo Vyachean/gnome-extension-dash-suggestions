@@ -11,7 +11,7 @@ interface WorkspaceApp<Workspace> {
   get_windows(): readonly WorkspaceWindow<Workspace>[];
 }
 
-/** Use workspace membership as a temporary affinity context, falling back safely. */
+/** Use workspace membership as a temporary affinity context when it is available. */
 export function workspaceRunningApps<Workspace>(
   running: readonly WorkspaceApp<Workspace>[],
   activeWorkspace: Workspace | null,
@@ -25,8 +25,8 @@ export function workspaceRunningApps<Workspace>(
         local.add(app.get_id());
       }
     }
-    // An empty workspace has no meaningful app context; retain the existing signal.
-    return local.size > 0 ? [...local].toSorted() : running.map((app) => app.get_id());
+    // Empty is meaningful: unrelated windows must not leak into this context.
+    return [...local].toSorted();
   } catch {
     // Shell context can be transient during workspace changes or teardown.
     return running.map((app) => app.get_id());

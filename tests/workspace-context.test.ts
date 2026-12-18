@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { workspaceRunningApps } from "../build/workspace-context.js";
+import { UsageModel } from "../build/history.js";
+import { rankRecommendations } from "../build/recommendations.js";
 
 function app(id: string, windows: { workspace: object; sticky?: boolean; minimized?: boolean }[]) {
   return {
@@ -35,12 +37,39 @@ void test("sticky and minimized windows count by workspace membership", () => {
   assert.deepEqual(workspaceRunningApps(running, active), ["minimized", "sticky"]);
 });
 
-void test("empty or unavailable workspace context falls back to global running apps", () => {
+void test("unavailable workspace context falls back, while an empty workspace stays empty", () => {
   const empty = {};
   const running = [app("global-app", [{ workspace: {} }])];
-  assert.deepEqual(workspaceRunningApps(running, empty), ["global-app"]);
+  assert.deepEqual(workspaceRunningApps(running, empty), []);
   assert.deepEqual(workspaceRunningApps(running, null), ["global-app"]);
   assert.deepEqual(workspaceRunningApps([app("broken", [{ workspace: empty }])], empty), ["broken"]);
-  // Background-only applications have no Shell.App window and therefore never enter get_running().
-  assert.deepEqual(workspaceRunningApps([], empty), []);
+});
+
+void test("workspace-local usage keeps rank outcomes separate and excludes background-only apps", () => {
+  const work = {};
+  const chat = {};
+  const apps = [
+    app("editor", [{ workspace: work }]),
+    app("chat", [{ workspace: chat }]),
+    // Like a background-only Shell.App, this running app has no windows.
+    app("background", []),
+  ];
+  const workContext = workspaceRunningApps(apps, work);
+  const chatContext = workspaceRunningApps(apps, chat);
+  assert.deepEqual(workContext, ["editor"]);
+  assert.deepEqual(chatContext, ["chat"]);
+
+  const now = 100 * 86400000;
+  const model = new UsageModel();
+  for (let i = 0; i < 20; i++) {
+    model.record("browser", now + i, { weekday: 1, hour: 9, runningApps: workContext });
+    model.record("game", now + i, { weekday: 1, hour: 9, runningApps: chatContext });
+  }
+  const rank = (runningApps: string[]) => rankRecommendations({
+    eligibleIds: ["browser", "game"], displayed: new Set<string>(), usagePrior: [],
+    enabled: true, count: 1, now: now + 20,
+    history: model.snapshot(now + 20, { weekday: 1, hour: 9, runningApps }),
+  });
+  assert.deepEqual(rank(workContext), ["browser"]);
+  assert.deepEqual(rank(chatContext), ["game"]);
 });
