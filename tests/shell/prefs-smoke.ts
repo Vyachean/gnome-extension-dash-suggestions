@@ -87,13 +87,15 @@ settle();
 assert(settings.get_boolean('learn-usage'), 'learning opt-in');
 const generation = settings.get_uint('history-reset-generation');
 const optOutObservations: Array<[boolean, number]> = [];
+// Read through the original settings instance while the UI applies its
+// separate delayed instance, proving both instances observe one backend.
 const observeOptOut = () => optOutObservations.push([settings.get_boolean('learn-usage'), settings.get_uint('history-reset-generation')]);
 settings.connect('changed::learn-usage', observeOptOut);
 settings.connect('changed::history-reset-generation', observeOptOut);
 learn.active = false;
 settle();
 assert(!settings.get_boolean('learn-usage') && settings.get_uint('history-reset-generation') !== generation, 'learning opt-out invalidation');
-assert(optOutObservations.length > 0 && optOutObservations.every(([enabled, resetGeneration]) => !enabled && resetGeneration !== generation), 'opt-out publishes both privacy settings atomically');
+assert(optOutObservations.length > 0 && optOutObservations.every(([enabled, resetGeneration]) => !enabled && resetGeneration !== generation), 'source settings observes delayed opt-out atomically on the shared backend');
 const generationAfterOptOut = settings.get_uint('history-reset-generation');
 learn.active = true;
 learn.active = false;
@@ -149,12 +151,13 @@ settings.set_boolean('learn-usage', true);
 const failureWindow = new Adw.PreferencesWindow();
 const setterCalls = {learn: 0, generation: 0, clear: 0};
 let delayedFactoryCalls = 0;
-let delayedUsesSource = false;
+let delayedMatchesSourceSchemaAndPath = false;
 fillPreferences(failureWindow, settings, t, {
     createDelayedSettings: source => {
         delayedFactoryCalls++;
         const delayed = new Gio.Settings({settings_schema: source.settings_schema, path: source.path});
-        delayedUsesSource = delayed.settings_schema === source.settings_schema && delayed.path === source.path;
+        delayedMatchesSourceSchemaAndPath = delayed.settings_schema.get_id() === source.settings_schema.get_id() &&
+            delayed.path === source.path;
         delayed.delay();
         return {
             set_boolean: (key, value) => {
@@ -193,7 +196,7 @@ failedLearn.active = false;
 settle();
 assert(setterCalls.learn === 1 && setterCalls.generation === 1, 'opt-out failure injection reaches both staged setters');
 assert(delayedFactoryCalls === 1, 'failure injection uses the private delayed settings transaction');
-assert(delayedUsesSource, 'delayed transaction uses the source settings schema and path');
+assert(delayedMatchesSourceSchemaAndPath, 'delayed transaction uses the source settings schema id and path');
 assert(failedLearn.active && failedLearn.subtitle === t('Could not update learning privacy settings. Check that the settings are writable and try again.'), 'learning write failure restores switch and reports localized error');
 assert(settings.get_boolean('learn-usage') && settings.get_uint('history-reset-generation') === failureGeneration, 'failed staged opt-out reverts both settings');
 const failedReset = required([...walk(failureWindow)].find((widget): widget is Adw.ActionRow => widget instanceof Adw.ActionRow && widget.title === t('Clear learned history')), 'failure test clear row');
