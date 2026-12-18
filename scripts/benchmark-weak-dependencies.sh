@@ -4,6 +4,14 @@ set -euo pipefail
 
 results=benchmark-results
 mkdir -p "$results"
+current_stage='initialization'
+trap 'status=$?; printf "FAILED stage=%s line=%s status=%s command=%s\\n" "$current_stage" "$LINENO" "$status" "$BASH_COMMAND" | tee -a "$results/failure.log" >&2; exit "$status"' ERR
+
+stage() {
+  current_stage=$1
+  printf '\n=== %s ===\n' "$current_stage"
+}
+
 docker pull registry.fedoraproject.org/fedora:45
 base_digest=$(docker image inspect registry.fedoraproject.org/fedora:45 --format '{{index .RepoDigests 0}}')
 [[ "$base_digest" =~ ^registry\.fedoraproject\.org/fedora@sha256:[0-9a-f]{64}$ ]]
@@ -20,25 +28,47 @@ for round in 1 2 3; do
     image="weak-deps-${variant}:round-${round}"
     dockerfile="$results/Dockerfile.$variant"
     log="$results/round-${round}-${variant}.log"
+    stage "round $round/$variant: image build"
     # No cache import or export: each build measures a cold package installation.
     start=$(date +%s%N)
     docker buildx build --no-cache --provenance=false --file "$dockerfile" --tag "$image" --load tests/shell 2>&1 | tee "$results/round-${round}-${variant}-build.log"
     build_ms=$(( ($(date +%s%N) - start) / 1000000 ))
     printf 'cold_build_ms=%s\n' "$build_ms" >> "$log"
-    docker run --rm --entrypoint rpm "$image" -qa --qf '%{NAME}-%{EVR}.%{ARCH}\n' | sort > "$results/round-${round}-${variant}-packages.txt"
-    docker run --rm --entrypoint rpm "$image" -q gnome-shell gnome-settings-daemon mesa-dri-drivers dbus-daemon dbus-tools shadow-utils util-linux unzip adwaita-icon-theme xkeyboard-config libadwaita gjs xorg-x11-server-Xvfb xauth glibc-langpack-ru > "$results/round-${round}-${variant}-required-packages.txt"
+    stage "round $round/$variant: RPM inventory and required package checks"
+    package_file="$results/round-${round}-${variant}-packages.txt"
+    docker run --rm --entrypoint rpm "$image" -qa --qf '%{NAME}-%{EVR}.%{ARCH}\n' > "$package_file"
+    sort -o "$package_file" "$package_file"
+    : > "$results/round-${round}-${variant}-required-packages.txt"
+    required=(gnome-shell gnome-settings-daemon mesa-dri-drivers dbus-daemon dbus-tools shadow-utils util-linux unzip adwaita-icon-theme xkeyboard-config libadwaita gjs xorg-x11-server-Xvfb xauth glibc-langpack-ru)
+    for package in "${required[@]}"; do
+      if grep -Eq "^${package}-" "$package_file"; then
+        grep -E "^${package}-" "$package_file" >> "$results/round-${round}-${variant}-required-packages.txt"
+      else
+        # RPM package names may be virtual or renamed; record any installed provider.
+        if docker run --rm --entrypoint rpm "$image" -q --whatprovides "$package" \
+          >> "$results/round-${round}-${variant}-required-packages.txt" 2>&1; then
+          :
+        else
+          printf 'Missing required package/capability: %s\n' "$package" >&2
+          false
+        fi
+      fi
+    done
 
     archive="$RUNNER_TEMP/${variant}-${round}.oci.tar.gz"
+    stage "round $round/$variant: OCI export (skopeo copy)"
     start=$(date +%s%N)
-    skopeo copy --dest-compress-format gzip "docker-daemon:$image" "oci-archive:$archive:$image"
+    skopeo copy --dest-compress-format gzip "docker-daemon:$image" "oci-archive:$archive:$image" 2>&1 | tee "$results/round-${round}-${variant}-skopeo-export.log"
     save_ms=$(( ($(date +%s%N) - start) / 1000000 ))
     bytes=$(stat -c %s "$archive")
     start=$(date +%s%N)
-    skopeo copy "oci-archive:$archive:$image" "docker-daemon:$image" > "$results/round-${round}-${variant}-load.log"
+    stage "round $round/$variant: local OCI import (skopeo copy)"
+    skopeo copy "oci-archive:$archive:$image" "docker-daemon:$image" 2>&1 | tee "$results/round-${round}-${variant}-load.log"
     load_ms=$(( ($(date +%s%N) - start) / 1000000 ))
     printf 'compressed_oci_bytes=%s\nlocal_deduplicated_import_load_ms=%s\noci_export_ms=%s\n' "$bytes" "$load_ms" "$save_ms" >> "$log"
 
     mkdir -p "$results/test-$round-$variant"
+    stage "round $round/$variant: offline shell tests"
     set +e
     docker run --rm --network none \
       -v "$PWD/dist:/input:ro" -v "$PWD/tests/shell:/test-source:ro" \
