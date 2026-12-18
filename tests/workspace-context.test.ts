@@ -60,16 +60,24 @@ void test("workspace-local usage keeps rank outcomes separate and excludes backg
   assert.deepEqual(chatContext, ["chat"]);
 
   const now = 100 * 86400000;
-  const model = new UsageModel();
+  const localModel = new UsageModel();
+  const globalModel = new UsageModel();
   for (let i = 0; i < 20; i++) {
-    model.record("browser", now + i, { weekday: 1, hour: 9, runningApps: workContext });
-    model.record("game", now + i, { weekday: 1, hour: 9, runningApps: chatContext });
+    localModel.record("browser", now + i, { weekday: 1, hour: 9, runningApps: workContext });
+    localModel.record("game", now + i, { weekday: 1, hour: 9, runningApps: chatContext });
+    // The previous global-context behavior observed both workspace apps for
+    // either activation, so train it independently with that shared context.
+    const globalContext = [...new Set([...workContext, ...chatContext])];
+    globalModel.record("browser", now + i, { weekday: 1, hour: 9, runningApps: globalContext });
+    globalModel.record("game", now + i, { weekday: 1, hour: 9, runningApps: globalContext });
   }
-  const rank = (runningApps: string[]) => rankRecommendations({
+  const rank = (model: UsageModel, runningApps: string[]) => rankRecommendations({
     eligibleIds: ["browser", "game"], displayed: new Set<string>(), usagePrior: [],
     enabled: true, count: 1, now: now + 20,
     history: model.snapshot(now + 20, { weekday: 1, hour: 9, runningApps }),
   });
-  assert.deepEqual(rank(workContext), ["browser"]);
-  assert.deepEqual(rank(chatContext), ["game"]);
+  assert.deepEqual(rank(localModel, workContext), ["browser"]);
+  assert.deepEqual(rank(localModel, chatContext), ["game"]);
+  assert.deepEqual(rank(globalModel, workContext), ["browser"]);
+  assert.deepEqual(rank(globalModel, chatContext), ["browser"]);
 });
