@@ -79,6 +79,22 @@ function assertBinMatchesArtwork(entry: ReturnType<typeof markerEntries>[number]
     'icon bin bounds differ from artwork bounds');
 }
 
+function binAndArtworkGeometryReady(entry: ReturnType<typeof markerEntries>[number]): boolean {
+    const base = actorProperty(entry.icon, 'icon');
+    const bin = actorProperty(base, '_iconBin');
+    const artwork = actorProperty(base, 'icon');
+    if (!bin.has_allocation() || !bin.is_mapped() ||
+        !artwork.has_allocation() || !artwork.is_mapped()) return false;
+    const [bx, by] = bin.get_transformed_position();
+    const [bw, bh] = bin.get_transformed_size();
+    const [ax, ay] = artwork.get_transformed_position();
+    const [aw, ah] = artwork.get_transformed_size();
+    return [bx, by, bw, bh, ax, ay, aw, ah].every(Number.isFinite) &&
+        bw > 0 && bh > 0 && aw > 0 && ah > 0 &&
+        Math.abs(bx - ax) <= 1 && Math.abs(by - ay) <= 1 &&
+        Math.abs(bw - aw) <= 1 && Math.abs(bh - ah) <= 1;
+}
+
 export async function run() {
     const ext = extension();
     await until(() => Number(ext.state) === ACTIVE, 'extension not active');
@@ -265,9 +281,8 @@ export async function run() {
                 current.marker !== oldMarker || !oldMarker.visible) return false;
             const artwork = actorProperty(current.icon, 'icon');
             if (actorProperty(artwork, 'icon') !== replacementArtwork) return false;
+            if (!binAndArtworkGeometryReady(current)) return false;
             const bin = actorProperty(artwork, '_iconBin');
-            if (!bin.has_allocation() || !bin.is_mapped() ||
-                !replacementArtwork.has_allocation() || !replacementArtwork.is_mapped()) return false;
             const [sx, sy] = bin.get_transformed_position();
             const [sw, sh] = bin.get_transformed_size();
             if (![sx, sy, sw, sh].every(Number.isFinite) || !(sw > 0 && sh > 0)) return false;
@@ -381,7 +396,8 @@ export async function run() {
             'marker did not hide when its Dash icon was unmapped');
         Main.overview.show();
         await until(() => Main.overview.visible && currentBin.is_mapped() && oldMarker.visible &&
-            markerAtCorner(currentTarget, corner), 'marker did not restore after its Dash icon was remapped');
+            binAndArtworkGeometryReady(currentTarget) && markerAtCorner(currentTarget, corner),
+        'marker did not restore with allocated matching artwork after its Dash icon was remapped');
         assertBinMatchesArtwork(currentTarget);
         // notify::child queues a one-shot post-allocation update. Disable while
         // that idle is pending to exercise cleanup of the bin-owned handler.
