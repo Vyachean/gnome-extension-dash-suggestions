@@ -13,6 +13,7 @@ import { HistorySession } from "./history-session.js";
 import { stateHistory } from "./state-history.js";
 import { localTime, observeFocus } from "./focus-collector.js";
 import { observeNotifications } from "./notification-context.js";
+import { workspaceRunningApps } from "./workspace-context.js";
 
 declare function logError(error: unknown, message: string): void;
 
@@ -48,7 +49,14 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
   });
   const canLearn = (): boolean => learningAllowed() && session.ready && settings.get_uint("recommendation-count") > 0;
 
-  const runningApps = (): string[] => appSystem.get_running().filter(permitted).map((app) => app.get_id());
+  const runningApps = (): string[] => {
+    const running = appSystem.get_running().filter(permitted);
+    try {
+      return workspaceRunningApps(running, global.workspace_manager.get_active_workspace());
+    } catch {
+      return running.map((app) => app.get_id());
+    }
+  };
   let notifications: ReturnType<typeof observeNotifications> | null = null;
   const notificationAllowed = (): boolean => privacy.get_boolean("remember-app-usage") &&
     settings.get_boolean("use-notifications") && settings.get_uint("recommendation-count") > 0;
