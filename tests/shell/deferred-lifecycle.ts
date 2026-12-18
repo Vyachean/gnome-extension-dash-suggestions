@@ -134,10 +134,18 @@ export async function run(): Promise<void> {
 
         const recoveryItemsBefore = dashItems();
         nativeQueue.call(dash());
-        await Scripting.sleep(500);
+        await until(() => equal(ids(), [...expectedNative, ...projected]) &&
+            equal(markers(), projected), 'visible native rebuild did not recover ordered projection');
+        const recoveredItems = dashItems();
+        await Scripting.sleep(100);
         visibleRecoveryScenario = {ids: ids(), markers: markers(), favorites: nativeAppIds(),
             projectionPresent: equal(ids(), [...expectedNative, ...projected]),
             nativeQueueInvoked: true, nativeRedisplayObserved: itemsChanged(recoveryItemsBefore)};
+        assert(visibleRecoveryScenario['projectionPresent'], 'visible recovery changed projection order');
+        assert(equal(markers(), projected), 'visible recovery did not restore recommendation markers');
+        assert(equal(nativeAppIds(), expectedNative), 'visible recovery changed favorites');
+        assert(visibleRecoveryScenario['nativeRedisplayObserved'], 'visible native queue did not rebuild Dash items');
+        assert(!itemsChanged(recoveredItems), 'visible recovery caused repeated Dash redisplay work');
 
         assert(Main.extensionManager.disableExtension(UUID), 'final disable failed');
         await until(() => extState() !== ACTIVE, 'final disable did not settle');

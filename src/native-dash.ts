@@ -414,6 +414,8 @@ export class NativeDashController<App extends Application> {
     let swipeSignal = 0;
     let dragging = false;
     let destroySignal = 0;
+    let boxSignals: number[] = [];
+    let redisplaying = false;
     let active = true;
     let destroyed = false;
     let previousIds: readonly string[] = [];
@@ -481,9 +483,14 @@ export class NativeDashController<App extends Application> {
       const projectedSet = new Set(projectedIds);
       const expected = [...projectedIds, ...[...displayed].filter((id) => !projectedSet.has(id))];
 
-      if (suggestions.length === 0) originalRedisplay.call(dash);
-      else withProjectedFavorites(favorites, suggestions, suggestions.length,
-        () => originalRedisplay.call(dash));
+      redisplaying = true;
+      try {
+        if (suggestions.length === 0) originalRedisplay.call(dash);
+        else withProjectedFavorites(favorites, suggestions, suggestions.length,
+          () => originalRedisplay.call(dash));
+      } finally {
+        redisplaying = false;
+      }
       // Only correct the native multi-item diff when the recommendation
       // projection is active and invisible. Never manually move visible icons.
       if (hidden && suggestions.length > 0) restoreOrder(actor, expected, projectedIds.length);
@@ -517,6 +524,18 @@ export class NativeDashController<App extends Application> {
         reconcile();
         return GLib.SOURCE_REMOVE;
       });
+    };
+
+    // A native deferred-work callback captured before this controller was
+    // enabled can rebuild the box without passing through our queue wrapper.
+    // Observe the resulting actor diff and restore the committed projection
+    // once the native operation has completed. Internal redisplays are guarded
+    // so this cannot recursively queue itself.
+    const onNativeBoxMutation = (): void => {
+      if (!active || destroyed || redisplaying || dragging ||
+          Main.overview.dash !== actor || !Main.overview.visible ||
+          recommendationIds.size === 0) return;
+      schedule();
     };
 
     // GNOME can emit hidden and immediately begin a queued reopening in
@@ -565,6 +584,11 @@ export class NativeDashController<App extends Application> {
       active = false;
       cancel();
       for (const signal of overviewSignals) Main.overview.disconnect(signal);
+      const currentBox = boxOf(actor);
+      if (currentBox !== null) for (const signal of boxSignals) {
+        if (GObject.signal_handler_is_connected(currentBox, signal)) currentBox.disconnect(signal);
+      }
+      boxSignals = [];
       if (entrySignal !== 0) overviewGroup.disconnect(entrySignal);
       if (swipeSignal !== 0) swipeTracker?.disconnect(swipeSignal);
       unsubscribe?.();
@@ -584,6 +608,11 @@ export class NativeDashController<App extends Application> {
     };
     try {
       dash[QUEUE_REDISPLAY] = schedule;
+      const box = boxOf(actor);
+      if (box !== null) for (const signal of ["actor-added", "actor-removed"]) {
+        const id = connectSignal(box, signal, onNativeBoxMutation);
+        if (id !== null) boxSignals.push(id);
+      }
       overviewSignals.push(Main.overview.connect("shown", schedule));
       overviewSignals.push(Main.overview.connect("hidden", onHidden));
       entrySignal = overviewGroup.connect("notify::visible", onEntry);
