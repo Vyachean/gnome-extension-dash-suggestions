@@ -95,6 +95,38 @@ function binAndArtworkGeometryReady(entry: ReturnType<typeof markerEntries>[numb
         Math.abs(bw - aw) <= 1 && Math.abs(bh - ah) <= 1;
 }
 
+function geometryReadinessDiagnostic(entries: ReturnType<typeof markerEntries>): void {
+    print('DASH_SUGGESTIONS_GEOMETRY_READINESS_TIMEOUT ' + JSON.stringify(entries.map(entry => {
+        const base = actorProperty(entry.icon, 'icon');
+        const bin = actorProperty(base, '_iconBin');
+        const artwork = actorProperty(base, 'icon');
+        const bounds = (actor: Clutter.Actor): number[] => {
+            const [x, y] = actor.get_transformed_position();
+            const [width, height] = actor.get_transformed_size();
+            return [x, y, width, height];
+        };
+        return {
+            id: entry.id,
+            item: actorId(entry.item), icon: actorId(entry.icon), marker: actorId(entry.marker),
+            bin: actorId(bin), artwork: actorId(artwork),
+            binAllocated: bin.has_allocation(), binMapped: bin.is_mapped(),
+            artworkAllocated: artwork.has_allocation(), artworkMapped: artwork.is_mapped(),
+            binBounds: bounds(bin), artworkBounds: bounds(artwork),
+            finiteBinBounds: bounds(bin).every(Number.isFinite),
+            finiteArtworkBounds: bounds(artwork).every(Number.isFinite),
+        };
+    })));
+}
+
+async function waitForArtworkGeometry(idsToCheck: string[], label: string): Promise<void> {
+    const currentEntries = () => markerEntries().filter(entry =>
+        entry.marker !== undefined && idsToCheck.includes(entry.id));
+    await until(() => {
+        const entries = currentEntries();
+        return entries.length === idsToCheck.length && entries.every(binAndArtworkGeometryReady);
+    }, label, () => geometryReadinessDiagnostic(currentEntries()));
+}
+
 export async function run() {
     const ext = extension();
     await until(() => Number(ext.state) === ACTIVE, 'extension not active');
@@ -163,6 +195,9 @@ export async function run() {
         assert(x >= monitor.x - 1 && x + w <= monitor.x + monitor.width + 1, 'dash overflows monitor');
         assert(unlimitedIds.length < pinned.length + candidates.length, 'all oversized candidates displayed');
         assert(icons.length === unlimitedIds.length, 'unexpected texture count');
+        const smallIconIds = markerEntries().filter(entry => entry.marker !== undefined && unlimitedIds.includes(entry.id))
+            .map(entry => entry.id);
+        await waitForArtworkGeometry(smallIconIds, 'small-icon artwork geometry not ready');
         for (const {id, icon, item, marker} of markerEntries()) {
             assert((marker !== undefined) === candidates.includes(id), 'incorrect marker at small icon size');
             if (marker === undefined) continue;
@@ -192,6 +227,7 @@ export async function run() {
         assert(threeIds.length === pinned.length + 3 && pinned.every((id, i) => threeIds[i] === id),
             'incorrect current three-item Dash IDs');
         const markerTargets = markerEntries().filter(entry => entry.marker !== undefined && threeIds.includes(entry.id));
+        await waitForArtworkGeometry(markerTargets.map(entry => entry.id), 'three-item artwork geometry not ready');
         for (const entry of markerTargets) assertBinMatchesArtwork(entry);
         const threeIconGeometry = iconEntries().map(({id, icon}) => {
             const {left, width} = textureGeometry(icon);
