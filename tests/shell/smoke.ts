@@ -220,7 +220,121 @@ const addNotification = (source: InstanceType<typeof MessageTray.Source>) => {
     return n;
 };
 
+function callSession(busName: string, path: string, interfaceName: string, methodName: string,
+    parameters: GLib.Variant, replyType: GLib.VariantType | null): Promise<GLib.Variant> {
+    return new Promise((resolve, reject) => {
+        Gio.DBus.session.call(busName, path, interfaceName, methodName, parameters,
+            replyType, Gio.DBusCallFlags.NONE, 5000, null, (connection, result) => {
+                try {
+                    resolve(required(connection, 'missing session bus connection').call_finish(result));
+                } catch (error) {
+                    reject(error);
+                }
+            });
+    });
+}
+
+type ProbeNotification = InstanceType<typeof MessageTray.Notification>;
+type ProbeSource = InstanceType<typeof MessageTray.Source> & {
+    app?: Shell.App;
+    notifications: ProbeNotification[];
+};
+
+function isProbeSource(source: InstanceType<typeof MessageTray.Source>): source is ProbeSource {
+    return Array.isArray(Reflect.get(source, 'notifications'));
+}
+
+function privateAppId(source: object): string | null {
+    const app: unknown = Reflect.get(source, '_app');
+    if (typeof app !== 'object' || app === null || !('get_id' in app) || typeof app.get_id !== 'function')
+        return null;
+    const appId: unknown = Reflect.apply(app.get_id, app, []);
+    return typeof appId === 'string' ? appId : null;
+}
+
+async function checkNotificationDbusDelivery(): Promise<void> {
+    const fdoName = 'org.freedesktop.Notifications';
+    const fdoPath = '/org/freedesktop/Notifications';
+    const fdoInterface = 'org.freedesktop.Notifications';
+    const gtkName = 'org.gtk.Notifications';
+    const gtkPath = '/org/gtk/Notifications';
+    const gtkInterface = 'org.gtk.Notifications';
+    const fdoHints = {
+        'desktop-entry': new GLib.Variant('s', 'dash-test-alpha'),
+        urgency: new GLib.Variant('y', 1),
+    };
+    const fdoId = callSession(fdoName, fdoPath, fdoInterface, 'Notify',
+        new GLib.Variant('(susssasa{sv}i)', [
+            'Dash synthetic FDO', 0, '', 'Synthetic FDO title', 'Synthetic FDO body', [], fdoHints, 10000,
+        ]), new GLib.VariantType('(u)'));
+    const gtkId = 'dash-synthetic-gtk';
+    const gtkData = {
+        title: new GLib.Variant('s', 'Synthetic GTK title'),
+        body: new GLib.Variant('s', 'Synthetic GTK body'),
+        priority: new GLib.Variant('s', 'normal'),
+    };
+    let fdoNotificationId = 0;
+    try {
+        await callSession(gtkName, gtkPath, gtkInterface, 'AddNotification',
+            new GLib.Variant('(ssa{sv})', ['dash-test-beta', gtkId, gtkData]), null);
+        const fdoReply = (await fdoId).deepUnpack();
+        if (!Array.isArray(fdoReply) || typeof fdoReply[0] !== 'number')
+            throw new Error('invalid FDO Notify reply');
+        fdoNotificationId = fdoReply[0];
+        await until(() => {
+            const sources = Main.messageTray.getSources().filter(isProbeSource);
+            return sources.some(source => source.notifications.some(notification => notification.title === 'Synthetic FDO title')) &&
+                sources.some(source => source.notifications.some(notification => notification.title === 'Synthetic GTK title'));
+        }, 'synthetic D-Bus notifications delivered');
+
+        const sources = Main.messageTray.getSources().filter(isProbeSource);
+        const fdoSource = required(sources.find(source => source.notifications.some(notification => notification.title === 'Synthetic FDO title')),
+            'missing synthetic FDO source');
+        const gtkSource = required(sources.find(source => source.notifications.some(notification => notification.title === 'Synthetic GTK title')),
+            'missing synthetic GTK source');
+        const fdoNotification = required(fdoSource.notifications.find(notification => notification.title === 'Synthetic FDO title'),
+            'missing synthetic FDO notification');
+        const gtkNotification = required(gtkSource.notifications.find(notification => notification.title === 'Synthetic GTK title'),
+            'missing synthetic GTK notification');
+        const report = {
+            fdo: {
+                appId: fdoSource.app?.get_id() ?? null,
+                sourceTitle: fdoSource.title ?? null,
+                notificationTitle: fdoNotification.title ?? null,
+                body: fdoNotification.body ?? null,
+                urgency: fdoNotification.urgency ?? null,
+                datetime: fdoNotification.datetime?.to_unix() ?? null,
+                fields: Object.keys(fdoSource).toSorted(),
+            },
+            gtk: {
+                appId: privateAppId(gtkSource),
+                sourceTitle: gtkSource.title ?? null,
+                notificationTitle: gtkNotification.title ?? null,
+                body: gtkNotification.body ?? null,
+                urgency: gtkNotification.urgency ?? null,
+                datetime: gtkNotification.datetime?.to_unix() ?? null,
+                fields: Object.keys(gtkSource).toSorted(),
+            },
+            sameSenderConnection: Gio.DBus.session.get_unique_name(),
+        };
+        assert(report.fdo.appId === 'dash-test-alpha.desktop', 'FDO desktop-entry did not resolve app');
+        assert(report.gtk.appId === 'dash-test-beta.desktop', 'GTK app_id did not resolve app');
+        assert(report.fdo.notificationTitle === 'Synthetic FDO title' && report.fdo.body === 'Synthetic FDO body',
+            'FDO title/body not retained');
+        assert(report.gtk.notificationTitle === 'Synthetic GTK title' && report.gtk.body === 'Synthetic GTK body',
+            'GTK title/body not retained');
+        print('DASH_SUGGESTIONS_NOTIFICATION_DBUS ' + JSON.stringify(report));
+    } finally {
+        if (fdoNotificationId)
+            await callSession(fdoName, fdoPath, fdoInterface, 'CloseNotification',
+                new GLib.Variant('(u)', [fdoNotificationId]), null);
+        await callSession(gtkName, gtkPath, gtkInterface, 'RemoveNotification',
+            new GLib.Variant('(ss)', ['dash-test-beta', gtkId]), null);
+    }
+}
+
 async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
+    await checkNotificationDbusDelivery();
     const ext = extension();
     const notification_contextModule: unknown = await import(ext.dir.get_child('notification-context.js').get_uri());
     if (!is_notification_context(notification_contextModule)) throw new Error('missing notification-context exports');
