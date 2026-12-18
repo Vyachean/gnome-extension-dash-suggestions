@@ -264,14 +264,6 @@ async function checkNotificationDbusDelivery(): Promise<void> {
         'desktop-entry': new GLib.Variant('s', 'dash-test-alpha'),
         urgency: new GLib.Variant('y', 1),
     };
-    const fdoId = callSession(fdoName, fdoPath, fdoInterface, 'Notify',
-        new GLib.Variant('(susssasa{sv}i)', [
-            'Dash synthetic FDO', 0, '', 'Synthetic FDO title', 'Synthetic FDO body', [], fdoHints, 10000,
-        ]), new GLib.VariantType('(u)'));
-    const sharedFdoId = callSession(fdoName, fdoPath, fdoInterface, 'Notify',
-        new GLib.Variant('(susssasa{sv}i)', [
-            'Dash synthetic FDO', 0, '', 'Synthetic FDO second title', 'Synthetic FDO second body', [], fdoHints, 10000,
-        ]), new GLib.VariantType('(u)'));
     const gtkId = 'dash-synthetic-gtk';
     const gtkData = {
         title: new GLib.Variant('s', 'Synthetic GTK title'),
@@ -281,16 +273,31 @@ async function checkNotificationDbusDelivery(): Promise<void> {
     let fdoNotificationId = 0;
     let sharedFdoNotificationId = 0;
     try {
-        await callSession(gtkName, gtkPath, gtkInterface, 'AddNotification',
-            new GLib.Variant('(ssa{sv})', [gtkAppId, gtkId, gtkData]), null);
-        const fdoReply = (await fdoId).deepUnpack();
+        print('DASH_TEST_STAGE notification-dbus-fdo-first-send');
+        const fdoReply = (await callSession(fdoName, fdoPath, fdoInterface, 'Notify',
+            new GLib.Variant('(susssasa{sv}i)', [
+                'Dash synthetic FDO', 0, '', 'Synthetic FDO title', 'Synthetic FDO body', [], fdoHints, 10000,
+            ]), new GLib.VariantType('(u)'))).deepUnpack();
         if (!Array.isArray(fdoReply) || typeof fdoReply[0] !== 'number')
             throw new Error('invalid FDO Notify reply');
         fdoNotificationId = fdoReply[0];
-        const sharedFdoReply = (await sharedFdoId).deepUnpack();
+        print('DASH_TEST_STAGE notification-dbus-fdo-first-reply');
+
+        print('DASH_TEST_STAGE notification-dbus-fdo-second-send');
+        const sharedFdoReply = (await callSession(fdoName, fdoPath, fdoInterface, 'Notify',
+            new GLib.Variant('(susssasa{sv}i)', [
+                'Dash synthetic FDO', 0, '', 'Synthetic FDO second title', 'Synthetic FDO second body', [], fdoHints, 10000,
+            ]), new GLib.VariantType('(u)'))).deepUnpack();
         if (!Array.isArray(sharedFdoReply) || typeof sharedFdoReply[0] !== 'number')
             throw new Error('invalid shared FDO Notify reply');
         sharedFdoNotificationId = sharedFdoReply[0];
+        print('DASH_TEST_STAGE notification-dbus-fdo-second-reply');
+
+        print('DASH_TEST_STAGE notification-dbus-gtk-send');
+        await callSession(gtkName, gtkPath, gtkInterface, 'AddNotification',
+            new GLib.Variant('(ssa{sv})', [gtkAppId, gtkId, gtkData]), null);
+        print('DASH_TEST_STAGE notification-dbus-gtk-reply');
+        print('DASH_TEST_STAGE notification-dbus-wait-delivery');
         await until(() => {
             const sources = Main.messageTray.getSources().filter(isProbeSource);
             return sources.some(source => source.notifications.some(notification => notification.title === 'Synthetic FDO title') &&
@@ -342,14 +349,20 @@ async function checkNotificationDbusDelivery(): Promise<void> {
         assert(report.gtk.notificationTitle === 'Synthetic GTK title', 'GTK title not retained');
         print('DASH_SUGGESTIONS_NOTIFICATION_DBUS ' + JSON.stringify(report));
     } finally {
-        if (fdoNotificationId)
+        if (fdoNotificationId) {
+            print('DASH_TEST_STAGE notification-dbus-close-fdo-first');
             await callSession(fdoName, fdoPath, fdoInterface, 'CloseNotification',
                 new GLib.Variant('(u)', [fdoNotificationId]), null);
-        if (sharedFdoNotificationId)
+        }
+        if (sharedFdoNotificationId) {
+            print('DASH_TEST_STAGE notification-dbus-close-fdo-second');
             await callSession(fdoName, fdoPath, fdoInterface, 'CloseNotification',
                 new GLib.Variant('(u)', [sharedFdoNotificationId]), null);
+        }
+        print('DASH_TEST_STAGE notification-dbus-remove-gtk');
         await callSession(gtkName, gtkPath, gtkInterface, 'RemoveNotification',
             new GLib.Variant('(ss)', [gtkAppId, gtkId]), null);
+        print('DASH_TEST_STAGE notification-dbus-wait-cleanup');
         await until(() => !Main.messageTray.getSources().filter(isProbeSource)
             .some(source => source.notifications.some(notification =>
                 notification.title === 'Synthetic FDO title' || notification.title === 'Synthetic FDO second title' ||
