@@ -122,27 +122,41 @@ settle();
 settings.set_boolean('learn-usage', false);
 settle();
 assert(learn.active && secondLearn.active, 'closed preferences windows disconnect settings handlers');
-// Inject failures through callbacks around a real Gio.Settings instance. This
-// avoids constructing an unregistered GObject subclass while proving each
-// staged write and Clear path reaches the failure seam.
+// Inject failures through a factory for the actual delayed transaction. The
+// factory keeps a real Gio.Settings object and wraps only its instance methods;
+// no global Gio.Settings prototype is changed.
 settings.set_boolean('learn-usage', true);
 const failureWindow = new Adw.PreferencesWindow();
 const setterCalls = {learn: 0, generation: 0, clear: 0};
+let delayedFactoryCalls = 0;
 fillPreferences(failureWindow, settings, t, {
-    setBoolean: (key, _value, write) => {
-        if (key === 'learn-usage') {
-            setterCalls.learn++;
-            write();
-        }
-        return false;
+    createDelayedSettings: source => {
+        delayedFactoryCalls++;
+        const delayed = new Gio.Settings({settings_schema: source.settings_schema, path: source.path});
+        delayed.delay();
+        return {
+            set_boolean: (key, value) => {
+                if (key === 'learn-usage') {
+                    setterCalls.learn++;
+                    delayed.set_boolean(key, value);
+                    return false;
+                }
+                return delayed.set_boolean(key, value);
+            },
+            set_uint: (key, value) => {
+                if (key === 'history-reset-generation') {
+                    setterCalls.generation++;
+                    delayed.set_uint(key, value);
+                    return false;
+                }
+                return delayed.set_uint(key, value);
+            },
+            apply: () => delayed.apply(),
+            revert: () => delayed.revert(),
+        };
     },
     setUint: (key, _value, write) => {
         if (key === 'history-reset-generation') {
-            setterCalls.generation++;
-            if (setterCalls.generation === 1) {
-                write();
-                return false;
-            }
             setterCalls.clear++;
             return false;
         }
@@ -155,6 +169,7 @@ const failedLearn = required([...walk(failureWindow)].find((widget): widget is A
 failedLearn.active = false;
 settle();
 assert(setterCalls.learn === 1 && setterCalls.generation === 1, 'opt-out failure injection reaches both staged setters');
+assert(delayedFactoryCalls === 1, 'failure injection uses the private delayed settings transaction');
 assert(failedLearn.active && failedLearn.subtitle === t('Could not update learning privacy settings. Check that the settings are writable and try again.'), 'learning write failure restores switch and reports localized error');
 assert(settings.get_boolean('learn-usage') && settings.get_uint('history-reset-generation') === failureGeneration, 'failed staged opt-out reverts both settings');
 const failedReset = required([...walk(failureWindow)].find((widget): widget is Adw.ActionRow => widget instanceof Adw.ActionRow && widget.title === t('Clear learned history')), 'failure test clear row');

@@ -8,6 +8,14 @@ import { exclusionsPage } from "./prefs-exclusions.js";
 export interface PreferencesSettingsOperations {
   setBoolean?: (key: string, value: boolean, write: () => boolean) => boolean;
   setUint?: (key: string, value: number, write: () => boolean) => boolean;
+  createDelayedSettings?: (settings: Gio.Settings) => DelayedPreferencesSettings;
+}
+
+export interface DelayedPreferencesSettings {
+  set_boolean(key: string, value: boolean): boolean;
+  set_uint(key: string, value: number): boolean;
+  apply(): void;
+  revert(): void;
 }
 
 // Standalone UI construction; translation domain and settings are supplied by
@@ -17,8 +25,12 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
   const setUint = (key: string, value: number, write: () => boolean): boolean => operations.setUint?.(key, value, write) ?? write();
   // Use a private delayed view for the two-key privacy transaction. Applying
   // it publishes the opt-out and history invalidation together.
-  const privacySettings = new Gio.Settings({ settings_schema: settings.settings_schema, path: settings.path });
-  privacySettings.delay();
+  const createDelayedSettings = operations.createDelayedSettings ?? ((source: Gio.Settings): DelayedPreferencesSettings => {
+    const delayed = new Gio.Settings({ settings_schema: source.settings_schema, path: source.path });
+    delayed.delay();
+    return delayed;
+  });
+  const privacySettings = createDelayedSettings(settings);
   const page = new Adw.PreferencesPage({ title: _("Recommendations") });
   const group = new Adw.PreferencesGroup({ title: _("Dash") });
   const row = new Adw.SpinRow({
@@ -69,8 +81,8 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
       return;
     }
     const nextGeneration = (settings.get_uint("history-reset-generation") + 1) % 4294967296;
-    const stagedLearn = setBoolean("learn-usage", false, () => privacySettings.set_boolean("learn-usage", false));
-    const stagedReset = setUint("history-reset-generation", nextGeneration, () => privacySettings.set_uint("history-reset-generation", nextGeneration));
+    const stagedLearn = privacySettings.set_boolean("learn-usage", false);
+    const stagedReset = privacySettings.set_uint("history-reset-generation", nextGeneration);
     if (!stagedLearn || !stagedReset) {
       privacySettings.revert();
       syncLearn();
