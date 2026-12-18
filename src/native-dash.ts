@@ -10,6 +10,7 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 import { type Application, type FavoriteReaders, withProjectedFavorites } from "./projection.js";
 import { fitSuggestions } from "./capacity.js";
+import { markerPosition, markerSize, type MarkerCorner } from "./marker-sizing.js";
 
 // Private Shell methods: limited to the native GNOME 51 proof of concept.
 const QUEUE_REDISPLAY = "_queueRedisplay";
@@ -31,11 +32,34 @@ declare function logError(error: unknown, message: string): void;
 const MAX_WIDTH = "_maxWidth";
 const BOX = "_box";
 const MAX_HEIGHT = "_maxHeight";
+const ICON_BIN = "_iconBin";
 const MIN_ICON_SIZE = 16;
 const SEPARATOR = "_separator";
 type DashActor = InstanceType<typeof Dash.Dash>;
 type NativeIcon = InstanceType<typeof Dash.DashIcon>;
 type NativeItem = InstanceType<typeof Dash.DashItemContainer>;
+type SignalOwner = { actor: GObject.Object; signal: number; destroySignal: number | null; alive: boolean };
+
+function connectSignal(actor: GObject.Object, signal: string, callback: () => void): number | null {
+  const type: unknown = Reflect.get(actor.constructor, "$gtype");
+  if (typeof type !== "object" || type === null || !("name" in type) || typeof type.name !== "string") return null;
+  const gtype = GObject.type_from_name(type.name);
+  if (gtype.name.length === 0 || GObject.signal_lookup(signal.split("::", 1)[0] ?? signal, gtype) === 0) return null;
+  const connect: unknown = Reflect.get(actor, "connect");
+  if (typeof connect !== "function") return null;
+  const result: unknown = Reflect.apply(connect, actor, [signal, callback]);
+  return typeof result === "number" && Number.isInteger(result) && result > 0 ? result : null;
+}
+
+function trackSignal(owners: SignalOwner[], actor: GObject.Object, signal: string, callback: () => void): void {
+  const id = connectSignal(actor, signal, callback);
+  if (id === null) return;
+  const owner: SignalOwner = { actor, signal: id, destroySignal: null, alive: true };
+  owners.push(owner);
+  // A descendant can be disposed before the owning DashIcon emits destroy.
+  // Record that fact while the actor is alive so cleanup never probes a dead GObject.
+  owner.destroySignal = connectSignal(actor, "destroy", () => { owner.alive = false; });
+}
 
 function boxOf(actor: DashActor): St.Widget | null {
   return BOX in actor && actor[BOX] instanceof St.Widget ? actor[BOX] : null;
@@ -53,16 +77,26 @@ function iconOf(item: Clutter.Actor): NativeIcon | null {
 // without wrapping/reparenting the button or touching its running indicator.
 class SuggestionMarkers {
   private readonly marks = new Map<NativeItem, {
-    marker: St.Label;
+    marker: St.Widget;
     name: string;
-    icon: NativeIcon;
+    icon: NativeIcon | null;
     destroySignal: number;
+    allocationSignals: SignalOwner[];
+    iconBin: St.Widget | null;
+    iconBinSignal: number;
+    iconBinDestroySignal: number;
+    iconBinState: { alive: boolean };
+    replacementIdle: number;
     menuSignal: number;
     section: PopupMenu.PopupMenuSection | null;
   }>();
 
   constructor(private readonly exclude: (id: string) => boolean,
-    private readonly isRecommended: (id: string) => boolean) {}
+    private readonly isRecommended: (id: string) => boolean,
+    private readonly show: () => boolean,
+    private readonly percent: () => number,
+    private readonly corner: () => MarkerCorner,
+    private readonly markerUri: string) {}
 
   sync(actor: DashActor, ids: ReadonlySet<string>): void {
     const box = boxOf(actor);
@@ -80,24 +114,47 @@ class SuggestionMarkers {
       if (this.marks.has(item)) continue;
       const icon = iconOf(item);
       if (icon === null) continue;
-      const marker = new St.Label({
+      const marker = new St.Widget({
         name: "dash-suggestions-marker",
-        text: "✦",
-        style: "font-size: 9px; font-weight: bold; padding: 0;",
+        style: `background-image: url("${this.markerUri}"); background-size: contain; background-repeat: no-repeat;`,
         reactive: false,
         can_focus: false,
         x_align: Clutter.ActorAlign.END,
         y_align: Clutter.ActorAlign.START,
       });
       const destroySignal = icon.connect("destroy", () => {
-        const mark = this.marks.get(item);
-        if (mark === undefined) return;
-        this.marks.delete(item);
-        // DashItemContainer destruction does not own sections attached to the
-        // icon's AppMenu. Remove our section explicitly while that menu lives.
-        mark.section?.destroy();
-        mark.marker.destroy();
+        this.remove(item, true);
       });
+      const allocationSignals: SignalOwner[] = [];
+      for (const signal of ["notify::x", "notify::y", "notify::width", "notify::height", "allocation-changed"]) {
+        trackSignal(allocationSignals, icon, signal, () => this.updateItem(item));
+        trackSignal(allocationSignals, item, signal, () => this.updateItem(item));
+      }
+      let iconBin: St.Widget | null = null;
+      let iconBinSignal = 0;
+      const iconBinState = { alive: true };
+      let iconBinDestroySignal = 0;
+      let replacementIdle = 0;
+      const baseActor: unknown = "icon" in icon ? icon.icon : null;
+      if (baseActor instanceof GObject.Object) {
+        const bin: unknown = ICON_BIN in baseActor ? Reflect.get(baseActor, ICON_BIN) : null;
+        if (bin instanceof St.Widget) {
+          iconBin = bin;
+          iconBinDestroySignal = connectSignal(bin, "destroy", () => { iconBinState.alive = false; }) ?? 0;
+          iconBinSignal = connectSignal(bin, "notify::child", () => {
+            this.updateItem(item);
+            const mark = this.marks.get(item);
+            if (mark === undefined || mark.replacementIdle !== 0) return;
+            mark.replacementIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+              mark.replacementIdle = 0;
+              if (this.marks.get(item) === mark) this.updateItem(item);
+              return GLib.SOURCE_REMOVE;
+            });
+          }) ?? 0;
+          for (const signal of ["notify::width", "notify::height", "notify::mapped", "allocation-changed"])
+            trackSignal(allocationSignals, bin, signal, () => this.updateItem(item));
+        }
+      }
       const menuSignal = icon.connect("menu-state-changed", () => {
         if (!this.isRecommended(id)) return;
         const rawMenu: unknown = Reflect.get(icon, "_menu");
@@ -112,21 +169,110 @@ class SuggestionMarkers {
         menu.addMenuItem(section);
         mark.section = section;
       });
-      this.marks.set(item, { marker, name, icon, destroySignal, menuSignal, section: null });
+      this.marks.set(item, { marker, name, icon, destroySignal, allocationSignals,
+        iconBin, iconBinSignal, iconBinDestroySignal, iconBinState, replacementIdle, menuSignal, section: null });
       item.add_child(marker);
       item.setLabelText(`${name} — ${_("Recommendation")}`);
     }
+    this.update();
   }
 
-  private remove(item: NativeItem): void {
+  update(): void {
+    for (const item of this.marks.keys()) this.updateItem(item);
+  }
+
+  private updateItem(item: NativeItem): void {
+    const mark = this.marks.get(item);
+    if (mark === undefined) return;
+    if (!mark.iconBinState.alive) {
+      if (mark.marker.visible) mark.marker.visible = false;
+      return;
+    }
+    const visible = this.show();
+    const iconBin = mark.iconBin;
+    if (!visible || iconBin === null || !iconBin.is_mapped() || !iconBin.is_visible() ||
+        !Number.isFinite(iconBin.width) || !Number.isFinite(iconBin.height) ||
+        iconBin.width <= 0 || iconBin.height <= 0) {
+      if (mark.marker.visible) mark.marker.visible = false;
+      return;
+    }
+    // BaseIcon.update() removes the old child before installing its replacement.
+    // During that short mapped interval the bin remains the stable artwork box,
+    // even if Clutter has not allocated the new child (or the bin) yet. Preserve
+    // the previous geometry until mapped positive bin bounds can be measured.
+    if (!("child" in iconBin) || iconBin.child === null) return;
+    // The bin's finite bounds are the stable geometry source during replacement;
+    // requiring has_allocation() here can strand a marker hidden after child swap.
+    const [stageX, stageY] = iconBin.get_transformed_position();
+    const [width, height] = iconBin.get_transformed_size();
+    if (!(Number.isFinite(stageX) && Number.isFinite(stageY) && Number.isFinite(width) &&
+        Number.isFinite(height) && width > 0 && height > 0)) {
+      if (mark.marker.visible) mark.marker.visible = false;
+      return;
+    }
+    const [ok, left, top] = item.transform_stage_point(stageX, stageY);
+    const [okRight, right, bottom] = item.transform_stage_point(stageX + width, stageY + height);
+    if (!ok || !okRight || ![left, top, right, bottom].every(Number.isFinite) || !(right > left && bottom > top)) {
+      if (mark.marker.visible) mark.marker.visible = false;
+      return;
+    }
+    const localWidth = right - left;
+    const localHeight = bottom - top;
+    const size = markerSize(Math.min(localWidth, localHeight), this.percent());
+    const inset = Math.max(1, Math.round(size * 0.12));
+    const [mx, my] = markerPosition(this.corner(), localWidth, localHeight, size, inset);
+    const x = left + mx;
+    const y = top + my;
+    if (mark.marker.width !== size || mark.marker.height !== size) mark.marker.set_size(size, size);
+    const [oldX, oldY] = mark.marker.get_position();
+    if (oldX !== x || oldY !== y) mark.marker.set_position(x, y);
+    if (!mark.marker.visible) mark.marker.visible = true;
+  }
+
+  private remove(item: NativeItem, iconDestroyed = false): void {
     const mark = this.marks.get(item);
     if (mark === undefined) return;
     this.marks.delete(item);
-    mark.icon.disconnect(mark.destroySignal);
-    mark.icon.disconnect(mark.menuSignal);
+    const icon = mark.icon;
+    const destroySignal = mark.destroySignal;
+    const menuSignal = mark.menuSignal;
+    const allocationSignals = mark.allocationSignals;
+    const iconBin = mark.iconBin;
+    const iconBinSignal = mark.iconBinSignal;
+    const iconBinDestroySignal = mark.iconBinDestroySignal;
+    const iconBinState = mark.iconBinState;
+    const iconBinAlive = iconBinState.alive;
+    const replacementIdle = mark.replacementIdle;
+    mark.iconBin = null;
+    mark.icon = null;
+    mark.iconBinSignal = 0;
+    mark.iconBinDestroySignal = 0;
+    iconBinState.alive = false;
+    mark.replacementIdle = 0;
+    mark.allocationSignals = [];
+    mark.destroySignal = 0;
+    mark.menuSignal = 0;
+    if (!iconDestroyed) {
+      if (icon !== null && destroySignal !== 0 && GObject.signal_handler_is_connected(icon, destroySignal)) icon.disconnect(destroySignal);
+      if (icon !== null && menuSignal !== 0 && GObject.signal_handler_is_connected(icon, menuSignal)) icon.disconnect(menuSignal);
+    }
+    for (const pair of allocationSignals) {
+      if (iconDestroyed && pair.actor === icon) continue;
+      if (!pair.alive) continue;
+      if (GObject.signal_handler_is_connected(pair.actor, pair.signal)) pair.actor.disconnect(pair.signal);
+      if (pair.destroySignal !== null && GObject.signal_handler_is_connected(pair.actor, pair.destroySignal))
+        pair.actor.disconnect(pair.destroySignal);
+    }
+    if (!iconDestroyed && iconBinAlive && iconBin !== null) {
+      if (iconBinSignal !== 0 && GObject.signal_handler_is_connected(iconBin, iconBinSignal))
+        iconBin.disconnect(iconBinSignal);
+      if (iconBinDestroySignal !== 0 && GObject.signal_handler_is_connected(iconBin, iconBinDestroySignal))
+        iconBin.disconnect(iconBinDestroySignal);
+    }
+    if (replacementIdle !== 0) GLib.source_remove(replacementIdle);
     mark.section?.destroy();
     mark.marker.destroy();
-    item.setLabelText(mark.name);
+    if (!iconDestroyed) item.setLabelText(mark.name);
   }
 
   clear(): void {
@@ -231,6 +377,11 @@ export interface DashSource<App extends Application> {
   readonly select: (count: number, displayed: ReadonlySet<string>, previousIds: readonly string[]) => readonly App[];
   readonly subscribe: (refresh: () => void) => () => void;
   readonly exclude: (id: string) => boolean;
+  readonly showMarker: () => boolean;
+  readonly markerSize: () => number;
+  readonly markerPosition: () => MarkerCorner;
+  readonly markerAssetUri: string;
+  readonly subscribeMarker: (refresh: () => void) => () => void;
 }
 
 // The only module that knows private native Dash internals.
@@ -251,6 +402,7 @@ export class NativeDashController<App extends Application> {
     const descriptor = Object.getOwnPropertyDescriptor(dash, "_queueRedisplay");
     const favorites = this.source.favorites;
     let unsubscribe: (() => void) | null = null;
+    let unsubscribeMarker: (() => void) | null = null;
     let idle = 0;
     const overviewSignals: number[] = [];
     const overviewGroup = Main.layoutManager.overviewGroup;
@@ -273,8 +425,8 @@ export class NativeDashController<App extends Application> {
       !Object.hasOwn(favorites.getFavoriteMap(), id) &&
       this.source.getRequestedCount() > 0 &&
       this.source.filterAllowed(committed).some((app) => app.get_id() === id);
-    const markers = new SuggestionMarkers((id) => this.source.exclude(id),
-      ownsRecommendation);
+    const markers = new SuggestionMarkers((id) => this.source.exclude(id), ownsRecommendation,
+      this.source.showMarker, this.source.markerSize, this.source.markerPosition, this.source.markerAssetUri);
 
     const cancel = (): void => {
       if (idle !== 0) {
@@ -401,6 +553,7 @@ export class NativeDashController<App extends Application> {
         schedule();
       }
     };
+    const visualRefresh = (): void => markers.update();
 
     const dragBegin = (): void => { dragging = true; };
     const dragEnd = (): void => {
@@ -415,6 +568,7 @@ export class NativeDashController<App extends Application> {
       if (entrySignal !== 0) overviewGroup.disconnect(entrySignal);
       if (swipeSignal !== 0) swipeTracker?.disconnect(swipeSignal);
       unsubscribe?.();
+      unsubscribeMarker?.();
       if (!destroyed) {
         markers.clear();
         if (destroySignal !== 0) actor.disconnect(destroySignal);
@@ -449,6 +603,7 @@ export class NativeDashController<App extends Application> {
       overviewSignals.push(Main.overview.connect("window-drag-end", dragEnd));
       overviewSignals.push(Main.overview.connect("window-drag-cancelled", dragEnd));
       unsubscribe = this.source.subscribe(refresh);
+      unsubscribeMarker = this.source.subscribeMarker(visualRefresh);
       destroySignal = actor.connect("destroy", () => {
         destroyed = true;
         this.disable();

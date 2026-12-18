@@ -79,3 +79,30 @@ msgstr "Виключені програми все ще можуть відоб�
 
 msgid "Recommendation"
 msgstr "Рекомендація"
+
+msgid "Recommendation marker"
+msgstr "Маркер рекомендації"
+
+msgid "Show recommendation marker"
+msgstr "Показувати маркер рекомендації"
+
+msgid "Marker size"
+msgstr "Розмір маркера"
+
+msgid "Percentage of icon size; rendered size is clamped to 8–20 logical pixels."
+msgstr "Відсоток від розміру піктограми; розмір обмежено 8–20 логічними пікселями."
+
+msgid "Marker position"
+msgstr "Позиція маркера"
+
+msgid "Top left"
+msgstr "Згори ліворуч"
+
+msgid "Top right"
+msgstr "Згори праворуч"
+
+msgid "Bottom left"
+msgstr "Знизу ліворуч"
+
+msgid "Bottom right"
+msgstr "Знизу праворуч"

@@ -51,6 +51,27 @@ fillPreferences(window, settings, t);
 window.present();
 settle();
 assert(window.visible_page !== null && window.search_enabled, 'preferences pages and search');
+const markerToggle = row('Show recommendation marker', Adw.SwitchRow);
+const markerSize = row('Marker size', Adw.SpinRow);
+const markerPosition = row('Marker position', Adw.ComboRow);
+assert(markerToggle.active && markerSize.value === 20 && markerPosition.selected === 1,
+    'marker preference defaults');
+assert(markerSize.sensitive && markerPosition.sensitive, 'marker controls enabled by default');
+markerToggle.active = false;
+settle();
+assert(!settings.get_boolean('show-marker') && !markerSize.sensitive && !markerPosition.sensitive,
+    'hiding marker persists and disables size and position');
+settings.set_boolean('show-marker', true);
+settings.set_uint('marker-size', 30);
+settings.set_string('marker-position', 'bottom-left');
+settle();
+assert(markerToggle.active && markerSize.value === 30 && markerPosition.selected === 2,
+    'external marker settings synchronize with GTK controls');
+markerSize.value = 10;
+markerPosition.selected = 3;
+settle();
+assert(settings.get_uint('marker-size') === 10 && settings.get_string('marker-position') === 'bottom-right',
+    'GTK marker controls persist changes');
 const count = row('Number of recommendations', Adw.SpinRow);
 assert(count.value === 3, 'initial count binding');
 count.value = 0;

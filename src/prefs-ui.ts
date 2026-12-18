@@ -41,6 +41,34 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
   });
   settings.bind("recommendation-count", row, "value", Gio.SettingsBindFlags.DEFAULT);
   group.add(row);
+  const markerGroup = new Adw.PreferencesGroup({ title: _("Recommendation marker") });
+  const markerVisible = new Adw.SwitchRow({ title: _("Show recommendation marker") });
+  settings.bind("show-marker", markerVisible, "active", Gio.SettingsBindFlags.DEFAULT);
+  markerGroup.add(markerVisible);
+  const markerSize = new Adw.SpinRow({
+    title: _("Marker size"), subtitle: _("Percentage of icon size; rendered size is clamped to 8–20 logical pixels."),
+    adjustment: new Gtk.Adjustment({ lower: 10, upper: 30, step_increment: 5, page_increment: 5 }), digits: 0,
+  });
+  settings.bind("marker-size", markerSize, "value", Gio.SettingsBindFlags.DEFAULT);
+  markerGroup.add(markerSize);
+  const markerPosition = new Adw.ComboRow({ title: _("Marker position") });
+  markerPosition.model = Gtk.StringList.new([_("Top left"), _("Top right"), _("Bottom left"), _("Bottom right")]);
+  const corners = ["top-left", "top-right", "bottom-left", "bottom-right"];
+  const updateCorner = (): void => { settings.set_string("marker-position", corners[markerPosition.selected] ?? "top-right"); };
+  markerPosition.selected = Math.max(0, corners.indexOf(settings.get_string("marker-position")));
+  markerPosition.connect("notify::selected", updateCorner);
+  const cornerSignal = settings.connect("changed::marker-position", () => {
+    const index = corners.indexOf(settings.get_string("marker-position"));
+    if (index >= 0 && markerPosition.selected !== index) markerPosition.selected = index;
+  });
+  markerGroup.add(markerPosition);
+  const updateSensitivity = (): void => {
+    markerSize.sensitive = markerVisible.active;
+    markerPosition.sensitive = markerVisible.active;
+  };
+  markerVisible.connect("notify::active", updateSensitivity);
+  updateSensitivity();
+  page.add(markerGroup);
   page.add(group);
   const privacy = new Adw.PreferencesGroup({ title: _("Learning and privacy") });
   const learn = new Adw.SwitchRow({
@@ -137,6 +165,7 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
+    settings.disconnect(cornerSignal);
     for (const signal of settingsSignals) settings.disconnect(signal);
     privacySettings.revert();
     exclusions.dispose();

@@ -79,3 +79,30 @@ msgstr "Ausgeschlossene Anwendungen können weiterhin als Favoriten oder laufend
 
 msgid "Recommendation"
 msgstr "Empfehlung"
+
+msgid "Recommendation marker"
+msgstr "Empfehlungsmarkierung"
+
+msgid "Show recommendation marker"
+msgstr "Empfehlungsmarkierung anzeigen"
+
+msgid "Marker size"
+msgstr "Markierungsgröße"
+
+msgid "Percentage of icon size; rendered size is clamped to 8–20 logical pixels."
+msgstr "Prozentsatz der Symbolgröße; die angezeigte Größe wird auf 8–20 logische Pixel begrenzt."
+
+msgid "Marker position"
+msgstr "Position der Markierung"
+
+msgid "Top left"
+msgstr "Oben links"
+
+msgid "Top right"
+msgstr "Oben rechts"
+
+msgid "Bottom left"
+msgstr "Unten links"
+
+msgid "Bottom right"
+msgstr "Unten rechts"
