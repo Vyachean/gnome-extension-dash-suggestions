@@ -43,7 +43,10 @@ function stableBinGeometryReady(entry: ReturnType<typeof markerEntries>[number])
     const bin = actorProperty(actorProperty(entry.icon, 'icon'), '_iconBin');
     if (!bin.is_mapped()) return false;
     const values = bounds(bin);
-    return values.every(Number.isFinite) && values[2] > 0 && values[3] > 0;
+    const width = values[2];
+    const height = values[3];
+    return values.every(Number.isFinite) && width !== undefined && height !== undefined &&
+        width > 0 && height > 0;
 }
 async function nextOverview(predicate: () => boolean, message: string): Promise<void> {
     await commitOverview(predicate, message, until);
