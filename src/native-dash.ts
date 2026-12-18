@@ -10,6 +10,7 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 import { type Application, type FavoriteReaders, withProjectedFavorites } from "./projection.js";
 import { fitSuggestions } from "./capacity.js";
+import { retainVisibleMembership } from "./visible-membership.js";
 import { markerPosition, markerSize, type MarkerCorner } from "./marker-sizing.js";
 
 // Private Shell methods: limited to the native GNOME 51 proof of concept.
@@ -423,6 +424,11 @@ export class NativeDashController<App extends Application> {
     let committed: readonly App[] = [];
     let initialized = false;
     let recommendationIds = new Set<string>();
+    // Visible membership may shrink when native running apps or monitor
+    // geometry consume slots. Keep those evictions for the rest of this
+    // Overview session so a later capacity increase cannot refill the Dash
+    // and move icons under the pointer. The next hidden pass may select anew.
+    let visibleSuggestionIds: Set<string> | null = null;
     const ownsRecommendation = (id: string): boolean => recommendationIds.has(id) &&
       !this.source.getDisplayed().has(id) &&
       !Object.hasOwn(favorites.getFavoriteMap(), id) &&
@@ -460,6 +466,7 @@ export class NativeDashController<App extends Application> {
         const count = availableCount(actor, displayed.size, requested);
         committed = count === 0 ? [] : this.source.select(count, displayed, previousIds);
         previousIds = committed.map((app) => app.get_id());
+        visibleSuggestionIds = new Set(committed.map((app) => app.get_id()));
         // Unknown initial allocation may become usable once Overview is shown.
         if (count > 0 || bootstrap) initialized = true;
       } else {
@@ -474,12 +481,22 @@ export class NativeDashController<App extends Application> {
       // A running app consumes a native slot whether projected or not.
       // Only non-running recommendations consume additional capacity.
       let budget = candidates.length === 0 ? 0 : availableCount(actor, displayed.size, candidates.length);
-      const suggestions = candidates.filter((app) => {
+      const capacitySuggestions = candidates.filter((app) => {
         if (displayed.has(app.get_id())) return true;
         if (budget === 0) return false;
         budget -= 1;
         return true;
       });
+      let suggestions: App[];
+      if (hidden) {
+        suggestions = capacitySuggestions;
+        visibleSuggestionIds = new Set(suggestions.map((app) => app.get_id()));
+      } else {
+        // A capacity increase while visible must not restore IDs already
+        // evicted in this session. Eligibility removals still apply above.
+        suggestions = retainVisibleMembership(capacitySuggestions, visibleSuggestionIds);
+        visibleSuggestionIds = new Set(suggestions.map((app) => app.get_id()));
+      }
       const projectedIds = [...realIds, ...suggestions.map((app) => app.get_id())];
       const projectedSet = new Set(projectedIds);
       const expected = [...projectedIds, ...[...displayed].filter((id) => !projectedSet.has(id))];
