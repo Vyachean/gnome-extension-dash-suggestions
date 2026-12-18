@@ -543,11 +543,17 @@ export class NativeDashController<App extends Application> {
     const schedule = (): void => {
       if (!active || destroyed) return;
       if (idle !== 0) return;
-      idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+      // A queued update may be caused by native capacity changing while the
+      // Overview transition is in flight. Keep it pending until the transition
+      // settles: dropping this source can strand the capacity update because
+      // `shown` may already have fired by the time the idle callback runs.
+      idle = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, 16, () => {
+        if (!active || destroyed) {
+          idle = 0;
+          return GLib.SOURCE_REMOVE;
+        }
+        if (Main.overview.animationInProgress) return GLib.SOURCE_CONTINUE;
         idle = 0;
-        // Dash redisplay can allocate native actors. Wait until Overview has
-        // finished changing state; the `shown` signal queues the settled pass.
-        if (Main.overview.animationInProgress) return GLib.SOURCE_REMOVE;
         reconcile();
         return GLib.SOURCE_REMOVE;
       });
