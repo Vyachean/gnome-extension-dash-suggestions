@@ -73,3 +73,30 @@ msgstr "除外したアプリもお気に入りや実行中のアプリとして
 
 msgid "Recommendation"
 msgstr "おすすめ"
+
+msgid "Recommendation marker"
+msgstr "おすすめマーカー"
+
+msgid "Show recommendation marker"
+msgstr "おすすめマーカーを表示"
+
+msgid "Marker size"
+msgstr "マーカーのサイズ"
+
+msgid "Percentage of icon size; rendered size is clamped to 8–20 logical pixels."
+msgstr "アイコンサイズに対する割合。表示サイズは論理ピクセルで8～20に制限されます。"
+
+msgid "Marker position"
+msgstr "マーカーの位置"
+
+msgid "Top left"
+msgstr "左上"
+
+msgid "Top right"
+msgstr "右上"
+
+msgid "Bottom left"
+msgstr "左下"
+
+msgid "Bottom right"
+msgstr "右下"

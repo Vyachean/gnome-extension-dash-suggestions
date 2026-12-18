@@ -73,3 +73,30 @@ msgstr "Le applicazioni escluse possono ancora apparire tra i preferiti o quelle
 
 msgid "Recommendation"
 msgstr "Suggerimento"
+
+msgid "Recommendation marker"
+msgstr "Indicatore dei suggerimenti"
+
+msgid "Show recommendation marker"
+msgstr "Mostra indicatore dei suggerimenti"
+
+msgid "Marker size"
+msgstr "Dimensione dell’indicatore"
+
+msgid "Percentage of icon size; rendered size is clamped to 8–20 logical pixels."
+msgstr "Percentuale della dimensione dell’icona; la dimensione visualizzata è limitata a 8–20 pixel logici."
+
+msgid "Marker position"
+msgstr "Posizione dell’indicatore"
+
+msgid "Top left"
+msgstr "In alto a sinistra"
+
+msgid "Top right"
+msgstr "In alto a destra"
+
+msgid "Bottom left"
+msgstr "In basso a sinistra"
+
+msgid "Bottom right"
+msgstr "In basso a destra"

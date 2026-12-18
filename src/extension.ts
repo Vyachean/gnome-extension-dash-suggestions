@@ -10,7 +10,7 @@ export default class DashSuggestionsExtension extends Extension {
 
   override enable(): void {
     if (this.controller !== null) return;
-    const controller = new NativeDashController(createShellSource(this.getSettings()));
+    const controller = new NativeDashController(createShellSource(this.getSettings(), this.dir.get_child("marker.svg").get_uri()));
     this.controller = controller;
     try {
       controller.enable();

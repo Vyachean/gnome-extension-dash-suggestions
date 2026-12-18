@@ -8,6 +8,7 @@ import * as ParentalControls from "resource:///org/gnome/shell/misc/parentalCont
 import type { DashSource } from "./native-dash.js";
 import type { FavoriteReaders } from "./projection.js";
 import { type UsageHistory, rankRecommendations } from "./recommendations.js";
+import { isMarkerCorner } from "./marker-sizing.js";
 import { HistorySession } from "./history-session.js";
 import { stateHistory } from "./state-history.js";
 import { localTime, observeFocus } from "./focus-collector.js";
@@ -26,7 +27,7 @@ interface ParentalFilterSignals {
 }
 
 // Collects Shell inputs; the ranker does not depend on this module.
-export function createShellSource(settings: Gio.Settings): DashSource<Shell.App> {
+export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): DashSource<Shell.App> {
   // Generated declarations do not represent these verified GNOME 51 methods.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const favorites = AppFavorites.getAppFavorites() as unknown as FavoriteReaders<Shell.App>;
@@ -63,6 +64,21 @@ export function createShellSource(settings: Gio.Settings): DashSource<Shell.App>
 
   return {
     favorites,
+    showMarker: () => settings.get_boolean("show-marker"),
+    markerSize: () => settings.get_uint("marker-size"),
+    markerPosition: () => {
+      const value = settings.get_string("marker-position");
+      return isMarkerCorner(value) ? value : "top-right";
+    },
+    markerAssetUri,
+    subscribeMarker: (refresh) => {
+      const ids = [
+        settings.connect("changed::show-marker", refresh),
+        settings.connect("changed::marker-size", refresh),
+        settings.connect("changed::marker-position", refresh),
+      ];
+      return () => { for (const id of ids) settings.disconnect(id); };
+    },
     getDisplayed: () => new Set([
       ...Object.keys(favorites.getFavoriteMap()),
       ...appSystem.get_running().map((app) => app.get_id()),

@@ -73,3 +73,30 @@ msgstr "排除的应用仍可作为收藏或正在运行的应用显示。这不
 
 msgid "Recommendation"
 msgstr "推荐"
+
+msgid "Recommendation marker"
+msgstr "推荐标记"
+
+msgid "Show recommendation marker"
+msgstr "显示推荐标记"
+
+msgid "Marker size"
+msgstr "标记大小"
+
+msgid "Percentage of icon size; rendered size is clamped to 8–20 logical pixels."
+msgstr "占图标大小的百分比；显示大小限制为 8–20 逻辑像素。"
+
+msgid "Marker position"
+msgstr "标记位置"
+
+msgid "Top left"
+msgstr "左上"
+
+msgid "Top right"
+msgstr "右上"
+
+msgid "Bottom left"
+msgstr "左下"
+
+msgid "Bottom right"
+msgstr "右下"

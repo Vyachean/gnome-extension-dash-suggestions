@@ -404,6 +404,9 @@ export async function run() {
     const originalLearn = settings.get_boolean('learn-usage');
     const originalReset = settings.get_uint('history-reset-generation');
     const originalNotifications = settings.get_boolean('use-notifications');
+    const originalShowMarker = settings.get_boolean('show-marker');
+    const originalMarkerSize = settings.get_uint('marker-size');
+    const originalMarkerPosition = settings.get_string('marker-position');
     const originalExclusions = settings.get_strv('excluded-apps');
 
     const shellContextModule: unknown = await import(extension().dir.get_child('context.js').get_uri());
@@ -581,9 +584,19 @@ export async function run() {
             assert(neverRecommendActions(ordinaryMenu).length === 0, 'ordinary pinned app got exclusion action');
             ordinaryMenu.close();
             const neverIcon = iconFor(id('alpha'));
+            const markerBeforeHide = markerEntries().find(entry => entry.id === id('alpha'))?.marker;
+            assert(markerBeforeHide !== undefined, 'recommended marker missing before hide');
+            settings.set_boolean('show-marker', false);
+            await until(() => markerEntries().every(entry => entry.marker === undefined || !entry.marker.visible),
+                'external marker visibility setting applies live');
+            assert(equalIds(ids(), expected), 'hiding markers changed recommendation membership');
             const neverMenu = openMenu(neverIcon);
             assert(favoriteAction(neverMenu).visible, 'native favorite action preserved');
             assert(neverRecommendAction(neverMenu).label.text === 'Never recommend', 'localized native exclusion action');
+            assert(neverRecommendActions(neverMenu).length === 1, 'hidden marker removed or duplicated native action');
+            settings.set_boolean('show-marker', true);
+            await until(() => markerEntries().filter(entry => expected.slice(1).includes(entry.id)).every(entry => entry.marker?.visible),
+                'external marker visibility setting restores live');
             // Reopening uses the same native menu and must not duplicate the extension action.
             neverMenu.close();
             const reopenedNeverMenu = openMenu(neverIcon);
@@ -591,6 +604,11 @@ export async function run() {
             assert(neverItems.length === 1, 'repeated open duplicated exclusion action');
             const staleAction = neverRecommendAction(reopenedNeverMenu);
             settings.set_strv('excluded-apps', ['preserved-existing.desktop']);
+            const pendingReplacementBase = actorProperty(neverIcon, 'icon');
+            const pendingReplacementUpdate: unknown = Reflect.get(pendingReplacementBase, 'update');
+            if (typeof pendingReplacementUpdate !== 'function')
+                throw new Error('BaseIcon update method unavailable for removal regression');
+            Reflect.apply(pendingReplacementUpdate, pendingReplacementBase, []);
             settings.set_uint('recommendation-count', 0);
             queueRedisplay().call(nativeDash());
             staleAction.activate(null);
@@ -615,6 +633,20 @@ export async function run() {
             assertMarkers([id('beta'), id('gamma')]);
             settings.set_strv('excluded-apps', []); // Preferences can undo the same persisted exclusion.
             await nextOverview(() => equalIds(ids(), expected), 'restore recommendation after preference undo');
+            settings.set_boolean('show-marker', false);
+            const hiddenActionMenu = openMenu(iconFor(id('alpha')));
+            const hiddenAction = neverRecommendAction(hiddenActionMenu);
+            hiddenAction.activate(null);
+            await until(() => settings.get_strv('excluded-apps').includes(id('alpha')),
+                'Never recommend works while its marker is hidden');
+            await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma')]),
+                'hidden-marker action removes recommendation');
+            hiddenActionMenu.close();
+            settings.set_strv('excluded-apps', []);
+            await nextOverview(() => equalIds(ids(), expected), 'restore hidden-action recommendation');
+            settings.set_boolean('show-marker', true);
+            await until(() => markerEntries().filter(entry => expected.slice(1).includes(entry.id))
+                .every(entry => entry.marker?.visible), 'restore markers after hidden action');
             // Activate the real favorite item in the native menu. Only this
             // explicit user action is allowed to change the favorite setting.
             const pinIcon = iconFor(id('alpha'));
@@ -772,6 +804,9 @@ export async function run() {
         parental.shouldShowApp = originalPolicy;
         global.settings.set_strv('favorite-apps', originalPinned);
         settings.set_uint('recommendation-count', originalCount);
+        settings.set_boolean('show-marker', originalShowMarker);
+        settings.set_uint('marker-size', originalMarkerSize);
+        settings.set_string('marker-position', originalMarkerPosition);
         settings.set_boolean('learn-usage', originalLearn);
         settings.set_uint('history-reset-generation', originalReset);
         settings.set_boolean('use-notifications', originalNotifications);
