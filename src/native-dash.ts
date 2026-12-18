@@ -192,11 +192,16 @@ class SuggestionMarkers {
     const artwork = current instanceof Clutter.Actor ? current : null;
     const visible = this.show();
     const iconBin = mark.iconBin;
-    if (!visible || artwork === null || !artwork.is_visible() || iconBin === null || !iconBin.has_allocation() ||
+    if (!visible || artwork === null || !artwork.is_visible() || iconBin === null ||
         !iconBin.is_mapped() || !iconBin.is_visible() || iconBin.width <= 0 || iconBin.height <= 0) {
       if (mark.marker.visible) mark.marker.visible = false;
       return;
     }
+    // BaseIcon.update() replaces the bin child before Clutter necessarily
+    // allocates it. Keep the last marker geometry during that mapped interval;
+    // the bin's allocation-changed signal will refresh it after layout. An
+    // unmapped bin still takes the hide path above as usual.
+    if (!iconBin.has_allocation()) return;
     // BaseIcon retains this bin allocation while replacing its child. The
     // replacement child may not have a finite transformed size until a later
     // allocation pass, while the bin already matches the rendered artwork box.

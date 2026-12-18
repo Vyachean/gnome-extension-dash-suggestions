@@ -245,6 +245,12 @@ export async function run() {
         const update: unknown = Reflect.get(baseIcon, 'update');
         if (typeof update !== 'function') throw new Error('BaseIcon update method unavailable');
         Reflect.apply(update, baseIcon, []);
+        // BaseIcon's set_child normally queues layout. The fixture's direct
+        // update call can run between Shell layout passes, so request that
+        // normal pass explicitly and wait through redraw before checking the
+        // replacement artwork's final allocation and transforms.
+        baseIcon.queue_relayout();
+        await Scripting.waitLeisure();
         await until(() => {
             const replacementArtwork = actorProperty(baseIcon, 'icon');
             if (replacementArtwork === oldArtwork || replacementArtwork.width <= 0 || replacementArtwork.height <= 0)
@@ -255,7 +261,8 @@ export async function run() {
             const artwork = actorProperty(current.icon, 'icon');
             if (actorProperty(artwork, 'icon') !== replacementArtwork) return false;
             const bin = actorProperty(artwork, '_iconBin');
-            if (!bin.has_allocation() || !bin.is_mapped()) return false;
+            if (!bin.has_allocation() || !bin.is_mapped() ||
+                !replacementArtwork.has_allocation() || !replacementArtwork.is_mapped()) return false;
             const [sx, sy] = bin.get_transformed_position();
             const [sw, sh] = bin.get_transformed_size();
             if (![sx, sy, sw, sh].every(Number.isFinite) || !(sw > 0 && sh > 0)) return false;
@@ -364,6 +371,13 @@ export async function run() {
         assert(currentTarget.marker === oldMarker && mw > 0 && mh > 0 &&
             Math.abs(mx - expectedX) <= 1 && Math.abs(my - expectedY) <= 1,
         'marker geometry did not follow replacement artwork');
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !currentBin.is_mapped() && !oldMarker.visible,
+            'marker did not hide when its Dash icon was unmapped');
+        Main.overview.show();
+        await until(() => Main.overview.visible && currentBin.is_mapped() && oldMarker.visible &&
+            markerAtCorner(currentTarget, corner), 'marker did not restore after its Dash icon was remapped');
+        assertBinMatchesArtwork(currentTarget);
         // notify::child queues a one-shot post-allocation update. Disable while
         // that idle is pending to exercise cleanup of the bin-owned handler.
         Reflect.apply(update, baseIcon, []);
