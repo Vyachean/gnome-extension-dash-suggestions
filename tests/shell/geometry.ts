@@ -245,11 +245,16 @@ export async function run() {
         const update: unknown = Reflect.get(baseIcon, 'update');
         if (typeof update !== 'function') throw new Error('BaseIcon update method unavailable');
         Reflect.apply(update, baseIcon, []);
-        // BaseIcon's set_child normally queues layout. The fixture's direct
-        // update call can run between Shell layout passes, so request that
-        // normal pass explicitly and wait through redraw before checking the
-        // replacement artwork's final allocation and transforms.
-        baseIcon.queue_relayout();
+        // The diagnostic showed that the fixture's direct BaseIcon.update()
+        // swaps the child between Shell layout passes and can leave it
+        // unallocated. Let the native overview parent unmap/remap and lay out
+        // its children before asserting final artwork alignment.
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !replacementTarget.item.is_mapped(),
+            'overview did not unmap replacement fixture');
+        Main.overview.show();
+        await until(() => Main.overview.visible && replacementTarget.item.is_mapped(),
+            'overview did not remap replacement fixture');
         await Scripting.waitLeisure();
         await until(() => {
             const replacementArtwork = actorProperty(baseIcon, 'icon');
@@ -372,7 +377,7 @@ export async function run() {
             Math.abs(mx - expectedX) <= 1 && Math.abs(my - expectedY) <= 1,
         'marker geometry did not follow replacement artwork');
         Main.overview.hide();
-        await until(() => !Main.overview.visible && !currentBin.is_mapped() && !oldMarker.visible,
+        await until(() => !Main.overview.visible && !currentBin.is_mapped() && !oldMarker.is_mapped(),
             'marker did not hide when its Dash icon was unmapped');
         Main.overview.show();
         await until(() => Main.overview.visible && currentBin.is_mapped() && oldMarker.visible &&

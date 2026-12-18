@@ -151,7 +151,7 @@ class SuggestionMarkers {
               return GLib.SOURCE_REMOVE;
             });
           }) ?? 0;
-          for (const signal of ["notify::width", "notify::height", "allocation-changed"])
+          for (const signal of ["notify::width", "notify::height", "notify::mapped", "allocation-changed"])
             trackSignal(allocationSignals, bin, signal, () => this.updateItem(item));
         }
       }
@@ -188,23 +188,21 @@ class SuggestionMarkers {
       if (mark.marker.visible) mark.marker.visible = false;
       return;
     }
-    const current: unknown = mark.iconBin !== null && "child" in mark.iconBin ? mark.iconBin.child : null;
-    const artwork = current instanceof Clutter.Actor ? current : null;
     const visible = this.show();
     const iconBin = mark.iconBin;
-    if (!visible || artwork === null || !artwork.is_visible() || iconBin === null ||
-        !iconBin.is_mapped() || !iconBin.is_visible() || iconBin.width <= 0 || iconBin.height <= 0) {
+    if (!visible || iconBin === null || !iconBin.is_mapped() || !iconBin.is_visible() ||
+        !Number.isFinite(iconBin.width) || !Number.isFinite(iconBin.height) ||
+        iconBin.width <= 0 || iconBin.height <= 0) {
       if (mark.marker.visible) mark.marker.visible = false;
       return;
     }
-    // BaseIcon.update() replaces the bin child before Clutter necessarily
-    // allocates it. Keep the last marker geometry during that mapped interval;
-    // the bin's allocation-changed signal will refresh it after layout. An
-    // unmapped bin still takes the hide path above as usual.
-    if (!iconBin.has_allocation()) return;
-    // BaseIcon retains this bin allocation while replacing its child. The
-    // replacement child may not have a finite transformed size until a later
-    // allocation pass, while the bin already matches the rendered artwork box.
+    // BaseIcon.update() removes the old child before installing its replacement.
+    // During that short mapped interval the bin remains the stable artwork box,
+    // even if Clutter has not allocated the new child (or the bin) yet. Preserve
+    // the previous geometry until mapped positive bin bounds can be measured.
+    if (!("child" in iconBin) || iconBin.child === null) return;
+    // The bin's finite bounds are the stable geometry source during replacement;
+    // requiring has_allocation() here can strand a marker hidden after child swap.
     const [stageX, stageY] = iconBin.get_transformed_position();
     const [width, height] = iconBin.get_transformed_size();
     if (!(Number.isFinite(stageX) && Number.isFinite(stageY) && Number.isFinite(width) &&
@@ -214,7 +212,7 @@ class SuggestionMarkers {
     }
     const [ok, left, top] = item.transform_stage_point(stageX, stageY);
     const [okRight, right, bottom] = item.transform_stage_point(stageX + width, stageY + height);
-    if (!ok || !okRight || !(right > left && bottom > top)) {
+    if (!ok || !okRight || ![left, top, right, bottom].every(Number.isFinite) || !(right > left && bottom > top)) {
       if (mark.marker.visible) mark.marker.visible = false;
       return;
     }
