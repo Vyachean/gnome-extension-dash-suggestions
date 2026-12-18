@@ -13,9 +13,27 @@ concurrency:
   group: weak-dependency-benchmark-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  resolve-base:
+    runs-on: ubuntu-26.04
+    outputs:
+      digest: ${{ steps.base.outputs.digest }}
+    steps:
+      - name: Resolve Fedora base digest
+        id: base
+        run: |
+          docker pull registry.fedoraproject.org/fedora:45
+          digest=$(docker image inspect registry.fedoraproject.org/fedora:45 --format '{{index .RepoDigests 0}}')
+          [[ "$digest" =~ ^registry\.fedoraproject\.org/fedora@sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
   benchmark:
+    needs: resolve-base
     runs-on: ubuntu-26.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2, 3]
+        variant: [current, no-weak-deps]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -28,12 +46,35 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run package && npm run build:shell-tests
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - name: Run three paired measurements
-        run: bash scripts/benchmark-weak-dependencies.sh
+      - name: Run isolated measurement
+        env:
+          BASE_DIGEST: ${{ needs.resolve-base.outputs.digest }}
+        run: bash scripts/benchmark-weak-dependencies.sh '${{ matrix.round }}' '${{ matrix.variant }}' "$BASE_DIGEST"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: weak-dependency-benchmark
+          name: weak-dependency-benchmark-${{ matrix.round }}-${{ matrix.variant }}
           path: benchmark-results/
+          if-no-files-found: warn
+          retention-days: 30
+  summarize:
+    if: needs.benchmark.result == 'success'
+    needs: [benchmark]
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: weak-dependency-benchmark-*
+          path: benchmark-results
+          merge-multiple: true
+      - name: Summarize paired measurements
+        run: bash scripts/benchmark-weak-dependencies.sh --summarize
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: weak-dependency-benchmark-summary
+          path: benchmark-results/summary.md
           if-no-files-found: warn
           retention-days: 30
