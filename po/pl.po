@@ -13,6 +13,12 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+msgid "Could not update learning privacy settings. Check that the settings are writable and try again."
+msgstr "Nie można zaktualizować ustawień prywatności uczenia. Sprawdź, czy ustawienia są zapisywalne, i spróbuj ponownie."
+
+msgid "Could not clear learned history. Check that the settings are writable and try again."
+msgstr "Nie można wyczyścić historii uczenia. Sprawdź, czy ustawienia są zapisywalne, i spróbuj ponownie."
+
 msgid "Recommendations"
 msgstr "Rekomendacje"
 
