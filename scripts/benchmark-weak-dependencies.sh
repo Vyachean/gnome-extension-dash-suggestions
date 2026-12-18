@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -euo pipefail
+
+results=benchmark-results
+mkdir -p "$results"
+docker pull registry.fedoraproject.org/fedora:45
+base_digest=$(docker image inspect registry.fedoraproject.org/fedora:45 --format '{{index .RepoDigests 0}}')
+[[ "$base_digest" =~ ^registry\.fedoraproject\.org/fedora@sha256:[0-9a-f]{64}$ ]]
+printf 'Runner image: %s\nBase image: %s\n' "$ImageOS ${ImageVersion:-unknown}" "$base_digest" > "$results/environment.txt"
+
+sed "s|^FROM registry.fedoraproject.org/fedora:45$|FROM $base_digest|" tests/shell/Dockerfile > "$results/Dockerfile.current"
+sed -E "s|^FROM registry\.fedoraproject\.org/fedora:45$|FROM $base_digest|; s/dnf -y install/dnf --setopt=install_weak_deps=False -y install/" \
+  tests/shell/Dockerfile > "$results/Dockerfile.no-weak-deps"
+
+expected_markers=(DASH_SUGGESTIONS_PREFS_OK DASH_SUGGESTIONS_TRANSLATION_OK DASH_SUGGESTIONS_GEOMETRY_OK DASH_SUGGESTIONS_FOCUS_OK DASH_SUGGESTIONS_LEARNING_OK DASH_SUGGESTIONS_GESTURE_OK DASH_SUGGESTIONS_NOTIFICATIONS_OK DASH_SUGGESTIONS_INTERACTION_OK DASH_SUGGESTIONS_LAUNCH_OK DASH_SUGGESTIONS_PERFORMANCE_OK DASH_SUGGESTIONS_SMOKE_OK)
+for round in 1 2 3; do
+  if (( round % 2 )); then variants=(current no-weak-deps); else variants=(no-weak-deps current); fi
+  for variant in "${variants[@]}"; do
+    image="weak-deps-${variant}:round-${round}"
+    dockerfile="$results/Dockerfile.$variant"
+    log="$results/round-${round}-${variant}.log"
+    # No cache import or export: each build measures a cold package installation.
+    start=$(date +%s%N)
+    docker buildx build --no-cache --provenance=false --file "$dockerfile" --tag "$image" --load tests/shell 2>&1 | tee "$results/round-${round}-${variant}-build.log"
+    build_ms=$(( ($(date +%s%N) - start) / 1000000 ))
+    printf 'cold_build_ms=%s\n' "$build_ms" >> "$log"
+    docker run --rm "$image" rpm -qa --qf '%{NAME}-%{EVR}.%{ARCH}\n' | sort > "$results/round-${round}-${variant}-packages.txt"
+    docker run --rm "$image" rpm -q gnome-shell gnome-settings-daemon mesa-dri-drivers dbus-daemon dbus-tools shadow-utils util-linux unzip adwaita-icon-theme xkeyboard-config libadwaita gjs xorg-x11-server-Xvfb xauth glibc-langpack-ru > "$results/round-${round}-${variant}-required-packages.txt"
+
+    archive="$RUNNER_TEMP/${variant}-${round}.oci.tar.gz"
+    start=$(date +%s%N)
+    skopeo copy --dest-compress-format gzip "docker-daemon:$image" "oci-archive:$archive:$image"
+    save_ms=$(( ($(date +%s%N) - start) / 1000000 ))
+    bytes=$(stat -c %s "$archive")
+    start=$(date +%s%N)
+    skopeo copy "oci-archive:$archive:$image" "docker-daemon:$image" > "$results/round-${round}-${variant}-load.log"
+    load_ms=$(( ($(date +%s%N) - start) / 1000000 ))
+    printf 'compressed_oci_bytes=%s\nwarm_import_load_ms=%s\noci_export_ms=%s\n' "$bytes" "$load_ms" "$save_ms" >> "$log"
+
+    mkdir -p "$results/test-$round-$variant"
+    set +e
+    docker run --rm --network none \
+      -v "$PWD/dist:/input:ro" -v "$PWD/tests/shell:/test-source:ro" \
+      -v "$PWD/build-tests/shell:/test-build:ro" "$image" 2>&1 | tee "$results/test-$round-$variant/shell.log"
+    status=${PIPESTATUS[0]}
+    set -e
+    (( status == 0 )) || { echo "Shell test failed: $round/$variant" >&2; exit "$status"; }
+    for marker in "${expected_markers[@]}"; do grep -Fx "$marker" "$results/test-$round-$variant/shell.log"; done
+    sed -n 's/^DASH_SUGGESTIONS_PERF //p' "$results/test-$round-$variant/shell.log" > "$results/test-$round-$variant/performance.jsonl"
+    test "$(wc -l < "$results/test-$round-$variant/performance.jsonl")" -eq 9
+    cp "$log" "$results/round-${round}-${variant}-metrics.txt"
+  done
+done
+
+for round in 1 2 3; do
+  diff -u "$results/round-${round}-current-packages.txt" "$results/round-${round}-no-weak-deps-packages.txt" \
+    > "$results/round-${round}-package-diff.txt" || true
+done
+
+python3 - "$results" <<'PY'
+import pathlib, re, statistics, sys
+root = pathlib.Path(sys.argv[1])
+rows = {}
+for path in root.glob('round-*-metrics.txt'):
+    match = re.fullmatch(r'round-(\d+)-(current|no-weak-deps)-metrics\.txt', path.name)
+    values = dict(line.split('=', 1) for line in path.read_text().splitlines())
+    rows[(int(match.group(1)), match.group(2))] = {key: int(value) for key, value in values.items()}
+with (root / 'summary.md').open('w') as out:
+    out.write('| Metric | Current median (range) | No weak deps median (range) |\n|---|---:|---:|\n')
+    for key in ('compressed_oci_bytes', 'cold_build_ms', 'warm_import_load_ms', 'oci_export_ms'):
+        cells = []
+        for variant in ('current', 'no-weak-deps'):
+            values = [rows[(round_, variant)][key] for round_ in (1, 2, 3)]
+            cells.append(f'{statistics.median(values):.0f} ({min(values)}–{max(values)})')
+        out.write(f'| {key} | {cells[0]} | {cells[1]} |\n')
+    out.write('\nAll three rounds must pass the same 11 Shell markers and retain nine performance records per run. Package inventories are in the adjacent `round-*` files.\n')
+PY
