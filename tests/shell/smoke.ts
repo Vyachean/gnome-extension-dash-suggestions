@@ -642,6 +642,8 @@ export async function run() {
                 assert(usageReads > readsBeforeEntry, 'entry did not sample current usage');
                 assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'entry retained stale ranking');
                 await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'fresh usage first reopen');
+                await until(() => equalIds(ids(), [pinned, id('alpha'), id('delta'), id('beta')]),
+                    'shown Overview did not publish fresh ranking');
                 usage.get_most_used = normalUsage;
                 await nextOverview(() => equalIds(ids(), expected), 'restore usage freshness fixture');
                 Main.overview.hide();
@@ -661,6 +663,8 @@ export async function run() {
                 await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'gesture overview shown');
                 assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'gesture transition changed membership');
                 assert(usageReads === beforeProgress, 'gesture progress queried ranking');
+                await until(() => equalIds(ids(), [pinned, id('alpha'), id('delta'), id('beta')]),
+                    'shown gesture Overview did not publish fresh ranking');
                 usage.get_most_used = normalUsage;
                 await nextOverview(() => equalIds(ids(), expected), 'restore gesture freshness fixture');
                 print('DASH_SUGGESTIONS_GESTURE_OK');

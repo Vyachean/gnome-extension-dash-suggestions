@@ -422,6 +422,10 @@ export class NativeDashController<App extends Application> {
     let previousIds: readonly string[] = [];
     let committed: readonly App[] = [];
     let initialized = false;
+    // A shown signal is the first safe point to publish ranking evidence that
+    // changed during entry. Keep the committed projection intact throughout
+    // the transition, then allow exactly that settled pass to select again.
+    let refreshVisibleRanking = false;
     let recommendationIds = new Set<string>();
     const ownsRecommendation = (id: string): boolean => recommendationIds.has(id) &&
       !this.source.getDisplayed().has(id) &&
@@ -456,10 +460,11 @@ export class NativeDashController<App extends Application> {
         committed = [];
         previousIds = [];
         initialized = true;
-      } else if (!dragging && (hidden || bootstrap)) {
+      } else if (!dragging && (hidden || bootstrap || refreshVisibleRanking)) {
         const count = availableCount(actor, displayed.size, requested);
         committed = count === 0 ? [] : this.source.select(count, displayed, previousIds);
         previousIds = committed.map((app) => app.get_id());
+        refreshVisibleRanking = false;
         // Unknown initial allocation may become usable once Overview is shown.
         if (count > 0 || bootstrap) initialized = true;
       } else {
@@ -547,6 +552,15 @@ export class NativeDashController<App extends Application> {
       reconcile();
     };
 
+    // Selection at entry keeps the previous projection stable during the
+    // animation. Reconcile once Shell reports that Overview is fully shown so
+    // evidence that changed during opening is reflected without polling.
+    const onShown = (): void => {
+      if (!active || destroyed) return;
+      refreshVisibleRanking = true;
+      schedule();
+    };
+
     // GNOME 51's normal show path makes the overview group visible before
     // setting Overview.visible/animationInProgress and starting animation.
     // The synchronous actor notification is before any rendered frame.
@@ -623,7 +637,7 @@ export class NativeDashController<App extends Application> {
           }
         }
       }
-      overviewSignals.push(Main.overview.connect("shown", schedule));
+      overviewSignals.push(Main.overview.connect("shown", onShown));
       overviewSignals.push(Main.overview.connect("hidden", onHidden));
       entrySignal = overviewGroup.connect("notify::visible", onEntry);
       if (swipeTracker !== null) {
