@@ -139,6 +139,7 @@ class SuggestionMarkers {
       const iconBinState = { alive: true };
       let iconBinDestroySignal = 0;
       let replacementIdle = 0;
+      let geometryIdle = 0;
       const baseActor: unknown = "icon" in icon ? icon.icon : null;
       if (baseActor instanceof GObject.Object) {
         const bin: unknown = ICON_BIN in baseActor ? Reflect.get(baseActor, ICON_BIN) : null;
@@ -175,7 +176,7 @@ class SuggestionMarkers {
       });
       this.marks.set(item, { marker, name, icon, destroySignal, allocationSignals,
         iconBin, iconBinSignal, iconBinDestroySignal, iconBinState, replacementIdle,
-        geometryIdle: 0, menuSignal, section: null });
+        geometryIdle, menuSignal, section: null });
       item.add_child(marker);
       item.setLabelText(`${name} — ${_("Recommendation")}`);
     }
@@ -190,9 +191,7 @@ class SuggestionMarkers {
     const mark = this.marks.get(item);
     if (mark === undefined) return;
     this.geometryNotifications++;
-    if (this.geometryNotifications === 100) {
-      print("DASH_DIAG marker-geometry-notifications=100");
-    }
+    if (this.geometryNotifications === 100) print("DASH_DIAG marker-geometry-notifications=100");
     if (mark.geometryIdle !== 0) return;
     mark.geometryIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
       mark.geometryIdle = 0;
@@ -430,8 +429,6 @@ export class NativeDashController<App extends Application> {
     let unsubscribe: (() => void) | null = null;
     let unsubscribeMarker: (() => void) | null = null;
     let idle = 0;
-    let rankingDirty = true;
-    let projectionDirty = false;
     const overviewSignals: number[] = [];
     const overviewGroup = Main.layoutManager.overviewGroup;
     let entrySignal = 0;
@@ -445,8 +442,6 @@ export class NativeDashController<App extends Application> {
     let observedBox: St.Widget | null = null;
     let boxSignals: number[] = [];
     let redisplaying = false;
-    let scheduleCalls = 0;
-    let redisplayCalls = 0;
     let active = true;
     let destroyed = false;
     let previousIds: readonly string[] = [];
@@ -468,28 +463,28 @@ export class NativeDashController<App extends Application> {
       }
     };
 
-    const commitRecommendations = (entryBoundary = false): void => {
+    const redisplay = (): void => {
+      if (!active || destroyed || Main.overview.dash !== actor) return;
       const hidden = !Main.overview.visible && !Main.overview.animationInProgress;
       const requested = this.source.getRequestedCount();
       const displayed = this.source.getDisplayed();
+      const realIds = Object.keys(favorites.getFavoriteMap());
+      const realSet = new Set(realIds);
+
+      // Reconcile native state even while visible or during a drag. Only
+      // recommendation selection is frozen, not the native Dash redisplay.
+      // Initial activation with the Overview already open is a one-time
+      // bootstrap; all subsequent ranking commits require a hidden Overview.
       const bootstrap = !initialized && !Main.overview.animationInProgress &&
         !dragging && Main.overview.visible;
       if (requested === 0) {
         committed = [];
         previousIds = [];
         initialized = true;
-      } else if (!dragging && (hidden || bootstrap || entryBoundary)) {
+      } else if (!dragging && (hidden || bootstrap)) {
         const count = availableCount(actor, displayed.size, requested);
-        // Capacity changes can require a different number of slots even when
-        // the rank itself is unchanged. Projection-only native redisplays
-        // reuse the committed ranking when that capacity is unchanged.
-        if (rankingDirty || entryBoundary || bootstrap || count !== committed.length) {
-          committed = count === 0 ? [] : this.source.select(count, displayed, previousIds);
-          previousIds = committed.map((app) => app.get_id());
-          rankingDirty = false;
-        } else {
-          committed = this.source.filterAllowed(committed);
-        }
+        committed = count === 0 ? [] : this.source.select(count, displayed, previousIds);
+        previousIds = committed.map((app) => app.get_id());
         // Unknown initial allocation may become usable once Overview is shown.
         if (count > 0 || bootstrap) initialized = true;
       } else {
@@ -497,21 +492,6 @@ export class NativeDashController<App extends Application> {
         // Retain prior slot IDs for the next hidden ranking pass.
         committed = this.source.filterAllowed(committed);
       }
-    };
-
-    const redisplay = (): void => {
-      if (!active || destroyed || Main.overview.dash !== actor) return;
-      redisplayCalls++;
-      if (redisplayCalls <= 3) print(`DASH_DIAG redisplay-enter=${redisplayCalls}`);
-      // Native deferred callbacks can outlive the queue hook and request a
-      // reconciliation from transition/allocation signal stacks. Keep the
-      // actor rebuild boundary guarded even when scheduling was bypassed.
-      if (Main.overview.animationInProgress) return;
-      const hidden = !Main.overview.visible && !Main.overview.animationInProgress;
-      const displayed = this.source.getDisplayed();
-      const realIds = Object.keys(favorites.getFavoriteMap());
-      const realSet = new Set(realIds);
-      commitRecommendations();
 
       // A recommendation that starts running remains at its projected slot
       // until hidden reconciliation. Native favorites always take precedence.
@@ -551,7 +531,6 @@ export class NativeDashController<App extends Application> {
         !nativeDisplayed.has(app.get_id()) && !Object.hasOwn(nativeFavorites, app.get_id()))
         .map((app) => app.get_id()));
       markers.sync(actor, recommendationIds);
-      if (redisplayCalls <= 3) print(`DASH_DIAG redisplay-exit=${redisplayCalls}`);
     };
 
     const reconcile = (): void => {
@@ -565,29 +544,10 @@ export class NativeDashController<App extends Application> {
 
     const schedule = (): void => {
       if (!active || destroyed) return;
-      scheduleCalls++;
-      if (scheduleCalls <= 3) print(`DASH_DIAG queue=${scheduleCalls}`);
-      if (scheduleCalls === 100) print("DASH_DIAG queue-calls=100");
-      projectionDirty = true;
-      schedulePending();
-    };
-
-    // Work arriving during a transition remains dirty until a settled
-    // lifecycle signal schedules one idle pass. No timer polls animation state.
-    const schedulePending = (): void => {
-      if (!active || destroyed || idle !== 0 || Main.overview.animationInProgress) return;
+      if (idle !== 0) return;
       idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-        if (!active || destroyed) {
-          idle = 0;
-          return GLib.SOURCE_REMOVE;
-        }
         idle = 0;
-        if (Main.overview.animationInProgress) return GLib.SOURCE_REMOVE;
-        if (projectionDirty || rankingDirty) {
-          projectionDirty = false;
-          if (redisplayCalls < 3) print("DASH_DIAG scheduled-reconcile");
-          reconcile();
-        }
+        reconcile();
         return GLib.SOURCE_REMOVE;
       });
     };
@@ -604,11 +564,12 @@ export class NativeDashController<App extends Application> {
       schedule();
     };
 
-    // Transition callbacks only queue work. Native redisplay from these
-    // signal stacks can rebuild Dash children during Overview state changes.
+    // GNOME can emit hidden and immediately begin a queued reopening in
+    // the same stack. Commit here, before the next transition, not at idle.
     const onHidden = (): void => {
       if (!active || destroyed) return;
-      schedule();
+      cancel();
+      reconcile();
     };
 
     // GNOME 51's normal show path makes the overview group visible before
@@ -618,29 +579,19 @@ export class NativeDashController<App extends Application> {
     // Gesture entry sets Overview.visible earlier, so its begin signal
     // samples while still hidden, before the first progress update.
     const onEntry = (): void => {
-      if (overviewGroup.visible && !Main.overview.visible && !Main.overview.animationInProgress) {
-        // Sample ranking before the transition, but leave native actor changes
-        // to the settled idle pass below.
-        commitRecommendations(true);
-        schedule();
-      }
+      if (overviewGroup.visible && !Main.overview.visible && !Main.overview.animationInProgress) onHidden();
     };
 
     const onSwipeBegin = (): void => {
-      if (!Main.overview.visible && !Main.overview.animationInProgress) {
-        commitRecommendations(true);
-        schedule();
-      }
+      if (!Main.overview.visible && !Main.overview.animationInProgress) onHidden();
     };
 
     // Ranking notifications need no native redisplay while the committed
     // set is visible. Only mandatory eligibility removals bypass that freeze.
     const refresh = (): void => {
       if (!active || destroyed) return;
-      rankingDirty = true;
       if (!Main.overview.visible && !Main.overview.animationInProgress) {
-        projectionDirty = true;
-        schedulePending();
+        schedule();
       } else if (committed.length > 0 &&
           (this.source.getRequestedCount() === 0 ||
            this.source.filterAllowed(committed).length !== committed.length)) {
@@ -682,7 +633,6 @@ export class NativeDashController<App extends Application> {
       }
     };
     try {
-      print("DASH_DIAG controller-enable");
       dash[QUEUE_REDISPLAY] = schedule;
       const box = boxOf(actor);
       if (box !== null) {
@@ -698,7 +648,7 @@ export class NativeDashController<App extends Application> {
           }
         }
       }
-      overviewSignals.push(Main.overview.connect("shown", schedulePending));
+      overviewSignals.push(Main.overview.connect("shown", schedule));
       overviewSignals.push(Main.overview.connect("hidden", onHidden));
       entrySignal = overviewGroup.connect("notify::visible", onEntry);
       if (swipeTracker !== null) {

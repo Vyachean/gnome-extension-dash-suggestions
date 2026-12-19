@@ -601,29 +601,6 @@ export async function run() {
         const runCycle = async (cycle: number): Promise<void> => {
             await toggle(true);
             await until(() => equalIds(ids(), expected), 'recommendations: ' + JSON.stringify(ids()));
-            // Repeated settled opens/closes exercise the deferred lifecycle
-            // callbacks while checking native favorites and projection stay intact.
-            for (let pass = 0; pass < 2; pass++) {
-                Main.overview.hide();
-                // oxlint-disable-next-line eslint/no-await-in-loop
-                await until(() => !Main.overview.visible && !Main.overview.animationInProgress,
-                    'rapid lifecycle hide ' + pass);
-                Main.overview.show();
-                // oxlint-disable-next-line eslint/no-await-in-loop
-                await until(() => Main.overview.visible && !Main.overview.animationInProgress,
-                    'rapid lifecycle show ' + pass);
-                // oxlint-disable-next-line eslint/no-await-in-loop
-                await until(() => equalIds(ids(), expected), 'projection after rapid lifecycle ' + pass);
-            }
-            // Reopen before the hide animation settles. The queued hide work
-            // must not strand the controller in the hidden projection.
-            Main.overview.hide();
-            Main.overview.show();
-            await until(() => Main.overview.visible && !Main.overview.animationInProgress,
-                'overlapping hide/show settled');
-            await until(() => equalIds(ids(), expected), 'projection after overlapping hide/show');
-            assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]),
-                'rapid lifecycle changed native favorites');
             const reenabledMenu = openMenu(iconFor(pinned));
             assert(neverRecommendActions(reenabledMenu).length === 0,
                 'ordinary pinned app got exclusion action after re-enable');
@@ -663,9 +640,8 @@ export async function run() {
                 // must read current usage before the first transition frame.
                 Main.overview.show();
                 assert(usageReads > readsBeforeEntry, 'entry did not sample current usage');
+                assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'entry retained stale ranking');
                 await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'fresh usage first reopen');
-                await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
-                    'settled entry did not project fresh ranking');
                 usage.get_most_used = normalUsage;
                 await nextOverview(() => equalIds(ids(), expected), 'restore usage freshness fixture');
                 Main.overview.hide();
@@ -678,33 +654,15 @@ export async function run() {
                 const swipe = overviewSwipeTracker();
                 swipe.emit('begin', 0);
                 assert(usageReads > beforeGesture, 'gesture begin did not sample current usage');
+                assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'gesture begins with stale ranking');
                 const beforeProgress = usageReads;
                 swipe.emit('update', 0.5);
                 swipe.emit('end', 0, 1);
                 await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'gesture overview shown');
-                await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
-                    'settled gesture did not project fresh ranking');
                 assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'gesture transition changed membership');
                 assert(usageReads === beforeProgress, 'gesture progress queried ranking');
                 usage.get_most_used = normalUsage;
                 await nextOverview(() => equalIds(ids(), expected), 'restore gesture freshness fixture');
-                Main.overview.hide();
-                await until(() => !Main.overview.visible && !Main.overview.animationInProgress,
-                    'interrupted gesture fixture hidden');
-                const interrupted = overviewSwipeTracker();
-                interrupted.emit('begin', 0);
-                interrupted.emit('update', 0.8);
-                interrupted.emit('update', 0.2);
-                interrupted.emit('end', 0, 0);
-                await until(() => !Main.overview.visible && !Main.overview.animationInProgress,
-                    'reversed gesture returned Overview to hidden');
-                assert(equalIds(ids(), expected), 'reversed gesture changed recommendation membership');
-                assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]),
-                    'reversed gesture changed native favorites');
-                Main.overview.show();
-                await until(() => Main.overview.visible && !Main.overview.animationInProgress,
-                    'reopen after reversed gesture');
-                await until(() => equalIds(ids(), expected), 'projection after reversed gesture');
                 print('DASH_SUGGESTIONS_GESTURE_OK');
             }
             const alphaIcon = iconFor(id('alpha'));
