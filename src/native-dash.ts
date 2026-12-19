@@ -75,7 +75,8 @@ function iconOf(item: Clutter.Actor): NativeIcon | null {
 // Only decorate extension-owned recommendations. DashItemContainer already
 // has a native BinLayout, so a small non-reactive label can overlap the icon
 // without wrapping/reparenting the button or touching its running indicator.
-interface SuggestionMark {
+class SuggestionMarkers {
+  private readonly marks = new Map<NativeItem, {
     marker: St.Widget;
     name: string;
     icon: NativeIcon | null;
@@ -86,14 +87,9 @@ interface SuggestionMark {
     iconBinDestroySignal: number;
     iconBinState: { alive: boolean };
     replacementIdle: number;
-    geometryIdle: number;
     menuSignal: number;
     section: PopupMenu.PopupMenuSection | null;
-}
-
-class SuggestionMarkers {
-  private readonly marks = new Map<NativeItem, SuggestionMark>();
-  private geometryNotifications = 0;
+  }>();
 
   constructor(private readonly exclude: (id: string) => boolean,
     private readonly isRecommended: (id: string) => boolean,
@@ -139,7 +135,6 @@ class SuggestionMarkers {
       const iconBinState = { alive: true };
       let iconBinDestroySignal = 0;
       let replacementIdle = 0;
-      let geometryIdle = 0;
       const baseActor: unknown = "icon" in icon ? icon.icon : null;
       if (baseActor instanceof GObject.Object) {
         const bin: unknown = ICON_BIN in baseActor ? Reflect.get(baseActor, ICON_BIN) : null;
@@ -175,8 +170,7 @@ class SuggestionMarkers {
         mark.section = section;
       });
       this.marks.set(item, { marker, name, icon, destroySignal, allocationSignals,
-        iconBin, iconBinSignal, iconBinDestroySignal, iconBinState, replacementIdle,
-        geometryIdle, menuSignal, section: null });
+        iconBin, iconBinSignal, iconBinDestroySignal, iconBinState, replacementIdle, menuSignal, section: null });
       item.add_child(marker);
       item.setLabelText(`${name} — ${_("Recommendation")}`);
     }
@@ -190,22 +184,6 @@ class SuggestionMarkers {
   private updateItem(item: NativeItem): void {
     const mark = this.marks.get(item);
     if (mark === undefined) return;
-    this.geometryNotifications++;
-    if (this.geometryNotifications === 100) print("DASH_DIAG marker-geometry-notifications=100");
-    if (mark.geometryIdle !== 0) return;
-    mark.geometryIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-      mark.geometryIdle = 0;
-      if (this.marks.get(item) === mark) {
-        this.applyItem(item, mark);
-        if (this.geometryNotifications === 1) print("DASH_DIAG marker-geometry-idle-applied");
-      }
-      return GLib.SOURCE_REMOVE;
-    });
-  }
-
-  // Allocation notifications can run while Clutter is allocating the Dash.
-  // Defer geometry writes until that allocation pass has finished.
-  private applyItem(item: NativeItem, mark: SuggestionMark): void {
     if (!mark.iconBinState.alive) {
       if (mark.marker.visible) mark.marker.visible = false;
       return;
@@ -265,14 +243,12 @@ class SuggestionMarkers {
     const iconBinState = mark.iconBinState;
     const iconBinAlive = iconBinState.alive;
     const replacementIdle = mark.replacementIdle;
-    const geometryIdle = mark.geometryIdle;
     mark.iconBin = null;
     mark.icon = null;
     mark.iconBinSignal = 0;
     mark.iconBinDestroySignal = 0;
     iconBinState.alive = false;
     mark.replacementIdle = 0;
-    mark.geometryIdle = 0;
     mark.allocationSignals = [];
     mark.destroySignal = 0;
     mark.menuSignal = 0;
@@ -294,7 +270,6 @@ class SuggestionMarkers {
         iconBin.disconnect(iconBinDestroySignal);
     }
     if (replacementIdle !== 0) GLib.source_remove(replacementIdle);
-    if (geometryIdle !== 0) GLib.source_remove(geometryIdle);
     mark.section?.destroy();
     mark.marker.destroy();
     if (!iconDestroyed) item.setLabelText(mark.name);
@@ -439,9 +414,6 @@ export class NativeDashController<App extends Application> {
     let swipeSignal = 0;
     let dragging = false;
     let destroySignal = 0;
-    let observedBox: St.Widget | null = null;
-    let boxSignals: number[] = [];
-    let redisplaying = false;
     let active = true;
     let destroyed = false;
     let previousIds: readonly string[] = [];
@@ -509,14 +481,9 @@ export class NativeDashController<App extends Application> {
       const projectedSet = new Set(projectedIds);
       const expected = [...projectedIds, ...[...displayed].filter((id) => !projectedSet.has(id))];
 
-      redisplaying = true;
-      try {
-        if (suggestions.length === 0) originalRedisplay.call(dash);
-        else withProjectedFavorites(favorites, suggestions, suggestions.length,
-          () => originalRedisplay.call(dash));
-      } finally {
-        redisplaying = false;
-      }
+      if (suggestions.length === 0) originalRedisplay.call(dash);
+      else withProjectedFavorites(favorites, suggestions, suggestions.length,
+        () => originalRedisplay.call(dash));
       // Only correct the native multi-item diff when the recommendation
       // projection is active and invisible. Never manually move visible icons.
       if (hidden && suggestions.length > 0) restoreOrder(actor, expected, projectedIds.length);
@@ -550,18 +517,6 @@ export class NativeDashController<App extends Application> {
         reconcile();
         return GLib.SOURCE_REMOVE;
       });
-    };
-
-    // A native deferred-work callback captured before this controller was
-    // enabled can rebuild the box without passing through our queue wrapper.
-    // Observe the resulting actor diff and restore the committed projection
-    // once the native operation has completed. Internal redisplays are guarded
-    // so this cannot recursively queue itself.
-    const onNativeBoxMutation = (): void => {
-      if (!active || destroyed || redisplaying || dragging ||
-          Main.overview.dash !== actor || !Main.overview.visible ||
-          recommendationIds.size === 0) return;
-      schedule();
     };
 
     // GNOME can emit hidden and immediately begin a queued reopening in
@@ -610,11 +565,6 @@ export class NativeDashController<App extends Application> {
       active = false;
       cancel();
       for (const signal of overviewSignals) Main.overview.disconnect(signal);
-      if (observedBox !== null) for (const signal of boxSignals) {
-        if (GObject.signal_handler_is_connected(observedBox, signal)) observedBox.disconnect(signal);
-      }
-      boxSignals = [];
-      observedBox = null;
       if (entrySignal !== 0) overviewGroup.disconnect(entrySignal);
       if (swipeSignal !== 0) swipeTracker?.disconnect(swipeSignal);
       unsubscribe?.();
@@ -634,20 +584,6 @@ export class NativeDashController<App extends Application> {
     };
     try {
       dash[QUEUE_REDISPLAY] = schedule;
-      const box = boxOf(actor);
-      if (box !== null) {
-        observedBox = box;
-        const changeSignals: readonly [string, string][] = [
-          ["child-added", "actor-added"], ["child-removed", "actor-removed"],
-        ];
-        for (const [primary, fallback] of changeSignals) {
-          const primaryId = connectSignal(box, primary, onNativeBoxMutation);
-          const id = primaryId ?? connectSignal(box, fallback, onNativeBoxMutation);
-          if (id !== null) {
-            boxSignals.push(id);
-          }
-        }
-      }
       overviewSignals.push(Main.overview.connect("shown", schedule));
       overviewSignals.push(Main.overview.connect("hidden", onHidden));
       entrySignal = overviewGroup.connect("notify::visible", onEntry);
