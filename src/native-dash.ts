@@ -10,7 +10,6 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 import { type Application, type FavoriteReaders, withProjectedFavorites } from "./projection.js";
 import { markerPosition, markerSize, type MarkerCorner } from "./marker-sizing.js";
-import { InputIdleWatch } from "./input-idle.js";
 
 // Private Shell methods: limited to the native GNOME 51 proof of concept.
 const QUEUE_REDISPLAY = "_queueRedisplay";
@@ -384,25 +383,34 @@ export class NativeDashController<App extends Application> {
     let rankingPending = false;
     let recommendationIds = new Set<string>();
     const coreIdleMonitor = global.backend.get_core_idle_monitor();
-    const inputIdleWatch = new InputIdleWatch({
-      addIdleWatch: (timeout, callback) => coreIdleMonitor.add_idle_watch(timeout, callback),
-      removeWatch: (watch) => coreIdleMonitor.remove_watch(watch),
-      getIdleTime: () => coreIdleMonitor.get_idletime(),
-    }, RANKING_IDLE_MS, () => {
-      if (!active || destroyed || !rankingPending || Main.overview.animationInProgress) return;
-      if (interactionActive() || dragging) {
-        if (interactionActive() && activityWatch === 0) {
-          activityWatch = coreIdleMonitor.add_user_active_watch(() => {
-            const activityId = activityWatch;
-            activityWatch = 0;
-            if (activityId !== 0) coreIdleMonitor.remove_watch(activityId);
-            inputIdleWatch.arm();
-          });
-        } else if (!dragging && !Main.overview.animationInProgress && !interactionActive()) inputIdleWatch.arm();
-        return;
-      }
-      schedule();
-    });
+    let inputIdleWatch = 0;
+    const armIdleCommit = (): void => {
+      if (!active || destroyed || inputIdleWatch !== 0) return;
+      inputIdleWatch = coreIdleMonitor.add_idle_watch(RANKING_IDLE_MS, () => {
+        const fired = inputIdleWatch;
+        inputIdleWatch = 0;
+        if (fired !== 0) coreIdleMonitor.remove_watch(fired);
+        // Idle watches are one-shot. Recheck the actual global input age in
+        // case activity occurred after this watch was armed.
+        if (coreIdleMonitor.get_idletime() < RANKING_IDLE_MS) {
+          armIdleCommit();
+          return;
+        }
+        if (!active || destroyed || !rankingPending || Main.overview.animationInProgress) return;
+        if (interactionActive() || dragging) {
+          if (interactionActive() && activityWatch === 0) {
+            activityWatch = coreIdleMonitor.add_user_active_watch(() => {
+              const activityId = activityWatch;
+              activityWatch = 0;
+              if (activityId !== 0) coreIdleMonitor.remove_watch(activityId);
+              armIdleCommit();
+            });
+          } else if (!dragging && !Main.overview.animationInProgress && !interactionActive()) armIdleCommit();
+          return;
+        }
+        schedule();
+      });
+    };
     const ownsRecommendation = (id: string): boolean => recommendationIds.has(id) &&
       !this.source.getDisplayed().has(id) &&
       !Object.hasOwn(favorites.getFavoriteMap(), id) &&
@@ -416,7 +424,10 @@ export class NativeDashController<App extends Application> {
         GLib.Source.remove(idle);
         idle = 0;
       }
-      inputIdleWatch.cancel();
+      if (inputIdleWatch !== 0) {
+        coreIdleMonitor.remove_watch(inputIdleWatch);
+        inputIdleWatch = 0;
+      }
       if (activityWatch !== 0) {
         global.backend.get_core_idle_monitor().remove_watch(activityWatch);
         activityWatch = 0;
@@ -440,11 +451,6 @@ export class NativeDashController<App extends Application> {
         }
       }
       return false;
-    };
-
-    const armIdleCommit = (): void => {
-      if (!active || destroyed) return;
-      inputIdleWatch.arm();
     };
 
     const redisplay = (): void => {
