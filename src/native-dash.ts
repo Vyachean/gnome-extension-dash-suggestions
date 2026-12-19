@@ -421,11 +421,6 @@ export class NativeDashController<App extends Application> {
     let destroyed = false;
     let previousIds: readonly string[] = [];
     let committed: readonly App[] = [];
-    let initialized = false;
-    // A shown signal is the first safe point to publish ranking evidence that
-    // changed during entry. Keep the committed projection intact throughout
-    // the transition, then allow exactly that settled pass to select again.
-    let refreshVisibleRanking = false;
     let recommendationIds = new Set<string>();
     const ownsRecommendation = (id: string): boolean => recommendationIds.has(id) &&
       !this.source.getDisplayed().has(id) &&
@@ -444,29 +439,21 @@ export class NativeDashController<App extends Application> {
 
     const redisplay = (): void => {
       if (!active || destroyed || Main.overview.dash !== actor) return;
-      const hidden = !Main.overview.visible && !Main.overview.animationInProgress;
+      const hidden = !Main.overview.visible && !Main.overview.animationInProgress && !overviewGroup.visible;
       const requested = this.source.getRequestedCount();
       const displayed = this.source.getDisplayed();
       const realIds = Object.keys(favorites.getFavoriteMap());
       const realSet = new Set(realIds);
 
-      // Reconcile native state even while visible or during a drag. Only
-      // recommendation selection is frozen, not the native Dash redisplay.
-      // Initial activation with the Overview already open is a one-time
-      // bootstrap; all subsequent ranking commits require a hidden Overview.
-      const bootstrap = !initialized && !Main.overview.animationInProgress &&
-        !dragging && Main.overview.visible;
+      // Selection and membership changes are only committed while fully
+      // hidden. Native redisplay may still recover a committed projection.
       if (requested === 0) {
         committed = [];
         previousIds = [];
-        initialized = true;
-      } else if (!dragging && (hidden || bootstrap || refreshVisibleRanking)) {
+      } else if (hidden) {
         const count = availableCount(actor, displayed.size, requested);
         committed = count === 0 ? [] : this.source.select(count, displayed, previousIds);
         previousIds = committed.map((app) => app.get_id());
-        refreshVisibleRanking = false;
-        // Unknown initial allocation may become usable once Overview is shown.
-        if (count > 0 || bootstrap) initialized = true;
       } else {
         // Mandatory eligibility removals take precedence over visual stability.
         // Retain prior slot IDs for the next hidden ranking pass.
@@ -544,20 +531,11 @@ export class NativeDashController<App extends Application> {
       schedule();
     };
 
-    // GNOME can emit hidden and immediately begin a queued reopening in
-    // the same stack. Commit here, before the next transition, not at idle.
+    // Defer hidden work out of Shell's transition stack. The idle callback
+    // rechecks state in redisplay(); if reopening already began, the prior
+    // projection remains and the next hidden event schedules another pass.
     const onHidden = (): void => {
       if (!active || destroyed) return;
-      cancel();
-      reconcile();
-    };
-
-    // Selection at entry keeps the previous projection stable during the
-    // animation. Reconcile once Shell reports that Overview is fully shown so
-    // evidence that changed during opening is reflected without polling.
-    const onShown = (): void => {
-      if (!active || destroyed) return;
-      refreshVisibleRanking = true;
       schedule();
     };
 
@@ -569,6 +547,7 @@ export class NativeDashController<App extends Application> {
     // samples while still hidden, before the first progress update.
     const onEntry = (): void => {
       if (overviewGroup.visible && !Main.overview.visible && !Main.overview.animationInProgress) onHidden();
+      else if (!overviewGroup.visible && !Main.overview.visible && !Main.overview.animationInProgress) schedule();
     };
 
     const onSwipeBegin = (): void => {
@@ -637,7 +616,6 @@ export class NativeDashController<App extends Application> {
           }
         }
       }
-      overviewSignals.push(Main.overview.connect("shown", onShown));
       overviewSignals.push(Main.overview.connect("hidden", onHidden));
       entrySignal = overviewGroup.connect("notify::visible", onEntry);
       if (swipeTracker !== null) {

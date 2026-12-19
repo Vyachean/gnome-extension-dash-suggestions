@@ -636,14 +636,15 @@ export async function run() {
                     usageReads++;
                     return [appAt(0), appAt(4), appAt(1), appAt(2), appAt(3)];
                 };
-                // No queueRedisplay or settings event: the normal entry boundary
-                // must read current usage before the first transition frame.
+                // Entry and shown callbacks must preserve the committed projection.
                 Main.overview.show();
-                assert(usageReads > readsBeforeEntry, 'entry did not sample current usage');
-                assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'entry retained stale ranking');
+                assert(usageReads === readsBeforeEntry, 'entry synchronously sampled current usage');
+                assert(equalIds(ids(), expected), 'entry changed the committed projection');
                 await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'fresh usage first reopen');
-                await until(() => equalIds(ids(), [pinned, id('alpha'), id('delta'), id('beta')]),
-                    'shown Overview did not publish fresh ranking');
+                assert(equalIds(ids(), expected), 'shown Overview changed the committed projection');
+                assert(usageReads === readsBeforeEntry, 'shown Overview sampled current usage');
+                await nextOverview(() => equalIds(ids(), [pinned, id('alpha'), id('delta'), id('beta')]),
+                    'fresh ranking commits while hidden');
                 usage.get_most_used = normalUsage;
                 await nextOverview(() => equalIds(ids(), expected), 'restore usage freshness fixture');
                 Main.overview.hide();
@@ -655,7 +656,7 @@ export async function run() {
                 };
                 const swipe = overviewSwipeTracker();
                 swipe.emit('begin', 0);
-                assert(usageReads > beforeGesture, 'gesture begin did not sample current usage');
+                assert(usageReads === beforeGesture, 'gesture begin synchronously sampled current usage');
                 assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'gesture begins with stale ranking');
                 const beforeProgress = usageReads;
                 swipe.emit('update', 0.5);
@@ -663,23 +664,33 @@ export async function run() {
                 await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'gesture overview shown');
                 assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'gesture transition changed membership');
                 assert(usageReads === beforeProgress, 'gesture progress queried ranking');
-                await until(() => equalIds(ids(), [pinned, id('alpha'), id('delta'), id('beta')]),
-                    'shown gesture Overview did not publish fresh ranking');
+                assert(equalIds(ids(), expected), 'gesture shown changed the committed projection');
+                assert(usageReads === beforeProgress, 'gesture shown sampled current usage');
                 usage.get_most_used = normalUsage;
                 await nextOverview(() => equalIds(ids(), expected), 'restore gesture freshness fixture');
                 print('DASH_SUGGESTIONS_GESTURE_OK');
             }
             const alphaIcon = iconFor(id('alpha'));
             alphaIcon.set_hover(true);
+            global.stage.set_key_focus(alphaIcon);
             usage.get_most_used = () => {
                 usageReads++;
                 return [appAt(0), appAt(4), appAt(1), appAt(2), appAt(3)];
             };
             const beforeRanking = usageReads;
             const originalItems = iconEntries().map(entry => entry.icon);
+            const dashBox = actorProperty(nativeDash(), '_box');
+            const allocationBefore = dashBox.get_size();
+            let allocationChanges = 0;
+            const allocationSignal = dashBox.connect('allocation-changed', () => { allocationChanges++; });
             queueRedisplay().call(nativeDash());
             await Scripting.sleep(300);
             assert(equalIds(ids(), expected), 'hover must not change recommendation slots');
+            assert(dashBox.get_size()[0] === allocationBefore[0] && dashBox.get_size()[1] === allocationBefore[1],
+                'visible queued update changed actual Dash box bounds');
+            assert(allocationChanges === 0, 'visible queued update caused intermediate Dash allocation changes');
+            dashBox.disconnect(allocationSignal);
+            global.stage.set_key_focus(null);
             alphaIcon.set_hover(false);
             const menuIcon = iconFor(id('alpha'));
             const menu = openMenu(menuIcon);
