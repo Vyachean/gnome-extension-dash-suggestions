@@ -160,9 +160,8 @@ export async function run() {
         const dash = nativeDash();
         const geometryBeforeExpansion = bounds(dash);
         settings.set_uint('recommendation-count', 4294967295);
-        await Scripting.sleep(300);
-        assert(ids().length === pinned.length + 3, 'count expansion changed visible Dash');
-        await nextOverview(() => ids().length > pinned.length + 3, 'large count did not expand');
+        await until(() => ids().length > pinned.length + 3,
+            'configured count did not expand after idle while Overview was visible');
         await Scripting.waitLeisure();
         const unlimitedIds = ids();
         const geometryAfterExpansion = bounds(dash);

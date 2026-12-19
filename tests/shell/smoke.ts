@@ -414,9 +414,13 @@ async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
         sources.push(live);
         Main.messageTray.add(live);
         const liveNotification = addNotification(live);
+        const notificationBaseline = ids();
+        const notificationGuard = iconFor(id('alpha'));
+        global.stage.set_key_focus(notificationGuard);
         await Scripting.sleep(300);
-        assert(!ids().includes(appId), 'notification changed visible Dash');
-        await nextOverview(() => ids().includes(appId), 'notification-only recommendation');
+        assert(equalIds(ids(), notificationBaseline), 'notification changed recommendation during focused interaction');
+        global.stage.set_key_focus(null);
+        await until(() => ids().includes(appId), 'notification ranking did not commit after idle while visible');
         settings.set_strv('excluded-apps', [appId]);
         await until(() => !ids().includes(appId), 'exclude notification-only candidate');
         settings.set_strv('excluded-apps', []);
