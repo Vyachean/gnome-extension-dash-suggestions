@@ -73,6 +73,13 @@ function iconOf(item: Clutter.Actor): NativeIcon | null {
   return item.child;
 }
 
+function containsActor(root: Clutter.Actor, target: Clutter.Actor | null): boolean {
+  for (let current = target; current !== null; current = current.get_parent()) {
+    if (current === root) return true;
+  }
+  return false;
+}
+
 // Only decorate extension-owned recommendations. DashItemContainer already
 // has a native BinLayout, so a small non-reactive label can overlap the icon
 // without wrapping/reparenting the button or touching its running indicator.
@@ -410,6 +417,7 @@ export class NativeDashController<App extends Application> {
     const overviewSignals: number[] = [];
     const overviewGroup = Main.layoutManager.overviewGroup;
     let entrySignal = 0;
+    let focusSignal = 0;
     // GNOME 51 owns the swipe tracker; observe its existing begin signal,
     // without replacing gesture methods or creating another gesture handler.
     const tracker: unknown = Reflect.get(Main.overview, "_swipeTracker");
@@ -425,6 +433,7 @@ export class NativeDashController<App extends Application> {
     let previousIds: readonly string[] = [];
     let committed: readonly App[] = [];
     let rankingPending = false;
+    let observedCapacity = -1;
     let recommendationIds = new Set<string>();
     const ownsRecommendation = (id: string): boolean => recommendationIds.has(id) &&
       !this.source.getDisplayed().has(id) &&
@@ -452,19 +461,13 @@ export class NativeDashController<App extends Application> {
     const interactionActive = (): boolean => {
       const box = boxOf(actor);
       if (box === null) return true;
-      const contains = (root: Clutter.Actor, target: Clutter.Actor | null): boolean => {
-        for (let current = target; current !== null; current = current.get_parent()) {
-          if (current === root) return true;
-        }
-        return false;
-      };
       const focus = global.stage.get_key_focus();
-      if (focus !== null && contains(box, focus)) return true;
+      if (focus !== null && containsActor(box, focus)) return true;
       for (const item of box.get_children()) {
         if (!(item instanceof Dash.DashItemContainer)) continue;
         const [x, y] = global.get_pointer();
         const hovered = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
-        if (hovered !== null && contains(item, hovered)) return true;
+        if (hovered !== null && containsActor(item, hovered)) return true;
         const icon = iconOf(item);
         if (icon !== null && "_menu" in icon) {
           const menu: unknown = Reflect.get(icon, "_menu");
@@ -478,7 +481,9 @@ export class NativeDashController<App extends Application> {
       if (!active || destroyed || idleWatch !== 0) return;
       const monitor = global.backend.get_core_idle_monitor();
       idleWatch = monitor.add_idle_watch(RANKING_IDLE_MS, () => {
+        const firedWatch = idleWatch;
         idleWatch = 0;
+        if (firedWatch !== 0) monitor.remove_watch(firedWatch);
         if (!active || destroyed || !rankingPending) return;
         // The idle watch is one-shot. Recheck input age immediately before
         // the queued commit, then re-arm after activity or an unsafe target.
@@ -486,10 +491,12 @@ export class NativeDashController<App extends Application> {
         if (monitor.get_idletime() < RANKING_IDLE_MS || interactionActive() || dragging) {
           if (interactionActive() && activityWatch === 0) {
             activityWatch = monitor.add_user_active_watch(() => {
+              const activityId = activityWatch;
               activityWatch = 0;
+              if (activityId !== 0) monitor.remove_watch(activityId);
               armIdleCommit();
             });
-          } else if (!interactionActive()) armIdleCommit();
+          } else if (!dragging && !Main.overview.animationInProgress && !interactionActive()) armIdleCommit();
           return;
         }
         schedule();
@@ -510,28 +517,13 @@ export class NativeDashController<App extends Application> {
         committed = [];
         previousIds = [];
         rankingPending = false;
-      } else if (rankingPending && !interactionActive() && !dragging && !Main.overview.animationInProgress) {
-        const count = availableCount(actor, displayed.size, requested);
-        const targetCount = committed.length === 0 ? count : Math.min(committed.length, count);
-        const incumbentCount = Math.min(committed.length, targetCount);
-        const selected = targetCount === 0 ? [] : this.source.select(targetCount, displayed, previousIds);
-        // Preserve incumbent positions and slot count where capacity permits.
-        const byId = new Map(selected.map((app) => [app.get_id(), app]));
-        const next = committed.slice(0, incumbentCount).map((app) => byId.get(app.get_id()) ?? app);
-        for (const app of selected) {
-          if (next.length >= targetCount) break;
-          if (!next.some((current) => current.get_id() === app.get_id())) next.push(app);
-        }
-        committed = this.source.filterAllowed(next);
-        previousIds = committed.map((app) => app.get_id());
-        rankingPending = false;
       }
       // Eligibility removals, disabled settings, and native capacity changes
       // are objective and remain unrestricted.
       committed = this.source.filterAllowed(committed);
 
       // A recommendation that starts running remains at its projected slot
-      // until hidden reconciliation. Native favorites always take precedence.
+      // until the next safe ranking commit. Native favorites always take precedence.
       const candidates = committed.filter((app) => !realSet.has(app.get_id()));
       // A running app consumes a native slot whether projected or not.
       // Only non-running recommendations consume additional capacity.
@@ -557,7 +549,7 @@ export class NativeDashController<App extends Application> {
       // Correct order only while hidden; visible native actors are never moved.
       if (hidden && suggestions.length > 0) restoreOrder(actor, expected, projectedIds.length);
       // Running apps may remain in their committed native slots until the
-      // hidden ranking pass, but they are not recommendation-owned icons.
+      // ranking commit, but they are not recommendation-owned icons.
       // Redisplay may have changed native running membership after `displayed`
       // was sampled above. Re-read it after Shell commits its icon diff so a
       // newly running projected app never receives recommendation UI.
@@ -578,6 +570,25 @@ export class NativeDashController<App extends Application> {
       }
     };
 
+    // Ranking changes are discretionary and commit only at this boundary.
+    // Preserve incumbent slot positions, but vacate slots for selected
+    // challengers; allow requested/capacity increases to grow the projection.
+    const commitRankingIfSafe = (): void => {
+      if (!rankingPending || !active || destroyed) return;
+      const monitor = global.backend.get_core_idle_monitor();
+      if (monitor.get_idletime() < RANKING_IDLE_MS || interactionActive() || dragging ||
+          Main.overview.animationInProgress) return;
+      const requested = this.source.getRequestedCount();
+      const displayed = this.source.getDisplayed();
+      const count = requested === 0 ? 0 : availableCount(actor, displayed.size, requested);
+      const selected = count === 0 ? [] : this.source.select(count, displayed, previousIds);
+      // select() uses rankRecommendations(), which already preserves retained
+      // slot indices and fills displaced or newly available slots in place.
+      committed = this.source.filterAllowed(selected);
+      previousIds = committed.map((app) => app.get_id());
+      rankingPending = false;
+    };
+
     const schedule = (): void => {
       if (!active || destroyed) return;
       if (idle !== 0) return;
@@ -585,16 +596,19 @@ export class NativeDashController<App extends Application> {
         idle = 0;
         if (rankingPending) {
           const monitor = global.backend.get_core_idle_monitor();
-          if (Main.overview.animationInProgress) return GLib.SOURCE_REMOVE;
-          if (monitor.get_idletime() < RANKING_IDLE_MS || interactionActive() || dragging) {
+          if (Main.overview.animationInProgress || monitor.get_idletime() < RANKING_IDLE_MS || interactionActive() || dragging) {
             if (interactionActive() && activityWatch === 0) {
               activityWatch = monitor.add_user_active_watch(() => {
+                const watch = activityWatch;
                 activityWatch = 0;
+                if (watch !== 0) monitor.remove_watch(watch);
                 armIdleCommit();
               });
             } else if (!interactionActive()) armIdleCommit();
+            reconcile(); // Mandatory native recovery/removals proceed while ranking waits.
             return GLib.SOURCE_REMOVE;
           }
+          commitRankingIfSafe();
         }
         reconcile();
         return GLib.SOURCE_REMOVE;
@@ -621,17 +635,20 @@ export class NativeDashController<App extends Application> {
       schedule();
     };
     const onShown = (): void => {
-      if (rankingPending) armIdleCommit();
+      if (rankingPending) { armIdleCommit(); schedule(); }
     };
 
-    // A Dash enabled before its first usable allocation can initially have no
-    // projection. Recheck after allocation, with the idle callback verifying
-    // that Overview is fully hidden before committing any membership changes.
+    // Recompute after geometry changes so capacity growth can fill newly
+    // available recommendation slots; the normal idle commit guard still
+    // protects the visible Dash from discretionary churn.
     const onAllocation = (): void => {
-      if (active && !destroyed && !Main.overview.visible &&
-          !Main.overview.animationInProgress && !overviewGroup.visible) {
+      if (active && !destroyed) {
+        const capacity = availableCount(actor, this.source.getDisplayed().size, this.source.getRequestedCount());
+        if (capacity === observedCapacity) return;
+        observedCapacity = capacity;
         rankingPending = true;
         armIdleCommit();
+        schedule();
       }
     };
 
@@ -650,12 +667,13 @@ export class NativeDashController<App extends Application> {
       if (!Main.overview.visible && !Main.overview.animationInProgress) onHidden();
     };
 
-    // Ranking notifications need no native redisplay while the committed
-    // set is visible. Only mandatory eligibility removals bypass that freeze.
+    // Ranking notifications are coalesced; the safe commit boundary enforces
+    // global inactivity while mandatory removals reconcile immediately.
     const refresh = (): void => {
       if (!active || destroyed) return;
       rankingPending = true;
       armIdleCommit();
+      schedule();
       if (committed.length > 0 && (this.source.getRequestedCount() === 0 ||
           this.source.filterAllowed(committed).length !== committed.length)) schedule();
     };
@@ -664,7 +682,10 @@ export class NativeDashController<App extends Application> {
     const dragBegin = (): void => { dragging = true; };
     const dragEnd = (): void => {
       dragging = false;
-      if (rankingPending) armIdleCommit();
+      if (rankingPending) { armIdleCommit(); schedule(); }
+    };
+    const onFocusChanged = (): void => {
+      if (rankingPending && !interactionActive()) { armIdleCommit(); schedule(); }
     };
 
     this.cleanup = () => {
@@ -677,6 +698,7 @@ export class NativeDashController<App extends Application> {
       boxSignals = [];
       observedBox = null;
       if (entrySignal !== 0) overviewGroup.disconnect(entrySignal);
+      if (focusSignal !== 0) global.stage.disconnect(focusSignal);
       if (swipeSignal !== 0) swipeTracker?.disconnect(swipeSignal);
       unsubscribe?.();
       unsubscribeMarker?.();
@@ -714,6 +736,7 @@ export class NativeDashController<App extends Application> {
       overviewSignals.push(Main.overview.connect("hidden", onHidden));
       overviewSignals.push(Main.overview.connect("shown", onShown));
       entrySignal = overviewGroup.connect("notify::visible", onEntry);
+      focusSignal = global.stage.connect("notify::key-focus", onFocusChanged);
       if (swipeTracker !== null) {
         // The generated base GObject declaration lacks the verified GNOME 51
         // SwipeTracker signal. Validate the returned native handler ID.
@@ -735,13 +758,10 @@ export class NativeDashController<App extends Application> {
         destroyed = true;
         this.disable();
       });
-      // An extension enabled during Overview or before Dash has an allocation
-      // must wait for the next hidden/allocation event before selecting slots.
-      const hidden = !Main.overview.visible && !Main.overview.animationInProgress && !overviewGroup.visible;
-      if (hidden && !dragging) {
-        rankingPending = true;
-        armIdleCommit();
-      }
+      // Enabling always starts a fresh pending rank. The idle callback checks
+      // transition and interaction state before committing, even if Dash is visible.
+      rankingPending = true;
+      armIdleCommit();
     } catch (error) {
       this.disable();
       throw error;

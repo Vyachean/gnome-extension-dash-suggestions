@@ -704,12 +704,25 @@ export async function run() {
             assert(equalIds(ids(), expected), 'open menu must not change recommendation slots');
             menu.close();
             menuIcon.set_hover(false);
-            await Scripting.sleep(300);
-            assert(equalIds(ids(), expected), 'ending interaction must not commit visible ranking');
+            global.stage.set_key_focus(alphaIcon);
+            await Scripting.sleep(3200);
+            assert(equalIds(ids(), expected), 'idle time must not commit while a Dash item has keyboard focus');
             assert(usageReads === beforeRanking, 'visible redisplay queried ranking');
             assert(originalItems.every(item => iconEntries().some(entry => entry.icon === item)), 'visible rank update recreated a native launcher');
-            await nextOverview(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
-                'stronger challenger replaces gamma in its slot');
+            global.stage.set_key_focus(null);
+            const visibleBox = actorProperty(nativeDash(), '_box');
+            const visibleBounds = visibleBox.get_size();
+            let visibleAllocationChanges = 0;
+            const visibleAllocationSignal = visibleBox.connect('notify::allocation', () => { visibleAllocationChanges++; });
+            try {
+                await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
+                    'stronger challenger replaces gamma after idle while Overview is visible');
+                assert(visibleBox.get_size()[0] === visibleBounds[0] && visibleBox.get_size()[1] === visibleBounds[1],
+                    'same-slot replacement changed visible Dash bounds');
+                assert(visibleAllocationChanges === 0, 'same-slot replacement caused intermediate Dash allocation changes');
+            } finally {
+                visibleBox.disconnect(visibleAllocationSignal);
+            }
             usage.get_most_used = normalUsage;
             await nextOverview(() => equalIds(ids(), expected), 'restore normal ranking');
 
