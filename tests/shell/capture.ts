@@ -69,7 +69,7 @@ async function saveDash(name: string): Promise<void> {
 
 async function savePreferences(name: string): Promise<void> {
     let rect: ReturnType<Meta.Window['get_frame_rect']> | null = null;
-    for (let attempt = 0; attempt < 100; attempt++) {
+    for (let attempt = 0; attempt < 300; attempt++) {
         const preferencesWindow = global.get_window_actors().map(candidate => candidate.meta_window)
             .find(candidate => candidate instanceof Meta.Window && candidate.get_title() === 'Dash Suggestions Preferences');
         if (preferencesWindow instanceof Meta.Window) {

@@ -33,8 +33,10 @@ if (!schema) throw new Error('packaged settings schema missing');
 const settings = new Gio.Settings({settings_schema: schema});
 const prefs: unknown = await import(required(root.get_child('prefs-ui.js').get_uri(), 'packaged preferences module is missing'));
 if (!isPreferencesUi(prefs)) throw new Error('packaged preferences UI is missing');
-const window = new Adw.PreferencesWindow({title: 'Dash Suggestions Preferences', default_width: 760, default_height: 720});
-window.set_default_size(760, 720);
+// Keep the entire window inside the 1280x720 headless capture stage, including
+// its title bar and decorations.
+const window = new Adw.PreferencesWindow({title: 'Dash Suggestions Preferences', default_width: 760, default_height: 620});
+window.set_default_size(760, 620);
 prefs.fillPreferences(window, settings, (message: string) => message);
 window.present();
 GLib.MainLoop.new(null, false).run();

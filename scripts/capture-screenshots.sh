@@ -43,6 +43,8 @@ done
 for image in "${images[@]}"; do
   python3 "$repo/scripts/validate-screenshot.py" --compare "$tmp/run-a/$image" "$tmp/run-b/$image"
 done
+python3 "$repo/scripts/validate-screenshot.py" --appearance \
+  "$tmp/run-a/preferences-light.png" "$tmp/run-a/preferences-dark.png"
 # Replace reviewed candidates only once both independent sets validate and match.
 mkdir -p "$tmp/approved"
 cp "$tmp/run-a/"*.png "$tmp/approved/"
