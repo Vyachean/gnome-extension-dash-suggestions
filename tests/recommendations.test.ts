@@ -144,7 +144,7 @@ void test("ineligible incumbents are replaced without moving surviving slots", (
   }), ["a", "c"]);
 });
 
-void test("capacity changes do not create holes or duplicate slots", () => {
+void test("configured count changes do not create holes or duplicate slots", () => {
   assert.deepEqual(rank({
     previousIds: ["a", "b", "c"], count: 2,
   }), ["a", "c"]);

@@ -28,8 +28,8 @@ msgstr "Панель Dash"
 msgid "Number of recommendations"
 msgstr "Количество рекомендаций"
 
-msgid "Zero hides recommendations. The number shown adapts to available space."
-msgstr "Ноль скрывает рекомендации. Количество значков зависит от доступного места."
+msgid "Zero hides recommendations. The number shown depends on eligible apps."
+msgstr ""
 
 msgid "Learning and privacy"
 msgstr "Обучение и конфиденциальность"

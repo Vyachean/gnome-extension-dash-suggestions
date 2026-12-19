@@ -3,7 +3,6 @@
 import Gio from 'gi://Gio';
 import Clutter from 'gi://Clutter';
 import Shell from 'gi://Shell';
-import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
@@ -76,13 +75,6 @@ function expectedMarkerSize(entry: ReturnType<typeof markerEntries>[number], per
     return Math.max(8, Math.min(20, Math.min(width, height) * percent / 100));
 }
 
-function overhead(button: St.Widget, texture: Clutter.Actor): number {
-    if (texture instanceof St.Widget) texture.ensure_style();
-    const [, , textureWidth] = texture.get_preferred_size();
-    const [, , buttonWidth] = button.get_preferred_size();
-    return Math.max(0, buttonWidth - textureWidth);
-}
-
 function assertBinMatchesArtwork(entry: ReturnType<typeof markerEntries>[number]): void {
     const base = actorProperty(entry.icon, 'icon');
     const bin = actorProperty(base, '_iconBin');
@@ -136,8 +128,6 @@ async function waitForArtworkGeometry(idsToCheck: string[], label: string): Prom
 export async function run() {
     const ext = extension();
     await until(() => Number(ext.state) === ACTIVE, 'extension not active');
-    const monitor = required(Main.layoutManager.primaryMonitor, 'no primary monitor');
-    assert(monitor?.width === 800 && monitor.height === 600, 'unexpected virtual monitor geometry');
     const favorites = nativeFavorites();
     const system = Shell.AppSystem.get_default();
     const usage = Shell.AppUsage.get_default();
@@ -167,20 +157,20 @@ export async function run() {
         await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'overview not shown');
         await nextOverview(() => ids().length === pinned.length + 3 &&
             pinned.every((id, i) => ids()[i] === id), 'three recommendations not visible');
+        const dash = nativeDash();
+        const geometryBeforeExpansion = bounds(dash);
         settings.set_uint('recommendation-count', 4294967295);
         await Scripting.sleep(300);
         assert(ids().length === pinned.length + 3, 'count expansion changed visible Dash');
         await nextOverview(() => ids().length > pinned.length + 3, 'large count did not expand');
         await Scripting.waitLeisure();
         const unlimitedIds = ids();
-        const dash = nativeDash();
+        const geometryAfterExpansion = bounds(dash);
         assert(pinned.every((id, i) => unlimitedIds[i] === id), 'favorites displaced');
         assert(new Set(unlimitedIds).size === unlimitedIds.length, 'duplicate icons');
         assert(unlimitedIds.slice(pinned.length).every(id => candidates.includes(id)), 'unexpected app');
-        assert(dash.iconSize >= 16, 'below native minimum icon size');
-        // GNOME chooses icon sizes. Only clamp the number if the minimum
-        // size would otherwise overflow; 80 candidates exceed even a
-        // padding-free 800px monitor at 16px per icon.
+        // Count expansion is allowed to change native Dash geometry; GNOME
+        // owns the resulting layout and overflow behavior.
         const [x, y] = actorProperty(dash, '_dashContainer').get_transformed_position();
         const [w, h] = actorProperty(dash, '_dashContainer').get_transformed_size();
         const [boxX] = actorProperty(dash, '_box').get_transformed_position();
@@ -192,14 +182,15 @@ export async function run() {
                 return {id, left, width, right: left + width};
             }).toSorted((a, b) => a.left - b.left);
         print('DASH_SUGGESTIONS_GEOMETRY ' + JSON.stringify({
-            monitor: [monitor.width, monitor.height], pinned: pinned.length,
+            pinned: pinned.length,
             recommendations: unlimitedIds.length - pinned.length, iconSize: dash.iconSize,
             container: {x, w}, box: {x: boxX, w: boxWidth}, showApps: {x: showX, w: showWidth},
             maxWidth: Reflect.get(dash, '_maxWidth') as unknown, first: icons[0], last: icons.at(-1),
         }));
         assert(Number.isFinite(x + y + w + h) && w > 0 && h > 0, 'invalid dash geometry');
-        assert(x >= monitor.x - 1 && x + w <= monitor.x + monitor.width + 1, 'dash overflows monitor');
-        assert(unlimitedIds.length < pinned.length + candidates.length, 'all oversized candidates displayed');
+        assert(unlimitedIds.length > pinned.length + 3, 'configured count did not add eligible recommendations');
+        assert(JSON.stringify(geometryAfterExpansion) !== JSON.stringify(geometryBeforeExpansion),
+            'recommendation count expansion did not change native Dash geometry');
         assert(icons.length === unlimitedIds.length, 'unexpected texture count');
         const smallIconIds = markerEntries().filter(entry => entry.marker !== undefined && unlimitedIds.includes(entry.id))
             .map(entry => entry.id);
@@ -236,54 +227,6 @@ export async function run() {
         const threeIds = ids();
         assert(threeIds.length === pinned.length + 3 && pinned.every((id, i) => threeIds[i] === id),
             'incorrect current three-item Dash IDs');
-        // Record the baseline behavior for a real GNOME 51 Dash capacity
-        // shrink/grow while Overview is visible. The Dash actor and its normal
-        // redisplay path remain in use; retain exact order in the diagnostics.
-        const originalMaxWidth = Reflect.get(dash, '_maxWidth');
-        assert(typeof originalMaxWidth === 'number' && originalMaxWidth > 0, 'missing native Dash width');
-        const theme = dash.get_theme_node();
-        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        let padding = overhead(dash.showAppsButton, dash.showAppsButton.child);
-        for (const {icon} of iconEntries()) {
-            const texture = actorProperty(icon, 'icon');
-            padding = Math.max(padding, overhead(icon, texture));
-        }
-        const spacing = Math.max(0, theme.get_length('spacing'));
-        const displayed = new Set([...pinned, ...Shell.AppSystem.get_default().get_running().map(app => app.get_id())]).size;
-        const capacityAt = (width: number): number => Math.min(3,
-            Math.max(0, Math.floor((width - theme.get_horizontal_padding() + spacing) /
-                (16 * scale + padding + spacing)) - displayed - 2));
-        let shrinkWidth = Math.floor(originalMaxWidth);
-        while (shrinkWidth > 0 && capacityAt(shrinkWidth) >= 3) shrinkWidth -= 1;
-        const shrinkBudget = capacityAt(shrinkWidth);
-        print('DASH_SUGGESTIONS_CAPACITY_INPUT ' + JSON.stringify({
-            originalMaxWidth, shrinkWidth, displayed, iconWidth: 16 * scale, padding, spacing,
-            horizontalPadding: theme.get_horizontal_padding(), resultingBudget: shrinkBudget,
-        }));
-        assert(shrinkWidth > 0 && shrinkBudget < 3, 'could not select a width below the current recommendation budget');
-        try {
-            assert(Reflect.set(dash, '_maxWidth', shrinkWidth),
-                'could not reduce native Dash allocation');
-            queueRedisplay().call(dash);
-            await until(() => ids().length < threeIds.length, 'native capacity shrink did not evict visible recommendations');
-            const shrunkIds = ids();
-            assert(shrunkIds.length >= pinned.length && pinned.every((id, i) => shrunkIds[i] === id),
-                'capacity shrink displaced native favorites');
-            assert(JSON.stringify(shrunkIds) === JSON.stringify(threeIds.filter(id => shrunkIds.includes(id))),
-                'capacity shrink changed the order of retained IDs');
-            assert(Reflect.set(dash, '_maxWidth', originalMaxWidth), 'could not restore native Dash allocation');
-            queueRedisplay().call(dash);
-            await until(() => ids().length >= threeIds.length, 'native capacity growth did not restore baseline capacity');
-            const grownVisibleIds = ids();
-            assert(grownVisibleIds.length === threeIds.length &&
-                pinned.every((id, i) => grownVisibleIds[i] === id), 'capacity growth did not restore count or displaced favorites');
-            print('DASH_SUGGESTIONS_MEMBERSHIP ' + JSON.stringify({
-                full: threeIds, shrunk: shrunkIds, grownVisible: grownVisibleIds,
-            }));
-        } finally {
-            Reflect.set(dash, '_maxWidth', originalMaxWidth);
-            queueRedisplay().call(dash);
-        }
         const markerTargets = markerEntries().filter(entry => entry.marker !== undefined && threeIds.includes(entry.id));
         await waitForArtworkGeometry(markerTargets.map(entry => entry.id), 'three-item artwork geometry not ready');
         for (const entry of markerTargets) assertBinMatchesArtwork(entry);
@@ -326,8 +269,7 @@ export async function run() {
             icon.width >= 15 && icon.left >= boxX - 1 && icon.right <= boxX + boxWidth + 1),
         'app icon clipped or smaller than native minimum');
         assert(threeIconGeometry.every((icon, i) => i === 0 || icon.left >= required(threeIconGeometry[i - 1], 'missing previous icon').right - 1), 'app icons overlap');
-        assert(showWidth > 0 && showX >= monitor.x - 1 && showX + showWidth <= monitor.x + monitor.width + 1,
-            'Show Apps outside monitor');
+        assert(showWidth > 0 && Number.isFinite(showX), 'invalid Show Apps geometry');
         assert(JSON.stringify(global.settings.get_strv('favorite-apps')) === JSON.stringify(pinned), 'favorites mutated');
         assert(markerTargets.length === 3, 'expected markers after restoring requested count');
         const beforeSmallIds = ids();

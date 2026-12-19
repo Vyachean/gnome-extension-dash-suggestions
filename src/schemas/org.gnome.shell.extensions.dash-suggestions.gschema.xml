@@ -5,7 +5,7 @@
     <key name="recommendation-count" type="u">
       <default>3</default>
       <summary>Requested number of recommendations</summary>
-      <description>Zero hides recommendations. The native Dash limits the displayed count to available space.</description>
+      <description>Zero hides recommendations. The displayed count depends on eligible applications.</description>
     </key>
     <key name="show-marker" type="b"><default>true</default><summary>Show recommendation markers</summary><description>Show visual markers on recommended Dash icons.</description></key>
     <key name="marker-size" type="u"><default>20</default><range min="10" max="30"/><summary>Recommendation marker size</summary><description>Marker size as a percentage of the icon artwork; rendered size is clamped to 8–20 logical pixels.</description></key>

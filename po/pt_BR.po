@@ -28,8 +28,8 @@ msgstr "Dash"
 msgid "Number of recommendations"
 msgstr "Número de recomendações"
 
-msgid "Zero hides recommendations. The number shown adapts to available space."
-msgstr "Zero oculta as recomendações. O número exibido se adapta ao espaço disponível."
+msgid "Zero hides recommendations. The number shown depends on eligible apps."
+msgstr ""
 
 msgid "Learning and privacy"
 msgstr "Aprendizado e privacidade"

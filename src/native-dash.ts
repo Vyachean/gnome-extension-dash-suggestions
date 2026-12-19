@@ -9,7 +9,6 @@ import * as Dash from "resource:///org/gnome/shell/ui/dash.js";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 import { type Application, type FavoriteReaders, withProjectedFavorites } from "./projection.js";
-import { fitSuggestions } from "./capacity.js";
 import { markerPosition, markerSize, type MarkerCorner } from "./marker-sizing.js";
 
 // Private Shell methods: limited to the native GNOME 51 proof of concept.
@@ -29,13 +28,9 @@ function hasNativeRedisplay(value: object): value is NativeDash {
 // GJS provides logError globally; it is not part of the ES standard library.
 declare function logError(error: unknown, message: string): void;
 
-const MAX_WIDTH = "_maxWidth";
-const BOX = "_box";
-const MAX_HEIGHT = "_maxHeight";
-const ICON_BIN = "_iconBin";
-const MIN_ICON_SIZE = 16;
 const RANKING_IDLE_MS = 3000;
-const SEPARATOR = "_separator";
+const BOX = "_box";
+const ICON_BIN = "_iconBin";
 type DashActor = InstanceType<typeof Dash.Dash>;
 type NativeIcon = InstanceType<typeof Dash.DashIcon>;
 type NativeItem = InstanceType<typeof Dash.DashItemContainer>;
@@ -330,53 +325,6 @@ function restoreOrder(actor: DashActor, expected: readonly string[], favoriteCou
   }
 }
 
-// Match the native _adjustIconSize calculation: preferred button size
-// minus preferred icon texture size includes nested CSS padding and
-// minimum sizes, which get_horizontal_padding() alone misses.
-function overhead(button: St.Widget, baseIcon: unknown): readonly [number, number] | null {
-  if (typeof baseIcon !== "object" || baseIcon === null || !("icon" in baseIcon) ||
-      !(baseIcon.icon instanceof Clutter.Actor)) return null;
-  const texture = baseIcon.icon;
-  if (texture instanceof St.Widget) texture.ensure_style();
-  const [, , iconWidth, iconHeight] = texture.get_preferred_size();
-  const [, , buttonWidth, buttonHeight] = button.get_preferred_size();
-  if (![iconWidth, iconHeight, buttonWidth, buttonHeight].every(Number.isFinite)) return null;
-  return [Math.max(0, buttonWidth - iconWidth), Math.max(0, buttonHeight - iconHeight)];
-}
-
-function availableCount(actor: InstanceType<typeof Dash.Dash>, displayed: number, requested: number): number {
-  if (!(MAX_WIDTH in actor) || typeof actor[MAX_WIDTH] !== "number" ||
-      !(MAX_HEIGHT in actor) || typeof actor[MAX_HEIGHT] !== "number" ||
-      !(BOX in actor) || !(actor[BOX] instanceof St.Widget)) return 0;
-  const theme = actor.get_theme_node();
-  const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-  const button = actor.showAppsButton;
-  const showApps = overhead(button, button.child);
-  if (showApps === null) return 0;
-  let [padding, verticalPadding] = showApps;
-  for (const item of actor[BOX].get_children()) {
-    const icon = iconOf(item);
-    if (icon === null) continue;
-    const extents = overhead(icon, "icon" in icon ? icon.icon : null);
-    if (extents === null) return 0;
-    padding = Math.max(padding, extents[0]);
-    verticalPadding = Math.max(verticalPadding, extents[1]);
-  }
-  const backgroundPadding = "_background" in actor && actor["_background"] instanceof St.Widget
-    ? actor["_background"].get_theme_node().get_vertical_padding() : 0;
-  const iconWidth = MIN_ICON_SIZE * scale;
-  if (actor[MAX_HEIGHT] - actor.margin_top - actor.margin_bottom -
-      theme.get_vertical_padding() - backgroundPadding - verticalPadding < iconWidth) return 0;
-  return fitSuggestions({
-    requested,
-    displayed,
-    width: actor[MAX_WIDTH] - theme.get_horizontal_padding(),
-    iconWidth,
-    padding,
-    spacing: Math.max(0, theme.get_length("spacing")),
-  });
-}
-
 export interface DashSource<App extends Application> {
   readonly favorites: FavoriteReaders<App>;
   readonly getDisplayed: () => ReadonlySet<string>;
@@ -433,7 +381,6 @@ export class NativeDashController<App extends Application> {
     let previousIds: readonly string[] = [];
     let committed: readonly App[] = [];
     let rankingPending = false;
-    let observedCapacity = -1;
     let recommendationIds = new Set<string>();
     const ownsRecommendation = (id: string): boolean => recommendationIds.has(id) &&
       !this.source.getDisplayed().has(id) &&
@@ -512,28 +459,19 @@ export class NativeDashController<App extends Application> {
       const realSet = new Set(realIds);
 
       // Discretionary membership is projected only after global inactivity.
-      // Native favorites/running/capacity changes still flow through redisplay.
+      // Native favorites and running changes still flow through redisplay.
       if (requested === 0) {
         committed = [];
         previousIds = [];
         rankingPending = false;
       }
-      // Eligibility removals, disabled settings, and native capacity changes
-      // are objective and remain unrestricted.
+      // Eligibility removals and disabled settings are objective and remain unrestricted.
       committed = this.source.filterAllowed(committed);
 
       // A recommendation that starts running remains at its projected slot
       // until the next safe ranking commit. Native favorites always take precedence.
       const candidates = committed.filter((app) => !realSet.has(app.get_id()));
-      // A running app consumes a native slot whether projected or not.
-      // Only non-running recommendations consume additional capacity.
-      let budget = candidates.length === 0 ? 0 : availableCount(actor, displayed.size, candidates.length);
-      const suggestions = candidates.filter((app) => {
-        if (displayed.has(app.get_id())) return true;
-        if (budget === 0) return false;
-        budget -= 1;
-        return true;
-      });
+      const suggestions = candidates;
       const projectedIds = [...realIds, ...suggestions.map((app) => app.get_id())];
       const projectedSet = new Set(projectedIds);
       const expected = [...projectedIds, ...[...displayed].filter((id) => !projectedSet.has(id))];
@@ -572,7 +510,7 @@ export class NativeDashController<App extends Application> {
 
     // Ranking changes are discretionary and commit only at this boundary.
     // Preserve incumbent slot positions, but vacate slots for selected
-    // challengers; allow requested/capacity increases to grow the projection.
+    // challengers; grow or shrink only to the configured count and eligible apps.
     const commitRankingIfSafe = (): void => {
       if (!rankingPending || !active || destroyed) return;
       const monitor = global.backend.get_core_idle_monitor();
@@ -580,8 +518,7 @@ export class NativeDashController<App extends Application> {
           Main.overview.animationInProgress) return;
       const requested = this.source.getRequestedCount();
       const displayed = this.source.getDisplayed();
-      const count = requested === 0 ? 0 : availableCount(actor, displayed.size, requested);
-      const selected = count === 0 ? [] : this.source.select(count, displayed, previousIds);
+      const selected = requested === 0 ? [] : this.source.select(requested, displayed, previousIds);
       // select() uses rankRecommendations(), which already preserves retained
       // slot indices and fills displaced or newly available slots in place.
       committed = this.source.filterAllowed(selected);
@@ -636,20 +573,6 @@ export class NativeDashController<App extends Application> {
     };
     const onShown = (): void => {
       if (rankingPending) { armIdleCommit(); schedule(); }
-    };
-
-    // Recompute after geometry changes so capacity growth can fill newly
-    // available recommendation slots; the normal idle commit guard still
-    // protects the visible Dash from discretionary churn.
-    const onAllocation = (): void => {
-      if (active && !destroyed) {
-        const capacity = availableCount(actor, this.source.getDisplayed().size, this.source.getRequestedCount());
-        if (capacity === observedCapacity) return;
-        observedCapacity = capacity;
-        rankingPending = true;
-        armIdleCommit();
-        schedule();
-      }
     };
 
     // GNOME 51's normal show path makes the overview group visible before
@@ -730,8 +653,6 @@ export class NativeDashController<App extends Application> {
             boxSignals.push(id);
           }
         }
-        const allocationSignal = connectSignal(box, "notify::allocation", onAllocation);
-        if (allocationSignal !== null) boxSignals.push(allocationSignal);
       }
       overviewSignals.push(Main.overview.connect("hidden", onHidden));
       overviewSignals.push(Main.overview.connect("shown", onShown));

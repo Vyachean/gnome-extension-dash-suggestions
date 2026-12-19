@@ -28,8 +28,8 @@ msgstr "Dash 栏"
 msgid "Number of recommendations"
 msgstr "推荐数量"
 
-msgid "Zero hides recommendations. The number shown adapts to available space."
-msgstr "设为零可隐藏推荐。显示数量会根据可用空间调整。"
+msgid "Zero hides recommendations. The number shown depends on eligible apps."
+msgstr ""
 
 msgid "Learning and privacy"
 msgstr "学习与隐私"

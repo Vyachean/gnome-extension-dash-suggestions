@@ -101,7 +101,8 @@ export function rankRecommendations(input: RankingInput): string[] {
     .map(({ id }) => id);
 
   // Membership follows the score, but slot order is independent of rank.
-  // Preserve incumbents at their original indices wherever capacity permits.
+  // Preserve incumbents at their original indices wherever the configured
+  // recommendation count permits.
   const remaining = new Set(selected);
   const slots: (string | undefined)[] = Array.from({ length: selected.length });
   for (const [index, id] of priorOrder.entries()) {

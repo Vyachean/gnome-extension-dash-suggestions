@@ -35,7 +35,7 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
   const group = new Adw.PreferencesGroup({ title: _("Dash") });
   const row = new Adw.SpinRow({
     title: _("Number of recommendations"),
-    subtitle: _("Zero hides recommendations. The number shown adapts to available space."),
+    subtitle: _("Zero hides recommendations. The number shown depends on eligible apps."),
     adjustment: new Gtk.Adjustment({ lower: 0, upper: 4294967295, step_increment: 1, page_increment: 5 }),
     digits: 0,
   });
