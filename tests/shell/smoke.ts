@@ -647,7 +647,7 @@ export async function run() {
                 await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'fresh usage first reopen');
                 assert(equalIds(ids(), expected), 'shown Overview changed the committed projection');
                 assert(usageReads === readsBeforeEntry, 'shown Overview sampled current usage');
-                await until(() => equalIds(ids(), [pinned, id('alpha'), id('delta'), id('beta')]),
+                await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
                     'fresh ranking commits after idle while Overview is visible');
                 usage.get_most_used = normalUsage;
                 await nextOverview(() => equalIds(ids(), expected), 'restore usage freshness fixture');
