@@ -14,6 +14,7 @@ import { markerPosition, markerSize, type MarkerCorner } from "./marker-sizing.j
 // Private Shell methods: limited to the native GNOME 51 proof of concept.
 const QUEUE_REDISPLAY = "_queueRedisplay";
 const REDISPLAY = "_redisplay";
+const SEPARATOR = "_separator";
 
 interface NativeDash {
   [REDISPLAY]: () => void;
@@ -314,8 +315,8 @@ function restoreOrder(actor: DashActor, expected: readonly string[], favoriteCou
     if (item === undefined) return;
     ordered.push(item);
   }
-  const separator = SEPARATOR in actor && actor[SEPARATOR] instanceof St.Widget
-    ? actor[SEPARATOR] : null;
+  const separatorValue: unknown = Reflect.get(actor, SEPARATOR);
+  const separator = separatorValue instanceof St.Widget ? separatorValue : null;
   if (separator !== null) ordered.splice(favoriteCount, 0, separator);
   const movable = new Set(ordered);
   let index = 0;
@@ -434,7 +435,10 @@ export class NativeDashController<App extends Application> {
         if (!active || destroyed || !rankingPending) return;
         // The idle watch is one-shot. Recheck input age immediately before
         // the queued commit, then re-arm after activity or an unsafe target.
-        if (Main.overview.animationInProgress) return;
+        if (Main.overview.animationInProgress) {
+          // Overview's shown/hidden notifications are the event-driven retry.
+          return;
+        }
         if (monitor.get_idletime() < RANKING_IDLE_MS || interactionActive() || dragging) {
           if (interactionActive() && activityWatch === 0) {
             activityWatch = monitor.add_user_active_watch(() => {
@@ -541,7 +545,7 @@ export class NativeDashController<App extends Application> {
                 if (watch !== 0) monitor.remove_watch(watch);
                 armIdleCommit();
               });
-            } else if (!interactionActive()) armIdleCommit();
+            } else if (!dragging && !Main.overview.animationInProgress && !interactionActive()) armIdleCommit();
             reconcile(); // Mandatory native recovery/removals proceed while ranking waits.
             return GLib.SOURCE_REMOVE;
           }
@@ -597,8 +601,6 @@ export class NativeDashController<App extends Application> {
       rankingPending = true;
       armIdleCommit();
       schedule();
-      if (committed.length > 0 && (this.source.getRequestedCount() === 0 ||
-          this.source.filterAllowed(committed).length !== committed.length)) schedule();
     };
     const visualRefresh = (): void => markers.update();
 

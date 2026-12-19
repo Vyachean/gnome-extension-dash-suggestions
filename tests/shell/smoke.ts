@@ -643,8 +643,8 @@ export async function run() {
                 await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'fresh usage first reopen');
                 assert(equalIds(ids(), expected), 'shown Overview changed the committed projection');
                 assert(usageReads === readsBeforeEntry, 'shown Overview sampled current usage');
-                await nextOverview(() => equalIds(ids(), [pinned, id('alpha'), id('delta'), id('beta')]),
-                    'fresh ranking commits while hidden');
+                await until(() => equalIds(ids(), [pinned, id('alpha'), id('delta'), id('beta')]),
+                    'fresh ranking commits after idle while Overview is visible');
                 usage.get_most_used = normalUsage;
                 await nextOverview(() => equalIds(ids(), expected), 'restore usage freshness fixture');
                 Main.overview.hide();
@@ -707,21 +707,40 @@ export async function run() {
             global.stage.set_key_focus(alphaIcon);
             await Scripting.sleep(3200);
             assert(equalIds(ids(), expected), 'idle time must not commit while a Dash item has keyboard focus');
+            global.stage.set_key_focus(null);
+            Main.overview.emit('item-drag-begin', alphaIcon);
+            try {
+                await Scripting.sleep(3200);
+                assert(equalIds(ids(), expected), 'idle time must not commit during a Dash drag');
+            } finally {
+                Main.overview.emit('item-drag-end', alphaIcon);
+            }
             assert(usageReads === beforeRanking, 'visible redisplay queried ranking');
             assert(originalItems.every(item => iconEntries().some(entry => entry.icon === item)), 'visible rank update recreated a native launcher');
             global.stage.set_key_focus(null);
             const visibleBox = actorProperty(nativeDash(), '_box');
             const visibleBounds = visibleBox.get_size();
             let visibleAllocationChanges = 0;
+            const intermediateStates: {ids: string[]; bounds: number[]}[] = [];
+            const captureIntermediate = () => intermediateStates.push({ids: ids(), bounds: visibleBox.get_size()});
             const visibleAllocationSignal = visibleBox.connect('notify::allocation', () => { visibleAllocationChanges++; });
+            const addSignal = visibleBox.connect('child-added', captureIntermediate);
+            const removeSignal = visibleBox.connect('child-removed', captureIntermediate);
             try {
                 await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
                     'stronger challenger replaces gamma after idle while Overview is visible');
+                assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
+                    'same-count replacement changed incumbent slot order');
                 assert(visibleBox.get_size()[0] === visibleBounds[0] && visibleBox.get_size()[1] === visibleBounds[1],
                     'same-slot replacement changed visible Dash bounds');
                 assert(visibleAllocationChanges === 0, 'same-slot replacement caused intermediate Dash allocation changes');
+                assert(intermediateStates.length > 0, 'same-count replacement produced no intermediate geometry observations');
+                assert(intermediateStates.every(sample => sample.bounds[0] === visibleBounds[0] &&
+                    sample.bounds[1] === visibleBounds[1]), 'same-count replacement changed intermediate Dash bounds');
             } finally {
                 visibleBox.disconnect(visibleAllocationSignal);
+                visibleBox.disconnect(addSignal);
+                visibleBox.disconnect(removeSignal);
             }
             usage.get_most_used = normalUsage;
             await nextOverview(() => equalIds(ids(), expected), 'restore normal ranking');
@@ -923,7 +942,16 @@ export async function run() {
                     'running-only Dash icon removed');
             }
 
-            await toggle(false);
+            if (cycle === 0) {
+                settings.set_uint('recommendation-count', 2);
+                await toggle(false);
+                settings.set_uint('recommendation-count', 3);
+                await Scripting.sleep(3200);
+                assert(equalIds(ids(), [pinned]), 'disabled idle watch restored a stale recommendation projection');
+                assertMarkers([]);
+            } else {
+                await toggle(false);
+            }
             await until(() => equalIds(ids(), [pinned]), 'recommendation cleanup');
             assertMarkers([]);
             const disabledMenu = openMenu(iconFor(pinned));
