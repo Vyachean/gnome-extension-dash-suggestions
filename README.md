@@ -35,6 +35,7 @@ GNOME's native installer remains an alternative for the release ZIP. For removal
 ## Features
 
 - Recommendations appear after pinned applications in the existing Dash, using native icons, launch and context menus. Recommendations have a small monochrome ✦ mark and localized identification in their tooltip; ranking changes are committed while Overview is hidden. Favorites are changed only by explicit native pin/unpin actions.
+- Ranking and membership updates use hidden Overview intervals as a conservative fallback. Always-visible docks are not supported; a dock that remains visible may keep its existing recommendation projection until it becomes hidden.
 - A suggested app's native Dash context menu includes **Never recommend**. Exclusions are stored in the existing Excluded apps preference and can be undone there; favorites and running apps remain available, and usage history is kept.
 - Requested recommendation count defaults to three; zero hides suggestions. GNOME controls icon sizes; only the count is limited by space at the native minimum.
 - Cold-start ranking uses GNOME's app usage statistics when permitted. Optional local learning considers frequency, recency, time/day, previous app and running apps. Optional notification context uses current app identity, time and urgency.

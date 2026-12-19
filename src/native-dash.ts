@@ -126,7 +126,7 @@ class SuggestionMarkers {
         this.remove(item, true);
       });
       const allocationSignals: SignalOwner[] = [];
-      for (const signal of ["notify::x", "notify::y", "notify::width", "notify::height", "allocation-changed"]) {
+      for (const signal of ["notify::x", "notify::y", "notify::width", "notify::height", "notify::allocation"]) {
         trackSignal(allocationSignals, icon, signal, () => this.updateItem(item));
         trackSignal(allocationSignals, item, signal, () => this.updateItem(item));
       }
@@ -151,7 +151,7 @@ class SuggestionMarkers {
               return GLib.SOURCE_REMOVE;
             });
           }) ?? 0;
-          for (const signal of ["notify::width", "notify::height", "notify::mapped", "allocation-changed"])
+          for (const signal of ["notify::width", "notify::height", "notify::mapped", "notify::allocation"])
             trackSignal(allocationSignals, bin, signal, () => this.updateItem(item));
         }
       }
@@ -450,7 +450,7 @@ export class NativeDashController<App extends Application> {
       if (requested === 0) {
         committed = [];
         previousIds = [];
-      } else if (hidden) {
+      } else if (hidden && !dragging) {
         const count = availableCount(actor, displayed.size, requested);
         committed = count === 0 ? [] : this.source.select(count, displayed, previousIds);
         previousIds = committed.map((app) => app.get_id());
@@ -539,6 +539,14 @@ export class NativeDashController<App extends Application> {
       schedule();
     };
 
+    // A Dash enabled before its first usable allocation can initially have no
+    // projection. Recheck after allocation, with the idle callback verifying
+    // that Overview is fully hidden before committing any membership changes.
+    const onAllocation = (): void => {
+      if (active && !destroyed && !Main.overview.visible &&
+          !Main.overview.animationInProgress && !overviewGroup.visible) schedule();
+    };
+
     // GNOME 51's normal show path makes the overview group visible before
     // setting Overview.visible/animationInProgress and starting animation.
     // The synchronous actor notification is before any rendered frame.
@@ -615,6 +623,8 @@ export class NativeDashController<App extends Application> {
             boxSignals.push(id);
           }
         }
+        const allocationSignal = connectSignal(box, "notify::allocation", onAllocation);
+        if (allocationSignal !== null) boxSignals.push(allocationSignal);
       }
       overviewSignals.push(Main.overview.connect("hidden", onHidden));
       entrySignal = overviewGroup.connect("notify::visible", onEntry);
@@ -639,7 +649,10 @@ export class NativeDashController<App extends Application> {
         destroyed = true;
         this.disable();
       });
-      schedule();
+      // An extension enabled during Overview or before Dash has an allocation
+      // must wait for the next hidden/allocation event before selecting slots.
+      const hidden = !Main.overview.visible && !Main.overview.animationInProgress && !overviewGroup.visible;
+      if (hidden && !dragging) schedule();
     } catch (error) {
       this.disable();
       throw error;
