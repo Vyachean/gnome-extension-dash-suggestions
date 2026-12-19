@@ -93,6 +93,7 @@ interface SuggestionMark {
 
 class SuggestionMarkers {
   private readonly marks = new Map<NativeItem, SuggestionMark>();
+  private geometryNotifications = 0;
 
   constructor(private readonly exclude: (id: string) => boolean,
     private readonly isRecommended: (id: string) => boolean,
@@ -188,10 +189,17 @@ class SuggestionMarkers {
   private updateItem(item: NativeItem): void {
     const mark = this.marks.get(item);
     if (mark === undefined) return;
+    this.geometryNotifications++;
+    if (this.geometryNotifications === 100) {
+      print("DASH_DIAG marker-geometry-notifications=100");
+    }
     if (mark.geometryIdle !== 0) return;
     mark.geometryIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
       mark.geometryIdle = 0;
-      if (this.marks.get(item) === mark) this.applyItem(item, mark);
+      if (this.marks.get(item) === mark) {
+        this.applyItem(item, mark);
+        if (this.geometryNotifications === 1) print("DASH_DIAG marker-geometry-idle-applied");
+      }
       return GLib.SOURCE_REMOVE;
     });
   }
@@ -437,6 +445,8 @@ export class NativeDashController<App extends Application> {
     let observedBox: St.Widget | null = null;
     let boxSignals: number[] = [];
     let redisplaying = false;
+    let scheduleCalls = 0;
+    let redisplayCalls = 0;
     let active = true;
     let destroyed = false;
     let previousIds: readonly string[] = [];
@@ -491,6 +501,8 @@ export class NativeDashController<App extends Application> {
 
     const redisplay = (): void => {
       if (!active || destroyed || Main.overview.dash !== actor) return;
+      redisplayCalls++;
+      if (redisplayCalls <= 3) print(`DASH_DIAG redisplay-enter=${redisplayCalls}`);
       // Native deferred callbacks can outlive the queue hook and request a
       // reconciliation from transition/allocation signal stacks. Keep the
       // actor rebuild boundary guarded even when scheduling was bypassed.
@@ -539,6 +551,7 @@ export class NativeDashController<App extends Application> {
         !nativeDisplayed.has(app.get_id()) && !Object.hasOwn(nativeFavorites, app.get_id()))
         .map((app) => app.get_id()));
       markers.sync(actor, recommendationIds);
+      if (redisplayCalls <= 3) print(`DASH_DIAG redisplay-exit=${redisplayCalls}`);
     };
 
     const reconcile = (): void => {
@@ -552,6 +565,9 @@ export class NativeDashController<App extends Application> {
 
     const schedule = (): void => {
       if (!active || destroyed) return;
+      scheduleCalls++;
+      if (scheduleCalls <= 3) print(`DASH_DIAG queue=${scheduleCalls}`);
+      if (scheduleCalls === 100) print("DASH_DIAG queue-calls=100");
       projectionDirty = true;
       schedulePending();
     };
@@ -569,6 +585,7 @@ export class NativeDashController<App extends Application> {
         if (Main.overview.animationInProgress) return GLib.SOURCE_REMOVE;
         if (projectionDirty || rankingDirty) {
           projectionDirty = false;
+          if (redisplayCalls < 3) print("DASH_DIAG scheduled-reconcile");
           reconcile();
         }
         return GLib.SOURCE_REMOVE;
@@ -665,6 +682,7 @@ export class NativeDashController<App extends Application> {
       }
     };
     try {
+      print("DASH_DIAG controller-enable");
       dash[QUEUE_REDISPLAY] = schedule;
       const box = boxOf(actor);
       if (box !== null) {
