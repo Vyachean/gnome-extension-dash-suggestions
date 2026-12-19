@@ -53,6 +53,7 @@ export async function run(): Promise<void> {
     let hiddenScenario: Record<string, unknown> = {};
     let overviewEntryScenario: Record<string, unknown> = {};
     let visibleRecoveryScenario: Record<string, unknown> = {};
+    let overlappingTransitionScenario: Record<string, unknown> = {};
 
     try {
         if (extState() === ACTIVE) {
@@ -131,6 +132,9 @@ export async function run(): Promise<void> {
         overviewEntryScenario = {ids: ids(), markers: markers(), favorites: nativeAppIds(),
             projectionPresent: equal(ids(), [...expectedNative, ...projected]),
             nativeRedisplayObserved: itemsChanged(entryItemsBefore)};
+        assert(equal(nativeAppIds(), expectedNative), 'next Overview entry changed native favorites');
+        assert(!overviewEntryScenario['projectionPresent'],
+            'removed native visible recovery unexpectedly retained recommendations on next Overview entry');
 
         const recoveryItemsBefore = dashItems();
         nativeQueue.call(dash());
@@ -138,6 +142,23 @@ export async function run(): Promise<void> {
         visibleRecoveryScenario = {ids: ids(), markers: markers(), favorites: nativeAppIds(),
             projectionPresent: equal(ids(), [...expectedNative, ...projected]),
             nativeQueueInvoked: true, nativeRedisplayObserved: itemsChanged(recoveryItemsBefore)};
+        assert(visibleRecoveryScenario['nativeRedisplayObserved'],
+            'visible native queue did not rebuild Dash items for rollback comparison');
+        assert(!visibleRecoveryScenario['projectionPresent'],
+            'removed native visible recovery unexpectedly restored recommendations after visible rebuild');
+        assert(equal(markers(), []), 'visible native rebuild retained recommendation markers after rollback');
+        assert(equal(nativeAppIds(), expectedNative), 'visible native rebuild changed native favorites');
+
+        // Bound the rollback observation to a rapid hide/show reversal while
+        // the same native Dash and synthetic favorites remain installed.
+        Main.overview.hide();
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress,
+            'Overview did not settle after overlapping hide/show');
+        await Scripting.sleep(500);
+        overlappingTransitionScenario = {ids: ids(), markers: markers(), favorites: nativeAppIds(),
+            projectionPresent: equal(ids(), [...expectedNative, ...projected])};
+        assert(equal(nativeAppIds(), expectedNative), 'overlapping Overview transition changed native favorites');
 
         assert(Main.extensionManager.disableExtension(UUID), 'final disable failed');
         await until(() => extState() !== ACTIVE, 'final disable did not settle');
@@ -148,6 +169,7 @@ export async function run(): Promise<void> {
             nativePendingBeforeEnable: initialScenario, explicitNativeQueue: mappedScenario,
             hiddenTimeoutMs: 21000, hiddenNativeQueue: hiddenScenario,
             nextOverviewEntry: overviewEntryScenario, visibleRecovery: visibleRecoveryScenario,
+            overlappingOverviewTransition: overlappingTransitionScenario,
             finalIds: ids(), favorites: nativeAppIds(), markers: markers(),
         }));
     } finally {
