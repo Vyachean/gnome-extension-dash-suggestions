@@ -422,6 +422,8 @@ export class NativeDashController<App extends Application> {
     let unsubscribe: (() => void) | null = null;
     let unsubscribeMarker: (() => void) | null = null;
     let idle = 0;
+    let rankingDirty = true;
+    let projectionDirty = false;
     const overviewSignals: number[] = [];
     const overviewGroup = Main.layoutManager.overviewGroup;
     let entrySignal = 0;
@@ -468,8 +470,16 @@ export class NativeDashController<App extends Application> {
         initialized = true;
       } else if (!dragging && (hidden || bootstrap || entryBoundary)) {
         const count = availableCount(actor, displayed.size, requested);
-        committed = count === 0 ? [] : this.source.select(count, displayed, previousIds);
-        previousIds = committed.map((app) => app.get_id());
+        // Capacity changes can require a different number of slots even when
+        // the rank itself is unchanged. Projection-only native redisplays
+        // reuse the committed ranking when that capacity is unchanged.
+        if (rankingDirty || entryBoundary || bootstrap || count !== committed.length) {
+          committed = count === 0 ? [] : this.source.select(count, displayed, previousIds);
+          previousIds = committed.map((app) => app.get_id());
+          rankingDirty = false;
+        } else {
+          committed = this.source.filterAllowed(committed);
+        }
         // Unknown initial allocation may become usable once Overview is shown.
         if (count > 0 || bootstrap) initialized = true;
       } else {
@@ -542,19 +552,25 @@ export class NativeDashController<App extends Application> {
 
     const schedule = (): void => {
       if (!active || destroyed) return;
-      if (idle !== 0) return;
-      // A queued update may be caused by native capacity changing while the
-      // Overview transition is in flight. Keep it pending until the transition
-      // settles: dropping this source can strand the capacity update because
-      // `shown` may already have fired by the time the idle callback runs.
-      idle = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, 16, () => {
+      projectionDirty = true;
+      schedulePending();
+    };
+
+    // Work arriving during a transition remains dirty until a settled
+    // lifecycle signal schedules one idle pass. No timer polls animation state.
+    const schedulePending = (): void => {
+      if (!active || destroyed || idle !== 0 || Main.overview.animationInProgress) return;
+      idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
         if (!active || destroyed) {
           idle = 0;
           return GLib.SOURCE_REMOVE;
         }
-        if (Main.overview.animationInProgress) return GLib.SOURCE_CONTINUE;
         idle = 0;
-        reconcile();
+        if (Main.overview.animationInProgress) return GLib.SOURCE_REMOVE;
+        if (projectionDirty || rankingDirty) {
+          projectionDirty = false;
+          reconcile();
+        }
         return GLib.SOURCE_REMOVE;
       });
     };
@@ -604,8 +620,10 @@ export class NativeDashController<App extends Application> {
     // set is visible. Only mandatory eligibility removals bypass that freeze.
     const refresh = (): void => {
       if (!active || destroyed) return;
+      rankingDirty = true;
       if (!Main.overview.visible && !Main.overview.animationInProgress) {
-        schedule();
+        projectionDirty = true;
+        schedulePending();
       } else if (committed.length > 0 &&
           (this.source.getRequestedCount() === 0 ||
            this.source.filterAllowed(committed).length !== committed.length)) {
@@ -662,7 +680,7 @@ export class NativeDashController<App extends Application> {
           }
         }
       }
-      overviewSignals.push(Main.overview.connect("shown", schedule));
+      overviewSignals.push(Main.overview.connect("shown", schedulePending));
       overviewSignals.push(Main.overview.connect("hidden", onHidden));
       entrySignal = overviewGroup.connect("notify::visible", onEntry);
       if (swipeTracker !== null) {
