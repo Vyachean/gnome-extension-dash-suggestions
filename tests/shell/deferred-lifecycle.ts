@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 // Standalone GNOME Shell 51 investigation. Never included in the extension archive.
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -15,6 +16,9 @@ if (!Number.isFinite(ACTIVE)) throw new Error('GNOME 51 ACTIVE extension state u
 const extState = () => Number(Main.extensionManager.lookup(UUID)?.state);
 const expectedNative = [PINNED, 'dash-test-beta.desktop'];
 const projected = RECOMMENDATIONS.filter(id => !expectedNative.includes(id));
+const expectedVisibleRecovery = GLib.getenv('DASH_TEST_EXPECT_VISIBLE_RECOVERY');
+if (expectedVisibleRecovery !== 'true' && expectedVisibleRecovery !== 'false')
+    throw new Error('DASH_TEST_EXPECT_VISIBLE_RECOVERY must be true or false');
 type UsageMethod = typeof Shell.AppUsage.prototype.get_most_used;
 type PolicyMethod = ReturnType<typeof ParentalControls.getDefault>['shouldShowApp'];
 const recommendationSource: UsageMethod = function (this: unknown, ..._args: Parameters<UsageMethod>): ReturnType<UsageMethod> {
@@ -145,9 +149,10 @@ export async function run(): Promise<void> {
             nativeQueueInvoked: true, nativeRedisplayObserved: itemsChanged(recoveryItemsBefore)};
         assert(visibleRecoveryScenario['nativeRedisplayObserved'],
             'visible native queue did not rebuild Dash items for rollback comparison');
-        assert(!visibleRecoveryScenario['projectionPresent'],
-            'removed native visible recovery unexpectedly restored recommendations after visible rebuild');
-        assert(equal(markers(), []), 'visible native rebuild retained recommendation markers after rollback');
+        assert(visibleRecoveryScenario['projectionPresent'] === (expectedVisibleRecovery === 'true'),
+            'visible native rebuild recovery did not match configured comparison expectation');
+        assert(equal(markers(), expectedVisibleRecovery === 'true' ? projected : []),
+            'visible native rebuild markers did not match configured comparison expectation');
         assert(equal(nativeAppIds(), expectedNative), 'visible native rebuild changed native favorites');
 
         // Re-enter Overview after the visible rebuild to verify lifecycle
@@ -175,6 +180,10 @@ export async function run(): Promise<void> {
         await Scripting.sleep(500);
         overlappingTransitionScenario = {ids: ids(), markers: markers(), favorites: nativeAppIds(),
             projectionPresent: equal(ids(), [...expectedNative, ...projected])};
+        assert(equal(ids(), [...expectedNative, ...projected]),
+            'overlapping Overview transition did not retain ordered recommendation IDs');
+        assert(equal(markers(), projected),
+            'overlapping Overview transition did not retain ordered recommendation markers');
         assert(equal(nativeAppIds(), expectedNative), 'overlapping Overview transition changed native favorites');
 
         assert(Main.extensionManager.disableExtension(UUID), 'final disable failed');
@@ -188,8 +197,19 @@ export async function run(): Promise<void> {
             nextOverviewEntry: overviewEntryScenario, visibleRecovery: visibleRecoveryScenario,
             subsequentOverviewEntry: subsequentEntryScenario,
             overlappingOverviewTransition: overlappingTransitionScenario,
-            finalIds: ids(), favorites: nativeAppIds(), markers: markers(),
+            finalIds: ids(), favorites: nativeAppIds(), markers: markers(), errors: [],
+            expectedVisibleRecovery: expectedVisibleRecovery === 'true',
         }));
+    } catch (error) {
+        print('DASH_SUGGESTIONS_DEFERRED_LIFECYCLE_ERROR ' + JSON.stringify({
+            expectedVisibleRecovery: expectedVisibleRecovery === 'true',
+            nativePendingBeforeEnable: initialScenario, explicitNativeQueue: mappedScenario,
+            hiddenNativeQueue: hiddenScenario, nextOverviewEntry: overviewEntryScenario,
+            visibleRecovery: visibleRecoveryScenario,
+            overlappingOverviewTransition: overlappingTransitionScenario,
+            errors: [String(error)],
+        }));
+        throw error;
     } finally {
         if (extState() === ACTIVE) {
             Main.extensionManager.disableExtension(UUID);
