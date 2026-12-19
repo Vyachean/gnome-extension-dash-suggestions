@@ -586,6 +586,7 @@ export class NativeDashController<App extends Application> {
     // Gesture entry sets Overview.visible earlier, so its begin signal
     // samples while still hidden, before the first progress update.
     const onEntry = (): void => {
+      rankingPending = true;
       if (overviewGroup.visible && !Main.overview.visible && !Main.overview.animationInProgress) onHidden();
       else if (!overviewGroup.visible && !Main.overview.visible && !Main.overview.animationInProgress) schedule();
     };
@@ -597,6 +598,14 @@ export class NativeDashController<App extends Application> {
     // Ranking notifications are coalesced; the safe commit boundary enforces
     // global inactivity while mandatory removals reconcile immediately.
     const refresh = (): void => {
+      if (!active || destroyed) return;
+      rankingPending = true;
+      armIdleCommit();
+      schedule();
+    };
+    // Native queue requests also mark ranking stale, including changes that
+    // arrive through Shell without a source notification.
+    const requestRedisplay = (): void => {
       if (!active || destroyed) return;
       rankingPending = true;
       armIdleCommit();
@@ -630,7 +639,7 @@ export class NativeDashController<App extends Application> {
       if (!destroyed) {
         markers.clear();
         if (destroySignal !== 0) actor.disconnect(destroySignal);
-        if (dash[QUEUE_REDISPLAY] === schedule) {
+        if (dash[QUEUE_REDISPLAY] === requestRedisplay) {
           if (descriptor === undefined) {
             Reflect.deleteProperty(dash, "_queueRedisplay");
           } else {
@@ -641,7 +650,7 @@ export class NativeDashController<App extends Application> {
       }
     };
     try {
-      dash[QUEUE_REDISPLAY] = schedule;
+      dash[QUEUE_REDISPLAY] = requestRedisplay;
       const box = boxOf(actor);
       if (box !== null) {
         observedBox = box;
