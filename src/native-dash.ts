@@ -10,6 +10,7 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 import { type Application, type FavoriteReaders, withProjectedFavorites } from "./projection.js";
 import { markerPosition, markerSize, type MarkerCorner } from "./marker-sizing.js";
+import { InputIdleWatch } from "./input-idle.js";
 
 // Private Shell methods: limited to the native GNOME 51 proof of concept.
 const QUEUE_REDISPLAY = "_queueRedisplay";
@@ -361,7 +362,6 @@ export class NativeDashController<App extends Application> {
     let unsubscribe: (() => void) | null = null;
     let unsubscribeMarker: (() => void) | null = null;
     let idle = 0;
-    let idleWatch = 0;
     let activityWatch = 0;
     const overviewSignals: number[] = [];
     const overviewGroup = Main.layoutManager.overviewGroup;
@@ -383,6 +383,26 @@ export class NativeDashController<App extends Application> {
     let committed: readonly App[] = [];
     let rankingPending = false;
     let recommendationIds = new Set<string>();
+    const coreIdleMonitor = global.backend.get_core_idle_monitor();
+    const inputIdleWatch = new InputIdleWatch({
+      addIdleWatch: (timeout, callback) => coreIdleMonitor.add_idle_watch(timeout, callback),
+      removeWatch: (watch) => coreIdleMonitor.remove_watch(watch),
+      getIdleTime: () => coreIdleMonitor.get_idletime(),
+    }, RANKING_IDLE_MS, () => {
+      if (!active || destroyed || !rankingPending || Main.overview.animationInProgress) return;
+      if (interactionActive() || dragging) {
+        if (interactionActive() && activityWatch === 0) {
+          activityWatch = coreIdleMonitor.add_user_active_watch(() => {
+            const activityId = activityWatch;
+            activityWatch = 0;
+            if (activityId !== 0) coreIdleMonitor.remove_watch(activityId);
+            inputIdleWatch.arm();
+          });
+        } else if (!dragging && !Main.overview.animationInProgress && !interactionActive()) inputIdleWatch.arm();
+        return;
+      }
+      schedule();
+    });
     const ownsRecommendation = (id: string): boolean => recommendationIds.has(id) &&
       !this.source.getDisplayed().has(id) &&
       !Object.hasOwn(favorites.getFavoriteMap(), id) &&
@@ -396,10 +416,7 @@ export class NativeDashController<App extends Application> {
         GLib.Source.remove(idle);
         idle = 0;
       }
-      if (idleWatch !== 0) {
-        global.backend.get_core_idle_monitor().remove_watch(idleWatch);
-        idleWatch = 0;
-      }
+      inputIdleWatch.cancel();
       if (activityWatch !== 0) {
         global.backend.get_core_idle_monitor().remove_watch(activityWatch);
         activityWatch = 0;
@@ -426,32 +443,8 @@ export class NativeDashController<App extends Application> {
     };
 
     const armIdleCommit = (): void => {
-      if (!active || destroyed || idleWatch !== 0) return;
-      const monitor = global.backend.get_core_idle_monitor();
-      idleWatch = monitor.add_idle_watch(RANKING_IDLE_MS, () => {
-        const firedWatch = idleWatch;
-        idleWatch = 0;
-        if (firedWatch !== 0) monitor.remove_watch(firedWatch);
-        if (!active || destroyed || !rankingPending) return;
-        // The idle watch is one-shot. Recheck input age immediately before
-        // the queued commit, then re-arm after activity or an unsafe target.
-        if (Main.overview.animationInProgress) {
-          // Overview's shown/hidden notifications are the event-driven retry.
-          return;
-        }
-        if (monitor.get_idletime() < RANKING_IDLE_MS || interactionActive() || dragging) {
-          if (interactionActive() && activityWatch === 0) {
-            activityWatch = monitor.add_user_active_watch(() => {
-              const activityId = activityWatch;
-              activityWatch = 0;
-              if (activityId !== 0) monitor.remove_watch(activityId);
-              armIdleCommit();
-            });
-          } else if (!dragging && !Main.overview.animationInProgress && !interactionActive()) armIdleCommit();
-          return;
-        }
-        schedule();
-      });
+      if (!active || destroyed) return;
+      inputIdleWatch.arm();
     };
 
     const redisplay = (): void => {
