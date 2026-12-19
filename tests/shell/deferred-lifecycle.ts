@@ -133,8 +133,9 @@ export async function run(): Promise<void> {
             projectionPresent: equal(ids(), [...expectedNative, ...projected]),
             nativeRedisplayObserved: itemsChanged(entryItemsBefore)};
         assert(equal(nativeAppIds(), expectedNative), 'next Overview entry changed native favorites');
-        assert(!overviewEntryScenario['projectionPresent'],
-            'removed native visible recovery unexpectedly retained recommendations on next Overview entry');
+        assert(overviewEntryScenario['projectionPresent'],
+            'next Overview entry did not restore ordered recommendations');
+        assert(equal(markers(), projected), 'next Overview entry did not restore recommendation markers in order');
 
         const recoveryItemsBefore = dashItems();
         nativeQueue.call(dash());
@@ -148,6 +149,22 @@ export async function run(): Promise<void> {
             'removed native visible recovery unexpectedly restored recommendations after visible rebuild');
         assert(equal(markers(), []), 'visible native rebuild retained recommendation markers after rollback');
         assert(equal(nativeAppIds(), expectedNative), 'visible native rebuild changed native favorites');
+
+        // Re-enter Overview after the visible rebuild to verify lifecycle
+        // reconciliation restores the recommendation projection again.
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress,
+            'Overview did not hide after visible native rebuild');
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress,
+            'Overview did not reopen after visible native rebuild');
+        await Scripting.sleep(500);
+        const subsequentEntryScenario = {ids: ids(), markers: markers(), favorites: nativeAppIds(),
+            projectionPresent: equal(ids(), [...expectedNative, ...projected])};
+        assert(subsequentEntryScenario['projectionPresent'],
+            'subsequent Overview entry did not restore ordered recommendations');
+        assert(equal(markers(), projected), 'subsequent Overview entry did not restore recommendation markers in order');
+        assert(equal(nativeAppIds(), expectedNative), 'subsequent Overview entry changed native favorites');
 
         // Bound the rollback observation to a rapid hide/show reversal while
         // the same native Dash and synthetic favorites remain installed.
@@ -169,6 +186,7 @@ export async function run(): Promise<void> {
             nativePendingBeforeEnable: initialScenario, explicitNativeQueue: mappedScenario,
             hiddenTimeoutMs: 21000, hiddenNativeQueue: hiddenScenario,
             nextOverviewEntry: overviewEntryScenario, visibleRecovery: visibleRecoveryScenario,
+            subsequentOverviewEntry: subsequentEntryScenario,
             overlappingOverviewTransition: overlappingTransitionScenario,
             finalIds: ids(), favorites: nativeAppIds(), markers: markers(),
         }));
