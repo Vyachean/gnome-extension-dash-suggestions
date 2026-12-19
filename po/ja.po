@@ -29,7 +29,7 @@ msgid "Number of recommendations"
 msgstr "おすすめの数"
 
 msgid "Zero hides recommendations. The number shown depends on eligible apps."
-msgstr ""
+msgstr "0 にするとおすすめを非表示にします。表示数は対象となるアプリの数によって決まります。"
 
 msgid "Learning and privacy"
 msgstr "学習とプライバシー"

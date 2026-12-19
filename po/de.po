@@ -29,7 +29,7 @@ msgid "Number of recommendations"
 msgstr "Anzahl der Empfehlungen"
 
 msgid "Zero hides recommendations. The number shown depends on eligible apps."
-msgstr ""
+msgstr "Null blendet Empfehlungen aus. Die angezeigte Anzahl hängt von geeigneten Anwendungen ab."
 
 msgid "Learning and privacy"
 msgstr "Lernen und Datenschutz"

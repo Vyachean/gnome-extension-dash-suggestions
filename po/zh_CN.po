@@ -29,7 +29,7 @@ msgid "Number of recommendations"
 msgstr "推荐数量"
 
 msgid "Zero hides recommendations. The number shown depends on eligible apps."
-msgstr ""
+msgstr "设为零将隐藏推荐项。显示数量取决于符合条件的应用。"
 
 msgid "Learning and privacy"
 msgstr "学习与隐私"
