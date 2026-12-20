@@ -386,6 +386,19 @@ export class NativeDashController<App extends Application> {
     let recommendationIds = new Set<string>();
     const coreIdleMonitor = global.backend.get_core_idle_monitor();
     let inputIdleWatch = 0;
+    const debugSuggestions = (caller: string, resultingIds: readonly string[]): void => {
+      log(`DASH_SUGGESTIONS_DEBUG caller=${caller} interactionActive=${interactionActive()} count=${this.source.getRequestedCount()} resultingIds=${JSON.stringify(resultingIds)}`);
+    };
+    const actorIds = (): string[] => {
+      const box = boxOf(actor);
+      if (box === null) return [];
+      return box.get_children().flatMap((child) => {
+        const icon = iconOf(child);
+        if (icon === null) return [];
+        const app = Dash.Dash.getAppFromSource(icon);
+        return app === null ? [] : [app.get_id()];
+      });
+    };
     const armIdleCommit = (): void => {
       if (!active || destroyed || inputIdleWatch !== 0) return;
       inputIdleWatch = coreIdleMonitor.add_idle_watch(RANKING_IDLE_MS, () => {
@@ -477,20 +490,12 @@ export class NativeDashController<App extends Application> {
 
     const redisplay = (): void => {
       if (!active || destroyed || Main.overview.dash !== actor) return;
-      // Dash owns one shared hover-label timeout whose callback closes over
-      // the item. Do not let any native diff destroy that item until the
-      // callback has completed, even when this redisplay is mandatory.
-      if (labelPending()) {
+      // Do not project a new recommendation set while a native label timeout,
+      // Dash interaction, drag, or Overview transition can still target actors
+      // in the current projection. Replay the pending work at the idle boundary.
+      if (labelPending() || interactionActive() || dragging || Main.overview.animationInProgress) {
         redisplayPending = true;
         deferForPendingLabel();
-        return;
-      }
-      // Shell's native redisplay can remove or replace a recommendation even
-      // when the ranking itself is unchanged. Keep the whole actor diff out
-      // of an active Dash interaction; the pending work is replayed after the
-      // interaction ends at the same idle-checked boundary as ranking commits.
-      if (interactionActive()) {
-        redisplayPending = true;
         armIdleCommit();
         return;
       }
@@ -512,11 +517,13 @@ export class NativeDashController<App extends Application> {
       // Native favorites and running changes still flow through redisplay.
       if (requested === 0) {
         committed = [];
+        debugSuggestions("redisplay:requested-count-zero", committed.map((app) => app.get_id()));
         previousIds = [];
         rankingPending = false;
       }
       // Eligibility removals and disabled settings are objective and remain unrestricted.
       committed = this.source.filterAllowed(committed);
+      debugSuggestions("redisplay:filter-allowed", committed.map((app) => app.get_id()));
 
       // A recommendation that starts running remains at its projected slot
       // until the next safe ranking commit. Native favorites always take precedence.
@@ -526,11 +533,16 @@ export class NativeDashController<App extends Application> {
       const projectedSet = new Set(projectedIds);
       const expected = [...projectedIds, ...[...displayed].filter((id) => !projectedSet.has(id))];
 
+      const nativeRedisplay = (caller: string): void => {
+        debugSuggestions(`${caller}:native-before`, suggestions.map((app) => app.get_id()));
+        originalRedisplay.call(dash);
+        debugSuggestions(`${caller}:native-after`, actorIds());
+      };
       redisplaying = true;
       try {
-        if (suggestions.length === 0) originalRedisplay.call(dash);
+        if (suggestions.length === 0) nativeRedisplay("redisplay:empty-projection");
         else withProjectedFavorites(favorites, suggestions, suggestions.length,
-          () => originalRedisplay.call(dash));
+          () => nativeRedisplay("redisplay:projected-recommendations"));
       } finally {
         redisplaying = false;
       }
@@ -572,6 +584,7 @@ export class NativeDashController<App extends Application> {
       // select() uses rankRecommendations(), which already preserves retained
       // slot indices and fills displaced or newly available slots in place.
       committed = next;
+      debugSuggestions("commit-ranking", committed.map((app) => app.get_id()));
       previousIds = committed.map((app) => app.get_id());
       rankingPending = false;
     };
@@ -624,7 +637,7 @@ export class NativeDashController<App extends Application> {
       schedule();
     };
     const onShown = (): void => {
-      if (rankingPending) { armIdleCommit(); schedule(); }
+      if (rankingPending || redisplayPending) { armIdleCommit(); schedule(); }
     };
 
     // GNOME 51's normal show path makes the overview group visible before
