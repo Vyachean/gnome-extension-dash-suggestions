@@ -691,13 +691,43 @@ export async function run() {
                 await nextOverview(() => equalIds(ids(), expected), 'restore gesture freshness fixture');
                 print('DASH_SUGGESTIONS_GESTURE_OK');
             }
-            // Separate fixture drift from an interaction-time membership
-            // mutation: capture the actual settled IDs before applying either
-            // hover or keyboard focus, then report both states on failure.
-            const preGuardIds = ids();
             const alphaIcon = iconFor(id('alpha'));
+            const [iconX, iconY] = alphaIcon.get_transformed_position();
+            const [iconWidth, iconHeight] = alphaIcon.get_transformed_size();
+            const pointer = Clutter.get_default_backend().get_default_seat()
+                .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+            pointer.notify_absolute_motion(GLib.get_monotonic_time(), iconX + iconWidth / 2, iconY + iconHeight / 2);
             alphaIcon.set_hover(true);
             global.stage.set_key_focus(alphaIcon);
+            const dashActor = nativeDash();
+            const insideDash = (candidate: Clutter.Actor | null): boolean => {
+                for (let current = candidate; current !== null; current = current.get_parent()) {
+                    if (current === dashActor) return true;
+                }
+                return false;
+            };
+            const hoverState = (): {pointerX: number; pointerY: number; pointerActor: Clutter.Actor | null; focus: Clutter.Actor | null; pointerInsideDash: boolean; focusInsideDash: boolean} => {
+                const [pointerX, pointerY] = global.get_pointer();
+                const pointerActor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, pointerX, pointerY);
+                const focus = global.stage.get_key_focus();
+                return {pointerX, pointerY, pointerActor, focus,
+                    pointerInsideDash: insideDash(pointerActor), focusInsideDash: insideDash(focus)};
+            };
+            let actualHover = hoverState();
+            for (let i = 0; i < 100 && (!actualHover.pointerInsideDash || !actualHover.focusInsideDash); i++) {
+                // Scripting.sleep allows Mutter to deliver the virtual motion
+                // and the stage pick to settle before the required snapshot.
+                // oxlint-disable-next-line eslint/no-await-in-loop
+                await Scripting.sleep(20);
+                actualHover = hoverState();
+            }
+            assert(actualHover.pointerInsideDash && actualHover.focusInsideDash,
+                `hover fixture guard was not engaged before snapshot: pointer=${actualHover.pointerX},${actualHover.pointerY}, ` +
+                `pointerActor=${actualHover.pointerActor?.name ?? actualHover.pointerActor?.constructor.name ?? 'none'}, ` +
+                `focus=${actualHover.focus?.name ?? actualHover.focus?.constructor.name ?? 'none'}`);
+            // Snapshot only after a real pointer hover and keyboard focus have
+            // both been confirmed inside the Dash.
+            const preGuardIds = ids();
             usage.get_most_used = () => {
                 usageReads++;
                 return [appAt(0), appAt(4), appAt(1), appAt(2), appAt(3)];
@@ -716,13 +746,16 @@ export async function run() {
                 Reflect.apply(directRedisplay, nativeDash(), []);
                 await Scripting.sleep(300);
                 const guardedIds = ids();
-                const [pointerX, pointerY] = global.get_pointer();
-                const pointerActor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, pointerX, pointerY);
+                const {pointerX, pointerY, pointerActor, focus} = hoverState();
                 assert(equalIds(guardedIds, preGuardIds),
                     `hover changed recommendation slots: pre-guard=${JSON.stringify(preGuardIds)}, ` +
                     `guarded=${JSON.stringify(guardedIds)}, fixtureExpected=${JSON.stringify(expected)}, ` +
-                    `focusIsDash=${global.stage.get_key_focus() === alphaIcon}, ` +
+                    `focusIsDash=${insideDash(focus)}, ` +
                     `pointer=${pointerX},${pointerY}, pointerActor=${pointerActor?.name ?? pointerActor?.constructor.name ?? 'none'}`);
+                assert(insideDash(pointerActor) && insideDash(focus),
+                    `hover/focus left Dash before guarded assertion: pointer=${pointerX},${pointerY}, ` +
+                    `pointerActor=${pointerActor?.name ?? pointerActor?.constructor.name ?? 'none'}, ` +
+                    `focus=${focus?.name ?? focus?.constructor.name ?? 'none'}`);
                 assert(equalIds(preGuardIds, expected),
                     `hover fixture baseline drift: pre-guard=${JSON.stringify(preGuardIds)}, ` +
                     `fixtureExpected=${JSON.stringify(expected)}`);

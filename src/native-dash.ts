@@ -361,6 +361,7 @@ export class NativeDashController<App extends Application> {
     let unsubscribe: (() => void) | null = null;
     let unsubscribeMarker: (() => void) | null = null;
     let idle = 0;
+    let labelRetry = 0;
     let activityWatch = 0;
     const overviewSignals: number[] = [];
     const overviewGroup = Main.layoutManager.overviewGroup;
@@ -381,6 +382,7 @@ export class NativeDashController<App extends Application> {
     let previousIds: readonly string[] = [];
     let committed: readonly App[] = [];
     let rankingPending = false;
+    let redisplayPending = false;
     let recommendationIds = new Set<string>();
     const coreIdleMonitor = global.backend.get_core_idle_monitor();
     let inputIdleWatch = 0;
@@ -424,6 +426,10 @@ export class NativeDashController<App extends Application> {
         GLib.Source.remove(idle);
         idle = 0;
       }
+      if (labelRetry !== 0) {
+        GLib.Source.remove(labelRetry);
+        labelRetry = 0;
+      }
       if (inputIdleWatch !== 0) {
         coreIdleMonitor.remove_watch(inputIdleWatch);
         inputIdleWatch = 0;
@@ -453,8 +459,33 @@ export class NativeDashController<App extends Application> {
       return false;
     };
 
+    const labelPending = (): boolean => {
+      const value: unknown = Reflect.get(actor, "_showLabelTimeoutId");
+      return typeof value === "number" && value > 0;
+    };
+
+    const deferForPendingLabel = (): void => {
+      if (labelRetry !== 0) return;
+      // GNOME's Dash label timeout is one-shot. Recheck after its 300 ms
+      // hover delay so a removed item cannot be reached by showLabel().
+      labelRetry = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 350, () => {
+        labelRetry = 0;
+        if (active && !destroyed && (rankingPending || redisplayPending)) schedule();
+        return GLib.SOURCE_REMOVE;
+      });
+    };
+
     const redisplay = (): void => {
       if (!active || destroyed || Main.overview.dash !== actor) return;
+      // Dash owns one shared hover-label timeout whose callback closes over
+      // the item. Do not let any native diff destroy that item until the
+      // callback has completed, even when this redisplay is mandatory.
+      if (labelPending()) {
+        redisplayPending = true;
+        deferForPendingLabel();
+        return;
+      }
+      redisplayPending = false;
       // Shell can call _redisplay() directly, bypassing _queueRedisplay().
       // Keep the same idle and interaction boundary at the actual mutation
       // point; mandatory native reconciliation below still proceeds if this
@@ -523,7 +554,7 @@ export class NativeDashController<App extends Application> {
     const commitRankingIfSafe = (): void => {
       if (!rankingPending || !active || destroyed) return;
       const monitor = global.backend.get_core_idle_monitor();
-      if (monitor.get_idletime() < RANKING_IDLE_MS || interactionActive() || dragging ||
+      if (monitor.get_idletime() < RANKING_IDLE_MS || interactionActive() || dragging || labelPending() ||
           Main.overview.animationInProgress) return;
       const requested = this.source.getRequestedCount();
       const displayed = this.source.getDisplayed();
@@ -536,7 +567,7 @@ export class NativeDashController<App extends Application> {
       rankingPending = false;
     };
 
-    const schedule = (): void => {
+    function schedule(): void {
       if (!active || destroyed) return;
       if (idle !== 0) return;
       idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
@@ -544,7 +575,8 @@ export class NativeDashController<App extends Application> {
         if (rankingPending) {
           const monitor = global.backend.get_core_idle_monitor();
           if (Main.overview.animationInProgress || monitor.get_idletime() < RANKING_IDLE_MS ||
-              interactionActive() || dragging) {
+              interactionActive() || dragging || labelPending()) {
+            if (labelPending()) deferForPendingLabel();
             if (interactionActive() && activityWatch === 0) {
               activityWatch = monitor.add_user_active_watch(() => {
                 const watch = activityWatch;
@@ -561,7 +593,7 @@ export class NativeDashController<App extends Application> {
         reconcile();
         return GLib.SOURCE_REMOVE;
       });
-    };
+    }
 
     // A native deferred-work callback captured before this controller was
     // enabled can rebuild the box without passing through our queue wrapper.
