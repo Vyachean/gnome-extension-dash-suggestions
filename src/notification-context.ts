@@ -71,7 +71,7 @@ export function observeNotifications(refresh: () => void): {
     disconnects.push(() => tray.disconnect(added));
     const removed = tray.connect("source-removed", (_tray, source) => { detach(source); changed(); });
     disconnects.push(() => tray.disconnect(removed));
-    // Ranking is frozen while visible; expiry matters while Overview is hidden.
+    // Expiry refreshes ranking whether Overview is visible or hidden.
     const showing = Main.overview.connect("showing", cancelExpiry);
     disconnects.push(() => Main.overview.disconnect(showing));
     for (const source of tray.getSources()) attach(source);

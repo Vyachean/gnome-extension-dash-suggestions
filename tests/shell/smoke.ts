@@ -651,9 +651,19 @@ export async function run() {
                 assert(equalIds(ids(), expected), 'entry changed the committed projection');
                 await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'fresh usage first reopen');
                 assert(equalIds(ids(), expected), 'shown Overview changed the committed projection');
-                await Scripting.sleep(3200);
+                const activityPointer = Clutter.get_default_backend().get_default_seat()
+                    .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+                activityPointer.notify_absolute_motion(GLib.get_monotonic_time(), 0, 0);
+                await Scripting.sleep(1800);
+                assert(equalIds(ids(), expected), 'fresh ranking committed before three seconds of input inactivity');
+                // Renew real Mutter input activity before the original idle
+                // deadline; the one-shot watch must recheck age and defer.
+                activityPointer.notify_absolute_motion(GLib.get_monotonic_time(), 1, 0);
+                await Scripting.sleep(1800);
+                assert(equalIds(ids(), expected), 'fresh ranking ignored renewed pointer activity');
+                await Scripting.sleep(1500);
                 assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
-                    'fresh same-count ranking did not commit after idle while visible');
+                    'fresh same-count ranking did not commit after three seconds of global inactivity while visible');
                 Main.overview.hide();
                 await until(() => !Main.overview.visible && !Main.overview.animationInProgress,
                     'hide after fresh same-count ranking commit');
@@ -821,16 +831,19 @@ export async function run() {
                 assert(equalIds(firstRenderedSample.ids, oldIds) && !equalIds(ids(), oldIds),
                     `visible same-count replacement did not commit after idle: old=${JSON.stringify(oldIds)}, ` +
                     `new=${JSON.stringify(ids())}, frames=${JSON.stringify(renderedSamples)}`);
-                if (settledBounds[0] !== visibleBounds[0] || settledBounds[1] !== visibleBounds[1] ||
-                    visibleAllocationChanges !== 0) {
-                    print('DASH_SUGGESTIONS_GEOMETRY_LIMITATION ' + JSON.stringify({
-                        before: visibleBounds,
-                        settled: settledBounds,
-                        allocationChanges: visibleAllocationChanges,
-                        intermediate: signalStates,
-                        frames: renderedSamples,
-                    }));
-                }
+                const expectedReplacement = [pinned, id('alpha'), id('beta'), id('delta')];
+                assert(equalIds(ids(), expectedReplacement),
+                    `same-count replacement violated stable slot order: expected=${JSON.stringify(expectedReplacement)}, ` +
+                    `actual=${JSON.stringify(ids())}`);
+                assert(renderedSamples.every(sample => equalIds(sample.ids, oldIds) ||
+                    equalIds(sample.ids, expectedReplacement)),
+                    `replacement exposed an unexpected intermediate slot projection: ${JSON.stringify(renderedSamples)}`);
+                assert(renderedSamples.every(sample => sample.bounds[0] === visibleBounds[0] &&
+                    sample.bounds[1] === visibleBounds[1]) && settledBounds[0] === visibleBounds[0] &&
+                    settledBounds[1] === visibleBounds[1] && visibleAllocationChanges === 0,
+                `same-count replacement changed rendered Dash geometry: before=${JSON.stringify(visibleBounds)}, ` +
+                `settled=${JSON.stringify(settledBounds)}, allocationChanges=${visibleAllocationChanges}, ` +
+                `intermediate=${JSON.stringify(signalStates)}, frames=${JSON.stringify(renderedSamples)}`);
             } finally {
                 if (dragActive)
                     Main.overview.emit('item-drag-end', alphaIcon);
