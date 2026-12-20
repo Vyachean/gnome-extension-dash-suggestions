@@ -925,15 +925,16 @@ export async function run() {
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned, id('alpha')]), 'pin suggested app through menu');
             assert(equalIds(ids(), expected), 'pin preserves the guarded recommendation projection');
             pinMenu.close();
-            await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
+            await until(() => equalIds(ids(), [pinned, id('alpha'), id('delta'), id('beta'), id('gamma')]),
                 'menu pin settles with eligible refill after safe idle');
-            assertMarkers([id('beta'), id('delta')]);
+            assertMarkers([id('delta'), id('beta'), id('gamma')]);
             const unpinIcon = iconFor(id('alpha'));
+            const guardedUnpinIds = ids();
             const unpinMenu = openMenu(unpinIcon);
             favoriteAction(unpinMenu).activate(null);
             unpinIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'unpin through native menu');
-            assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
+            assert(equalIds(ids(), guardedUnpinIds),
                 'unpin preserves the guarded recommendation projection');
             unpinMenu.close();
             await until(() => equalIds(ids(), expected), 'menu unpin settles refreshed suggestions after safe idle');
@@ -958,6 +959,7 @@ export async function run() {
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [id('beta'), pinned]), 'drag pins at requested position');
             await until(() => equalIds(ids(), [id('beta'), pinned, id('alpha'), id('delta'), id('gamma')]),
                 'drag pin settles with eligible refill after safe idle');
+            assertMarkers([id('alpha'), id('delta'), id('gamma')]);
             const dragSettledIds = ids();
             assert(dragSettledIds.filter(appId => appId === id('beta')).length === 1, 'drag pin duplicated beta');
             assert(dragSettledIds.indexOf(id('alpha')) < dragSettledIds.indexOf(id('gamma')),
