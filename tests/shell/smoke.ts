@@ -739,8 +739,14 @@ export async function run() {
                     'same-slot replacement changed visible Dash bounds');
                 assert(visibleAllocationChanges === 0, 'same-slot replacement caused intermediate Dash allocation changes');
                 assert(intermediateStates.length > 0, 'same-count replacement produced no intermediate geometry observations');
-                assert(intermediateStates.every(sample => sample.bounds[0] === visibleBounds[0] &&
-                    sample.bounds[1] === visibleBounds[1]), 'same-count replacement changed intermediate Dash bounds');
+                const changedIntermediate = intermediateStates.filter(sample =>
+                    sample.bounds[0] !== visibleBounds[0] || sample.bounds[1] !== visibleBounds[1]);
+                assert(changedIntermediate.length === 0,
+                    `same-count replacement changed intermediate Dash bounds: before=${JSON.stringify(visibleBounds)}, ` +
+                    `intermediate=${JSON.stringify(changedIntermediate.map(sample => ({
+                        ids: sample.ids,
+                        bounds: sample.bounds,
+                    })))}`);
             } finally {
                 visibleBox.disconnect(visibleAllocationSignal);
                 visibleBox.disconnect(addSignal);
