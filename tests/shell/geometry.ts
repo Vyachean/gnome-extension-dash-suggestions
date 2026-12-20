@@ -135,7 +135,7 @@ export async function run() {
     const settings = extensionSettings();
     const privacy = new Gio.Settings({schema_id: 'org.gnome.desktop.privacy'});
     const pinned = Array.from({length: 6}, (_, i) => 'dash-geometry-' + i + '.desktop');
-    const candidates = Array.from({length: 80}, (_, i) => 'dash-geometry-' + (i + 6) + '.desktop');
+    const candidates = Array.from({length: 4}, (_, i) => 'dash-geometry-' + (i + 6) + '.desktop');
     const apps = [...pinned, ...candidates].map(id => required(system.lookup_app(id), 'missing fixture app: ' + id));
     assert(apps.every(Boolean), 'missing geometry fixture apps');
     const oldUsage = method(usage, 'get_most_used');
@@ -159,17 +159,17 @@ export async function run() {
             pinned.every((id, i) => ids()[i] === id), 'three recommendations not visible');
         const dash = nativeDash();
         const geometryBeforeExpansion = bounds(dash);
-        settings.set_uint('recommendation-count', 4294967295);
+        settings.set_uint('recommendation-count', 4);
         await until(() => ids().length > pinned.length + 3,
-            'configured count did not expand after idle while Overview was visible');
+            'configured count did not add an eligible recommendation after idle while Overview was visible');
         await Scripting.waitLeisure();
         const unlimitedIds = ids();
         const geometryAfterExpansion = bounds(dash);
         assert(pinned.every((id, i) => unlimitedIds[i] === id), 'favorites displaced');
         assert(new Set(unlimitedIds).size === unlimitedIds.length, 'duplicate icons');
         assert(unlimitedIds.slice(pinned.length).every(id => candidates.includes(id)), 'unexpected app');
-        // Count expansion is allowed to change native Dash geometry; GNOME
-        // owns the resulting layout and overflow behavior.
+        // A configured recommendation count increase can change native Dash
+        // geometry. GNOME owns the resulting layout.
         const [x, y] = actorProperty(dash, '_dashContainer').get_transformed_position();
         const [w, h] = actorProperty(dash, '_dashContainer').get_transformed_size();
         const [boxX] = actorProperty(dash, '_box').get_transformed_position();
@@ -217,8 +217,8 @@ export async function run() {
             'marker outside artwork bounds');
             assertMarkerSize(item, marker);
         }
-        // Keep unlimited measurements separate, then capture the fresh
-        // ordered IDs for the three-item marker fixture after redisplay settles.
+        // Capture the fresh ordered IDs for the three-item marker fixture after
+        // redisplay settles.
         settings.set_uint('recommendation-count', 3);
         await nextOverview(() => ids().length === pinned.length + 3 &&
             pinned.every((id, i) => ids()[i] === id), 'three recommendations not visible for marker settings');

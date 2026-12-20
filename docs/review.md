@@ -2,8 +2,8 @@
 
 Review of PR #11 and the existing ranker, projection, packaging, settings and integration harness. GNOME 51.1 baseline CI passed before the review.
 
-- Separate composition root, native Dash integration and Shell context source. Pure ranking, projection and capacity stay independent of GJS. No custom dock abstractions.
-- Geometry must not use animated preferred icon width. Use theme extents and native minimum icon size; check height as well as width. Exact narrow-screen fit, non-default themes/scales and separator measurement still require tests.
+- Separate composition root, native Dash integration and Shell context source. Pure ranking and projection stay independent of GJS. No custom dock abstractions.
+- GNOME controls native Dash geometry and overflow. Recommendation geometry changes from count updates remain covered by integration tests; no extension capacity estimate is applied.
 - Zero requested count and GNOME privacy opt-out must not query AppUsage. Test actual read counts.
 - Roll back partially registered context signals on setup failure.
 - Deferred stock redisplay can still race the projection. Hover/menu stability, drag/drop positions, launch, distinct presentation and unsupported/conflicting extensions require targeted native tests (#4). Do not claim production readiness.

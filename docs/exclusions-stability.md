@@ -4,7 +4,7 @@ A native preferences page lists visible installed applications and saved missing
 
 Within the visible overview cycle, previous recommendations receive up to 0.03 additional score, decreasing by previous position. This reduces marginal swaps; strong evidence can still change the order or membership. Only positive-evidence eligible candidates receive this bonus. No stale candidates, duplicates or exemptions from exclusions/count/displayed filters. Previous state is in memory, reset on hiding and discarded on disable. The threshold is provisional. This is not a hover/menu freeze or a strict guarantee of stable actor positions; those require separate native interaction tests.
 
-Review: pure ranking remains independent of Shell. No new timers, dependencies or persistent ranking state. UI list built only in preferences, external settings changes synchronize existing rows. Tests cover near ties, large differences, invalidated incumbents, live exclusions including notification-only and preservation of real favorites. Preferences rendering and keyboard navigation still require testing, as do drag/menu/hover interaction and true capacity on non-default geometry. 
+Review: pure ranking remains independent of Shell. No new timers, dependencies or persistent ranking state. UI list built only in preferences, external settings changes synchronize existing rows. Tests cover near ties, large differences, invalidated incumbents, live exclusions including notification-only and preservation of real favorites. Preferences rendering and keyboard navigation still require testing, as do drag/menu/hover interaction and count-driven geometry changes on non-default geometry.
 
 ## Native interaction review
 
