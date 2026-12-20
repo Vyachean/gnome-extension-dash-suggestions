@@ -737,6 +737,9 @@ export async function run() {
                 const renderedSamples: {ids: string[]; bounds: number[]}[] = [];
                 // Start frame sampling with the old projection still guarded.
                 renderedSamples.push({ids: ids(), bounds: visibleBox.get_size()});
+                const readsBeforeGuardRelease = usageReads;
+                assert(usageReads === beforeRanking,
+                    'visible redisplay queried ranking before drag guard release');
                 Main.overview.emit('item-drag-end', alphaIcon);
                 dragActive = false;
                 let sawNewMembership = false;
@@ -765,9 +768,12 @@ export async function run() {
                 const settledBounds = visibleBox.get_size();
                 const changedFrames = renderedSamples.filter(sample =>
                     sample.bounds[0] !== visibleBounds[0] || sample.bounds[1] !== visibleBounds[1]);
-                assert(equalIds(renderedSamples[0].ids, oldIds) &&
+                const firstRenderedSample = required(renderedSamples[0], 'missing initial rendered frame sample');
+                assert(equalIds(firstRenderedSample.ids, oldIds) &&
                     equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
                     `same-count replacement membership transition mismatch: old=${JSON.stringify(oldIds)}, new=${JSON.stringify(ids())}`);
+                assert(usageReads > readsBeforeGuardRelease,
+                    `fresh ranking did not query usage after drag guard release; before=${readsBeforeGuardRelease}, after=${usageReads}`);
                 assert(settledBounds[0] === visibleBounds[0] && settledBounds[1] === visibleBounds[1],
                     `same-slot replacement changed settled Dash bounds: before=${JSON.stringify(visibleBounds)}, ` +
                     `settled=${JSON.stringify(settledBounds)}, frameSamples=${JSON.stringify(renderedSamples)}, ` +
@@ -787,7 +793,6 @@ export async function run() {
                 visibleBox.disconnect(addSignal);
                 visibleBox.disconnect(removeSignal);
             }
-            assert(usageReads === beforeRanking, 'visible redisplay queried ranking');
             assert(originalItems.every(item => iconEntries().some(entry => entry.icon === item)), 'visible rank update recreated a native launcher');
             usage.get_most_used = normalUsage;
             await nextOverview(() => equalIds(ids(), expected), 'restore normal ranking');
