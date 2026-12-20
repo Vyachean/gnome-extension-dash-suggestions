@@ -923,16 +923,20 @@ export async function run() {
             favoriteAction(pinMenu).activate(null);
             pinIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned, id('alpha')]), 'pin suggested app through menu');
-            await until(() => equalIds(ids(), expected), 'pin does not duplicate app or refill a visible slot');
-            await Scripting.sleep(300);
-            assertMarkers([id('delta'), id('beta'), id('gamma')]);
+            assert(equalIds(ids(), expected), 'pin preserves the guarded recommendation projection');
+            pinMenu.close();
+            await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
+                'menu pin settles with eligible refill after safe idle');
+            assertMarkers([id('beta'), id('delta')]);
             const unpinIcon = iconFor(id('alpha'));
             const unpinMenu = openMenu(unpinIcon);
             favoriteAction(unpinMenu).activate(null);
             unpinIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'unpin through native menu');
-            await until(() => equalIds(ids(), expected), 'unpin restores suggestions');
-            await Scripting.sleep(300);
+            assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
+                'unpin preserves the guarded recommendation projection');
+            unpinMenu.close();
+            await until(() => equalIds(ids(), expected), 'menu unpin settles refreshed suggestions after safe idle');
             assertMarkers(expected.slice(1));
 
             // Native drag/drop target methods, with real Shell.App and actor.
@@ -940,17 +944,24 @@ export async function run() {
             // mutation without depending on a physical pointer device.
             const dash = nativeDash();
             const dragIcon = iconFor(id('beta'));
+            const guardedDragIds = ids();
             Main.overview.emit('item-drag-begin', dragIcon);
             try {
                 dash.handleDragOver(dragIcon, actorProperty(dash, '_box'), 0, 0, 0);
                 assert('_dragPlaceholder' in dash && Reflect.get(dash, '_dragPlaceholder') !== null, 'native drag placeholder');
                 assert(dash.acceptDrop(dragIcon, actorProperty(dash, '_box'), 0, 0, 0), 'native drag accepted');
+                assert(equalIds(ids(), guardedDragIds), 'drag guard preserves recommendation projection');
             } finally {
                 Main.overview.emit('item-drag-end', dragIcon);
             }
             dragIcon.set_hover(false);
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [id('beta'), pinned]), 'drag pins at requested position');
-            await until(() => equalIds(ids(), [id('beta'), pinned, id('alpha'), id('gamma')]), 'drag pin preserves native order without visible refill');
+            await until(() => equalIds(ids(), [id('beta'), pinned, id('alpha'), id('delta'), id('gamma')]),
+                'drag pin settles with eligible refill after safe idle');
+            const dragSettledIds = ids();
+            assert(dragSettledIds.filter(appId => appId === id('beta')).length === 1, 'drag pin duplicated beta');
+            assert(dragSettledIds.indexOf(id('alpha')) < dragSettledIds.indexOf(id('gamma')),
+                'drag refill changed retained alpha/gamma relative order');
             favorites.removeFavorite(id('beta'));
             await until(() => equalIds(ids(), expected), 'restore after explicit drag pin');
             print('DASH_SUGGESTIONS_INTERACTION_OK');
