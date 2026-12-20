@@ -894,7 +894,7 @@ export async function run() {
             currentNeverMenu.close();
             await until(() => equalIds(ids(), [pinned, id('delta'), id('beta'), id('gamma')]),
                 'menu exclusion receives a stable eligible replacement after safe idle');
-            assertMarkers([id('beta'), id('gamma')]);
+            assertMarkers([id('delta'), id('beta'), id('gamma')]);
             settings.set_strv('excluded-apps', []); // Preferences can undo the same persisted exclusion.
             await nextOverview(() => equalIds(ids(), expected), 'restore recommendation after preference undo');
             settings.set_boolean('show-marker', false);
