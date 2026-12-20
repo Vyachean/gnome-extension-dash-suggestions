@@ -23,6 +23,9 @@ for name in pinned alpha beta gamma delta hidden; do
   printf '[Desktop Entry]\nType=Application\nName=%s\nExec=/usr/bin/true\nIcon=%s\nTerminal=false\n' "$title" "$icon" > "/usr/share/applications/dash-test-$name.desktop"
 done
 printf 'NoDisplay=true\n' >> /usr/share/applications/dash-test-hidden.desktop
+# GTK Notifications identifies applications by their valid GApplication ID.
+# Keep this synthetic app installed only in the disposable Shell fixture.
+printf '[Desktop Entry]\nType=Application\nName=Dash GTK Notification Fixture\nExec=/usr/bin/true\nIcon=application-x-executable\nTerminal=false\n' > /usr/share/applications/org.example.dash-test-beta.desktop
 sed -i 's|^Exec=.*|Exec=/usr/bin/touch /run/user/1000/dash-test-launch|' /usr/share/applications/dash-test-alpha.desktop
 cat > /usr/local/bin/dash-test-running <<'EOF'
 #!/bin/sh
