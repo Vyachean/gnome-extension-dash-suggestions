@@ -455,11 +455,9 @@ export class NativeDashController<App extends Application> {
 
     const redisplay = (): void => {
       if (!active || destroyed || Main.overview.dash !== actor) return;
-      // Ordering is safe only when Overview is fully hidden and no drag owns
-      // the Dash. An always-visible third-party dock therefore receives the
-      // conservative committed projection but not hidden-only slot ordering.
-      const hidden = !Main.overview.visible && !Main.overview.animationInProgress &&
-        !overviewGroup.visible && !dragging;
+      // Reorder surviving native actors only outside active Dash interaction
+      // and Overview transitions. Visibility itself is not a ranking guard.
+      const orderSafe = !Main.overview.animationInProgress && !dragging && !interactionActive();
       const requested = this.source.getRequestedCount();
       const displayed = this.source.getDisplayed();
       const realIds = Object.keys(favorites.getFavoriteMap());
@@ -491,8 +489,7 @@ export class NativeDashController<App extends Application> {
       } finally {
         redisplaying = false;
       }
-      // Correct order only while hidden; visible native actors are never moved.
-      if (hidden && suggestions.length > 0) restoreOrder(actor, expected, projectedIds.length);
+      if (orderSafe && suggestions.length > 0) restoreOrder(actor, expected, projectedIds.length);
       // Running apps may remain in their committed native slots until the
       // ranking commit, but they are not recommendation-owned icons.
       // Redisplay may have changed native running membership after `displayed`
@@ -527,13 +524,6 @@ export class NativeDashController<App extends Application> {
       const displayed = this.source.getDisplayed();
       const selected = requested === 0 ? [] : this.source.select(requested, displayed, previousIds);
       const next = this.source.filterAllowed(selected);
-      const sameCountReplacement = next.length === committed.length &&
-        next.some((app, index) => app.get_id() !== committed[index]?.get_id());
-      // GNOME 51's native diff temporarily counts both the incoming actor and
-      // its animating-out predecessor. This can resize Dash at a same-count
-      // replacement. Keep that pending until hidden, where _redisplay destroys
-      // outgoing items synchronously and preserves native geometry.
-      if (sameCountReplacement && (Main.overview.visible || overviewGroup.visible)) return;
       // select() uses rankRecommendations(), which already preserves retained
       // slot indices and fills displaced or newly available slots in place.
       committed = next;
