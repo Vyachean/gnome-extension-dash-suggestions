@@ -131,19 +131,21 @@ export async function run(): Promise<void> {
         settings.set_uint('recommendation-count', 3);
         settings.set_strv('excluded-apps', []);
         global.settings.set_strv('favorite-apps', [required(ids[0], 'Missing pinned fixture id')]);
-        Main.extensionManager.enableExtension(UUID);
-        await waitFor(() => Number(Main.extensionManager.lookup(UUID)?.state) === ACTIVE, 'extension activation');
-        // A mapped fixture application can obscure the Shell Overview in the
-        // headless compositor. Close any such client windows before capture.
+        // Close any client fixture windows before enabling the extension or
+        // entering Overview. A mapped client can otherwise remain above the
+        // headless Shell scene even after the Overview transition begins.
         for (const actor of global.get_window_actors()) {
             const window = actor.meta_window;
             if (window instanceof Meta.Window) window.delete(global.get_current_time());
         }
-        await waitFor(() => global.get_window_actors().length === 0, 'fixture windows closed');
+        await waitFor(() => global.get_window_actors().length === 0, 'fixture windows closed before Overview');
+        Main.extensionManager.enableExtension(UUID);
+        await waitFor(() => Number(Main.extensionManager.lookup(UUID)?.state) === ACTIVE, 'extension activation');
         desktop.set_string('color-scheme', 'default');
         await Scripting.sleep(500);
         Main.overview.show();
-        await waitFor(() => Main.overview.visible && !Main.overview.animationInProgress, 'Overview');
+        await waitFor(() => Main.overview.visible && !Main.overview.animationInProgress &&
+            Main.overview.dash.is_mapped(), 'mapped Overview and Dash');
         await waitFor(() => iconEntries().length === 4, 'recommendation Dash icons');
         await waitFor(() => {
             const recommendations = markerEntries().filter(entry => entry.id !== ids[0]);
