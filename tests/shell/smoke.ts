@@ -716,14 +716,16 @@ export async function run() {
                 await nextOverview(() => equalIds(ids(), expected), 'restore gesture freshness fixture');
                 print('DASH_SUGGESTIONS_GESTURE_OK');
             }
-            const alphaIcon = iconFor(id('alpha'));
-            const [iconX, iconY] = alphaIcon.get_transformed_position();
-            const [iconWidth, iconHeight] = alphaIcon.get_transformed_size();
-            const pointer = global.stage.context.get_backend().get_default_seat()
-                .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
-            pointer.notify_absolute_motion(GLib.get_monotonic_time(), iconX + iconWidth / 2, iconY + iconHeight / 2);
-            alphaIcon.set_hover(true);
-            global.stage.set_key_focus(alphaIcon);
+            await until(() => Main.overview.visible && !Main.overview.animationInProgress,
+                'show hover fixture Overview');
+            let alphaIcon = iconFor(id('alpha'));
+            await until(() => {
+                const [, , width, height] = alphaIcon.get_transformed_size();
+                return alphaIcon.mapped && width > 0 && height > 0;
+            }, 'mapped alpha icon with non-zero hover fixture allocation');
+            // Overview redisplay may replace the actor while it is becoming
+            // visible, so use the current launcher for ancestry and geometry.
+            alphaIcon = iconFor(id('alpha'));
             const dashActor = nativeDash();
             const insideDash = (candidate: Clutter.Actor | null): boolean => {
                 for (let current = candidate; current !== null; current = current.get_parent()) {
@@ -731,6 +733,14 @@ export async function run() {
                 }
                 return false;
             };
+            assert(insideDash(alphaIcon), 're-resolved alpha icon is not inside the native Dash before hover');
+            const [iconX, iconY] = alphaIcon.get_transformed_position();
+            const [iconWidth, iconHeight] = alphaIcon.get_transformed_size();
+            const pointer = global.stage.context.get_backend().get_default_seat()
+                .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+            pointer.notify_absolute_motion(GLib.get_monotonic_time(), iconX + iconWidth / 2, iconY + iconHeight / 2);
+            alphaIcon.set_hover(true);
+            global.stage.set_key_focus(alphaIcon);
             const hoverState = (): {pointerX: number; pointerY: number; pointerActor: Clutter.Actor | null; focus: Clutter.Actor | null; pointerInsideDash: boolean; focusInsideDash: boolean} => {
                 const [pointerX, pointerY] = global.get_pointer();
                 const pointerActor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, pointerX, pointerY);
