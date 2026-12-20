@@ -10,16 +10,30 @@ import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalCont
 import {ACTIVE, assert, required, method, extensionSettings, extension, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconEntries, textureGeometry, actorProperty, markerEntries, assertMarkerSize, nextOverview as commitOverview} from './native-fixture.js';
 export const METRICS = {};
 const UUID = 'dash-suggestions@vyachean.github.io';
+const WAIT_TIMEOUT_MS = 5000;
 const until = async (predicate: () => boolean, message: string, onTimeout?: () => void) => {
-    for (let i = 0; i < 100; i++) {
+    const attempts = WAIT_TIMEOUT_MS / 100;
+    for (let i = 0; i < attempts; i++) {
         if (predicate()) return;
         // Polling is intentionally sequential; each predicate observes new Shell state.
         // oxlint-disable-next-line eslint/no-await-in-loop
         await Scripting.sleep(100);
     }
     onTimeout?.();
-    throw new Error(message);
+    throw new Error(`DASH_SUGGESTIONS_GEOMETRY_FAIL: ${message} (timed out after ${WAIT_TIMEOUT_MS}ms)`);
 };
+async function waitForShellLeisure(message: string): Promise<void> {
+    let settled = false;
+    let failure: unknown;
+    Scripting.waitLeisure().then(() => { settled = true; }, error => {
+        failure = error;
+        settled = true;
+    });
+    await until(() => settled, message);
+    if (failure !== undefined)
+        throw new Error(`DASH_SUGGESTIONS_GEOMETRY_FAIL: ${message}: ${failure instanceof Error
+            ? failure.message : JSON.stringify(failure)}`);
+}
 const actorIds = new WeakMap<object, number>();
 let nextActorId = 1;
 function actorId(value: unknown): string | null {
@@ -171,7 +185,7 @@ export async function run() {
         await Scripting.sleep(300);
         assert(ids().length === pinned.length + 3, 'count expansion changed visible Dash');
         await nextOverview(() => ids().length > pinned.length + 3, 'large count did not expand');
-        await Scripting.waitLeisure();
+        await waitForShellLeisure('Shell did not become idle after large-count layout');
         const unlimitedIds = ids();
         const dash = nativeDash();
         assert(pinned.every((id, i) => unlimitedIds[i] === id), 'favorites displaced');
@@ -232,7 +246,7 @@ export async function run() {
         settings.set_uint('recommendation-count', 3);
         await nextOverview(() => ids().length === pinned.length + 3 &&
             pinned.every((id, i) => ids()[i] === id), 'three recommendations not visible for marker settings');
-        await Scripting.waitLeisure();
+        await waitForShellLeisure('Shell did not become idle after three-item layout');
         const threeIds = ids();
         assert(threeIds.length === pinned.length + 3 && pinned.every((id, i) => threeIds[i] === id),
             'incorrect current three-item Dash IDs');
@@ -365,7 +379,7 @@ export async function run() {
         Main.overview.show();
         await until(() => Main.overview.visible && replacementTarget.item.is_mapped(),
             'overview did not remap replacement fixture');
-        await Scripting.waitLeisure();
+        await waitForShellLeisure('Shell did not become idle after artwork replacement');
         await until(() => {
             const replacementArtwork = actorProperty(baseIcon, 'icon');
             if (replacementArtwork === oldArtwork || replacementArtwork.width <= 0 || replacementArtwork.height <= 0)
