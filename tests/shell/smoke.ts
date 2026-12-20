@@ -832,11 +832,11 @@ export async function run() {
             }
 
             settings.set_strv('excluded-apps', [pinned, id('alpha'), id('alpha')]);
-            await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma')]),
-                'explicit exclusion removes suggestion after the safe idle commit while visible');
+            await until(() => !ids().includes(id('alpha')),
+                'explicit exclusion removes suggestion immediately while visible');
             assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'exclusion modified favorites');
-            await nextOverview(() => equalIds(ids(), [pinned, id('delta'), id('beta'), id('gamma')]),
-                'fill excluded slot while hidden');
+            await until(() => equalIds(ids(), [pinned, id('delta'), id('beta'), id('gamma')]),
+                'stable eligible replacement commits after safe idle while visible');
             settings.set_strv('excluded-apps', []);
             await nextOverview(() => equalIds(ids(), expected), 'restore excluded recommendation');
             const ordinaryMenu = openMenu(iconFor(pinned));
@@ -889,8 +889,11 @@ export async function run() {
             currentNeverIcon.set_hover(false);
             await until(() => equalIds(settings.get_strv('excluded-apps'),
                 [pinned, 'preserved-existing.desktop', id('alpha')]), 'persist exclusion without replacing existing entries');
-            await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma')]),
-                'menu exclusion removes suggestion after the safe idle commit');
+            await until(() => !ids().includes(id('alpha')),
+                'menu exclusion immediately removes the suggestion');
+            currentNeverMenu.close();
+            await until(() => equalIds(ids(), [pinned, id('delta'), id('beta'), id('gamma')]),
+                'menu exclusion receives a stable eligible replacement after safe idle');
             assertMarkers([id('beta'), id('gamma')]);
             settings.set_strv('excluded-apps', []); // Preferences can undo the same persisted exclusion.
             await nextOverview(() => equalIds(ids(), expected), 'restore recommendation after preference undo');
@@ -900,9 +903,11 @@ export async function run() {
             hiddenAction.activate(null);
             await until(() => settings.get_strv('excluded-apps').includes(id('alpha')),
                 'Never recommend works while its marker is hidden');
-            await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma')]),
-                'hidden-marker action removes recommendation');
+            await until(() => !ids().includes(id('alpha')),
+                'hidden-marker action immediately removes recommendation');
             hiddenActionMenu.close();
+            await until(() => equalIds(ids(), [pinned, id('delta'), id('beta'), id('gamma')]),
+                'hidden-marker action receives a stable eligible replacement after safe idle');
             settings.set_strv('excluded-apps', []);
             await nextOverview(() => equalIds(ids(), expected), 'restore hidden-action recommendation');
             settings.set_boolean('show-marker', true);
