@@ -675,17 +675,22 @@ export async function run() {
                     return [appAt(0), appAt(4), appAt(1), appAt(2), appAt(3)];
                 };
                 const swipe = overviewSwipeTracker();
+                // Capture the projection before starting the gesture: the
+                // gesture itself must not alter committed membership.
                 const gestureCommittedIds = ids();
                 swipe.emit('begin', 0);
                 assert(usageReads === beforeGesture, 'gesture begin synchronously sampled current usage');
-                assert(equalIds(ids(), gestureCommittedIds), 'gesture begin changed committed membership');
+                assert(equalIds(ids(), gestureCommittedIds),
+                    `gesture begin changed committed membership: expected=${JSON.stringify(gestureCommittedIds)}, actual=${JSON.stringify(ids())}`);
                 const beforeProgress = usageReads;
                 swipe.emit('update', 0.5);
                 swipe.emit('end', 0, 1);
                 await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'gesture overview shown');
-                assert(equalIds(ids(), gestureCommittedIds), 'gesture transition changed committed membership');
+                assert(equalIds(ids(), gestureCommittedIds),
+                    `gesture transition changed committed membership: expected=${JSON.stringify(gestureCommittedIds)}, actual=${JSON.stringify(ids())}`);
                 assert(usageReads === beforeProgress, 'gesture progress queried ranking');
-                assert(equalIds(ids(), gestureCommittedIds), 'gesture shown changed committed membership');
+                assert(equalIds(ids(), gestureCommittedIds),
+                    `gesture shown changed committed membership: expected=${JSON.stringify(gestureCommittedIds)}, actual=${JSON.stringify(ids())}`);
                 assert(usageReads === beforeProgress, 'gesture shown sampled current usage');
                 usage.get_most_used = normalUsage;
                 await nextOverview(() => equalIds(ids(), expected), 'restore gesture freshness fixture');

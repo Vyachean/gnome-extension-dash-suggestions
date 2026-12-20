@@ -455,7 +455,11 @@ export class NativeDashController<App extends Application> {
 
     const redisplay = (): void => {
       if (!active || destroyed || Main.overview.dash !== actor) return;
-      const hidden = !Main.overview.visible && !Main.overview.animationInProgress && !overviewGroup.visible;
+      // Ordering is safe only when Overview is fully hidden and no drag owns
+      // the Dash. An always-visible third-party dock therefore receives the
+      // conservative committed projection but not hidden-only slot ordering.
+      const hidden = !Main.overview.visible && !Main.overview.animationInProgress &&
+        !overviewGroup.visible && !dragging;
       const requested = this.source.getRequestedCount();
       const displayed = this.source.getDisplayed();
       const realIds = Object.keys(favorites.getFavoriteMap());
