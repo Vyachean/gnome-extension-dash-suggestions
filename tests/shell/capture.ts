@@ -5,6 +5,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
+import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import {ACTIVE, assert, required, iconEntries, markerEntries, actorProperty, extensionSettings, extension, openMenu, neverRecommendAction} from './native-fixture.js';
@@ -32,7 +33,17 @@ function assertNoMessageTrayBanner(): void {
     assert(!visible, 'Message tray banner visible during screenshot capture');
 }
 
+async function dismissMessageTraySources(): Promise<void> {
+    Main.messageTray.getSources().forEach(source => source.destroy(MessageTray.NotificationDestroyedReason.DISMISSED));
+    await waitFor(() => {
+        const banner: unknown = Reflect.get(Main.messageTray, '_banner');
+        return !(typeof banner === 'object' && banner !== null &&
+            Reflect.get(banner, 'visible') === true);
+    }, 'message tray banner dismissal before screenshot capture');
+}
+
 async function saveDash(name: string, menuActor: { get_transformed_position(): [number, number]; get_transformed_size(): [number, number] }): Promise<void> {
+    await dismissMessageTraySources();
     assertNoMessageTrayBanner();
     const textures = markerEntries().map(({icon}) => actorProperty(icon.icon, 'icon'));
     assert(textures.length === 4, 'Expected four visible screenshot icons');
@@ -61,6 +72,7 @@ async function saveDash(name: string, menuActor: { get_transformed_position(): [
 }
 
 async function savePreferences(name: string): Promise<void> {
+    await dismissMessageTraySources();
     assertNoMessageTrayBanner();
     let rect: ReturnType<Meta.Window['get_frame_rect']> | null = null;
     for (let attempt = 0; attempt < 300; attempt++) {
