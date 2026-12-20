@@ -9,6 +9,7 @@ on:
       - 'scripts/validate-screenshot.py'
       - 'tests/shell/capture.ts'
       - 'tests/shell/prefs-capture.ts'
+      - 'tests/shell/entrypoint.sh'
       - '.github/workflows/screenshots.yml'
 permissions:
   contents: read

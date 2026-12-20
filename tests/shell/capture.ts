@@ -25,25 +25,15 @@ async function waitFor(predicate: () => boolean, label: string): Promise<void> {
     throw new Error('Timed out waiting for ' + label);
 }
 
-async function saveStage(name: string): Promise<void> {
-    const file = Gio.File.new_for_path(GLib.build_filenamev([directory, name]));
-    const stream = file.replace(null, false, Gio.FileCreateFlags.REPLACE_DESTINATION, null);
-    const screenshot = Shell.Screenshot.new();
-    try {
-        const width = Math.ceil(global.stage.get_width());
-        const height = Math.ceil(global.stage.get_height());
-        await screenshot.screenshot_area(0, 0, width, height, stream);
-        if (!stream.close(null)) throw new Error('Could not close screenshot stream');
-        const size = file.query_info('standard::size', Gio.FileQueryInfoFlags.NONE, null).get_size();
-        assert(size > 1024, 'Rendered capture is empty: ' + name);
-        print('DASH_SCREENSHOT_CAPTURED ' + name + ' ' + size);
-    } catch (error) {
-        stream.close(null);
-        throw new Error('Shell rendered-stage capture failed for ' + name + ': ' + String(error), {cause: error});
-    }
+function assertNoMessageTrayBanner(): void {
+    const banner: unknown = Reflect.get(Main.messageTray, '_banner');
+    const visible = typeof banner === 'object' && banner !== null &&
+        Reflect.get(banner, 'visible') === true;
+    assert(!visible, 'Message tray banner visible during screenshot capture');
 }
 
 async function saveDash(name: string, menuActor: { get_transformed_position(): [number, number]; get_transformed_size(): [number, number] }): Promise<void> {
+    assertNoMessageTrayBanner();
     const textures = markerEntries().map(({icon}) => actorProperty(icon.icon, 'icon'));
     assert(textures.length === 4, 'Expected four visible screenshot icons');
     const boxes = textures.map(texture => {
@@ -71,6 +61,7 @@ async function saveDash(name: string, menuActor: { get_transformed_position(): [
 }
 
 async function savePreferences(name: string): Promise<void> {
+    assertNoMessageTrayBanner();
     let rect: ReturnType<Meta.Window['get_frame_rect']> | null = null;
     for (let attempt = 0; attempt < 300; attempt++) {
         const windowActor = global.get_window_actors().find(candidate =>
@@ -138,21 +129,20 @@ export async function run(): Promise<void> {
             const window = actor.meta_window;
             if (window instanceof Meta.Window) window.delete(global.get_current_time());
         }
-        await waitFor(() => global.get_window_actors().length === 0, 'fixture windows closed before Overview');
+        await waitFor(() => global.get_window_actors().length === 0, 'fixture windows closed before capture');
         Main.extensionManager.enableExtension(UUID);
         await waitFor(() => Number(Main.extensionManager.lookup(UUID)?.state) === ACTIVE, 'extension activation');
         desktop.set_string('color-scheme', 'default');
         await Scripting.sleep(500);
         Main.overview.show();
         await waitFor(() => Main.overview.visible && !Main.overview.animationInProgress &&
-            Main.overview.dash.is_mapped(), 'mapped Overview and Dash');
+            Main.overview.dash.is_mapped(), 'mapped Dash');
         await waitFor(() => iconEntries().length === 4, 'recommendation Dash icons');
         await waitFor(() => {
             const recommendations = markerEntries().filter(entry => entry.id !== ids[0]);
             return recommendations.length === 3 && recommendations.every(entry =>
                 entry.marker?.visible && entry.marker.is_mapped());
         }, 'visible recommendation markers');
-        await saveStage('overview.png');
         const recommended = required(iconEntries().find(entry => entry.id === ids[1]), 'Missing recommended menu fixture');
         const menu = openMenu(recommended.icon);
         assert(neverRecommendAction(menu).label.text === 'Never recommend', 'Native exclusion menu action missing');
