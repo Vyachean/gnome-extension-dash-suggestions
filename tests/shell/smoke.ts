@@ -685,10 +685,10 @@ export async function run() {
             assert(equalIds(ids(), expected), 'open menu must not change recommendation slots');
             menu.close();
             menuIcon.set_hover(false);
-            await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
-                'post-open ranking commits after interaction ends');
-            assert(usageReads > beforeRanking, 'post-open idle commit did not read fresh ranking');
-            assert(originalItems.every(item => iconEntries().some(entry => entry.icon === item)), 'visible rank update recreated a native launcher');
+            await Scripting.sleep(300);
+            assert(equalIds(ids(), expected), 'post-open ranking changed after interaction ended');
+            assert(usageReads === beforeRanking, 'shown Overview re-read ranking after its opening reconciliation');
+            assert(originalItems.every(item => iconEntries().some(entry => entry.icon === item)), 'deferred rank update recreated a native launcher');
             const focusedIcon = iconFor(id('alpha'));
             global.stage.set_key_focus(focusedIcon);
             usage.get_most_used = normalUsage;
@@ -701,7 +701,10 @@ export async function run() {
             assert(focusedBefore.every(item => iconEntries().some(entry => entry.icon === item)),
                 'focused interaction changed native launcher actors');
             global.stage.set_key_focus(null);
-            await until(() => equalIds(ids(), expected), 'focused pending ranking commits after focus leaves');
+            await Scripting.sleep(300);
+            assert(equalIds(ids(), expected), 'focused pending ranking changed after focus left');
+            await nextOverview(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
+                'deferred ranking commits on next Overview opening');
             usage.get_most_used = normalUsage;
 
             if (cycle === 0) {

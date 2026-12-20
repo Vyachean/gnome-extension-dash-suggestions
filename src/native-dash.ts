@@ -431,6 +431,7 @@ export class NativeDashController<App extends Application> {
     let previousIds: readonly string[] = [];
     let committed: readonly App[] = [];
     let initialized = false;
+    let reconciledThisOpening = false;
     let recommendationIds = new Set<string>();
     const ownsRecommendation = (id: string): boolean => recommendationIds.has(id) &&
       !this.source.getDisplayed().has(id) &&
@@ -482,12 +483,14 @@ export class NativeDashController<App extends Application> {
         previousIds = [];
         initialized = true;
       } else if (!dragging && (hidden || bootstrap ||
-          (Main.overview.visible && !Main.overview.animationInProgress && !interactionActive()))) {
+          (Main.overview.visible && !Main.overview.animationInProgress &&
+           !reconciledThisOpening && !interactionActive()))) {
         const count = availableCount(actor, displayed.size, requested);
         committed = count === 0 ? [] : this.source.select(count, displayed, previousIds);
         previousIds = committed.map((app) => app.get_id());
         // Unknown initial allocation may become usable once Overview is shown.
         if (count > 0 || bootstrap) initialized = true;
+        if (Main.overview.visible && !Main.overview.animationInProgress) reconciledThisOpening = true;
       } else {
         // Mandatory eligibility removals take precedence over visual stability.
         // Retain prior slot IDs for the next hidden ranking pass.
@@ -591,7 +594,10 @@ export class NativeDashController<App extends Application> {
 
     // GNOME can emit hidden and immediately begin a queued reopening in
     // the same stack. Commit here, before the next transition, not at idle.
-    const onHidden = (): void => { schedule(); };
+    const onHidden = (): void => {
+      reconciledThisOpening = false;
+      schedule();
+    };
 
     // GNOME 51's normal show path makes the overview group visible before
     // setting Overview.visible/animationInProgress and starting animation.
@@ -611,8 +617,7 @@ export class NativeDashController<App extends Application> {
     // set is visible. Only mandatory eligibility removals bypass that freeze.
     const refresh = (): void => {
       if (!active || destroyed) return;
-      if ((!Main.overview.visible && !Main.overview.animationInProgress) ||
-          (Main.overview.visible && !Main.overview.animationInProgress && !interactionActive())) {
+      if (!Main.overview.visible && !Main.overview.animationInProgress) {
         schedule();
       } else if (committed.length > 0 &&
           (this.source.getRequestedCount() === 0 ||
