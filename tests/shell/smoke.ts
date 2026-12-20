@@ -664,6 +664,8 @@ export async function run() {
                 await Scripting.sleep(1500);
                 assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
                     'fresh same-count ranking did not commit after three seconds of global inactivity while visible');
+                assert(usageReads > readsBeforeEntry,
+                    'Overview entry did not resample ranking without a source notification');
                 Main.overview.hide();
                 await until(() => !Main.overview.visible && !Main.overview.animationInProgress,
                     'hide after fresh same-count ranking commit');
