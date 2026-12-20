@@ -654,14 +654,15 @@ export async function run() {
                 };
                 const swipe = overviewSwipeTracker();
                 swipe.emit('begin', 0);
-                assert(usageReads > beforeGesture, 'gesture begin did not sample current usage');
-                assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'gesture begins with stale ranking');
+                assert(usageReads === beforeGesture, 'gesture begin synchronously sampled current usage');
+                assert(equalIds(ids(), expected), 'gesture begin changed the previous projection');
                 const beforeProgress = usageReads;
                 swipe.emit('update', 0.5);
                 swipe.emit('end', 0, 1);
+                assert(equalIds(ids(), expected), 'gesture progress changed membership');
                 await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'gesture overview shown');
-                assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'gesture transition changed membership');
                 assert(usageReads === beforeProgress, 'gesture progress queried ranking');
+                await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'post-gesture-open usage reconciliation');
                 usage.get_most_used = normalUsage;
                 await nextOverview(() => equalIds(ids(), expected), 'restore gesture freshness fixture');
                 print('DASH_SUGGESTIONS_GESTURE_OK');
