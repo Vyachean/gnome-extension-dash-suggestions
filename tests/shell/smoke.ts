@@ -3,6 +3,7 @@
 // Runs inside the real GNOME Shell process, never shipped with the extension.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Clutter from 'gi://Clutter';
 import Shell from 'gi://Shell';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -690,6 +691,10 @@ export async function run() {
                 await nextOverview(() => equalIds(ids(), expected), 'restore gesture freshness fixture');
                 print('DASH_SUGGESTIONS_GESTURE_OK');
             }
+            // Separate fixture drift from an interaction-time membership
+            // mutation: capture the actual settled IDs before applying either
+            // hover or keyboard focus, then report both states on failure.
+            const preGuardIds = ids();
             const alphaIcon = iconFor(id('alpha'));
             alphaIcon.set_hover(true);
             global.stage.set_key_focus(alphaIcon);
@@ -710,7 +715,17 @@ export async function run() {
                     throw new Error('native direct redisplay method available');
                 Reflect.apply(directRedisplay, nativeDash(), []);
                 await Scripting.sleep(300);
-                assert(equalIds(ids(), expected), 'hover must not change recommendation slots');
+                const guardedIds = ids();
+                const [pointerX, pointerY] = global.get_pointer();
+                const pointerActor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, pointerX, pointerY);
+                assert(equalIds(guardedIds, preGuardIds),
+                    `hover changed recommendation slots: pre-guard=${JSON.stringify(preGuardIds)}, ` +
+                    `guarded=${JSON.stringify(guardedIds)}, fixtureExpected=${JSON.stringify(expected)}, ` +
+                    `focusIsDash=${global.stage.get_key_focus() === alphaIcon}, ` +
+                    `pointer=${pointerX},${pointerY}, pointerActor=${pointerActor?.name ?? pointerActor?.constructor.name ?? 'none'}`);
+                assert(equalIds(preGuardIds, expected),
+                    `hover fixture baseline drift: pre-guard=${JSON.stringify(preGuardIds)}, ` +
+                    `fixtureExpected=${JSON.stringify(expected)}`);
                 assert(dashBox.get_size()[0] === allocationBefore[0] && dashBox.get_size()[1] === allocationBefore[1],
                     'visible queued update changed actual Dash box bounds');
                 assert(allocationChanges === 0, 'visible queued update caused intermediate Dash allocation changes');
