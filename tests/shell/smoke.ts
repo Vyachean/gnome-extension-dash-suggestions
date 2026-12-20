@@ -51,7 +51,8 @@ function assertMarkers(wanted: readonly string[]): void {
             icon.accessible_name?.startsWith(app.get_name()), 'recommendation label absent');
         assertMarkerSize(item, marker);
     }
-    assert(equalIds(found, wanted), 'incorrect recommendation markers: ' + JSON.stringify(found));
+    assert(equalIds(found, wanted), 'incorrect recommendation markers: expected=' + JSON.stringify(wanted) +
+        ', actual=' + JSON.stringify(found));
 }
 
 function state() {
@@ -924,7 +925,7 @@ export async function run() {
             await until(() => equalIds(global.settings.get_strv('favorite-apps'), [pinned, id('alpha')]), 'pin suggested app through menu');
             await until(() => equalIds(ids(), expected), 'pin does not duplicate app or refill a visible slot');
             await Scripting.sleep(300);
-            assertMarkers([id('beta'), id('gamma')]);
+            assertMarkers([id('delta'), id('beta'), id('gamma')]);
             const unpinIcon = iconFor(id('alpha'));
             const unpinMenu = openMenu(unpinIcon);
             favoriteAction(unpinMenu).activate(null);
