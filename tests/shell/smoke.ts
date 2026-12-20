@@ -718,14 +718,14 @@ export async function run() {
             }
             await until(() => Main.overview.visible && !Main.overview.animationInProgress,
                 'show hover fixture Overview');
-            let alphaIcon = iconFor(id('alpha'));
             await until(() => {
-                const [, , width, height] = alphaIcon.get_transformed_size();
-                return alphaIcon.mapped && width > 0 && height > 0;
+                const icon = iconFor(id('alpha'));
+                const [width, height] = icon.get_transformed_size();
+                return icon.mapped && width > 0 && height > 0;
             }, 'mapped alpha icon with non-zero hover fixture allocation');
             // Overview redisplay may replace the actor while it is becoming
             // visible, so use the current launcher for ancestry and geometry.
-            alphaIcon = iconFor(id('alpha'));
+            const alphaIcon = iconFor(id('alpha'));
             const dashActor = nativeDash();
             const insideDash = (candidate: Clutter.Actor | null): boolean => {
                 for (let current = candidate; current !== null; current = current.get_parent()) {
