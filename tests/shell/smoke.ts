@@ -415,14 +415,27 @@ async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
         Object.assign(live, {app});
         sources.push(live);
         Main.messageTray.add(live);
-        const liveNotification = addNotification(live);
         const notificationBaseline = ids();
         const notificationGuard = iconFor(id('alpha'));
+        const notificationInput = Clutter.get_default_backend().get_default_seat()
+            .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        // Trigger a real Mutter core-idle reset outside the Dash, then hold a
+        // separate keyboard interaction while the notification invalidates
+        // ranking. Visibility is intentionally irrelevant to this guard.
+        notificationInput.notify_absolute_motion(GLib.get_monotonic_time(), 0, 0);
         global.stage.set_key_focus(notificationGuard);
+        const liveNotification = addNotification(live);
         await Scripting.sleep(300);
         assert(equalIds(ids(), notificationBaseline), 'notification changed recommendation during focused interaction');
         global.stage.set_key_focus(null);
-        await until(() => ids().includes(appId), 'notification ranking did not commit after idle while visible');
+        await Scripting.sleep(1800);
+        assert(equalIds(ids(), notificationBaseline), 'notification ranking committed before three seconds of global input inactivity');
+        // Renew input before the original deadline to exercise the one-shot
+        // idle watch's actual input-age recheck, with no Dash focus or hover.
+        notificationInput.notify_absolute_motion(GLib.get_monotonic_time(), 1, 0);
+        await Scripting.sleep(1800);
+        assert(equalIds(ids(), notificationBaseline), 'notification ranking ignored renewed global input activity');
+        await until(() => ids().includes(appId), 'notification ranking did not commit after three seconds of global input inactivity');
         Main.overview.show();
         await until(() => Main.overview.visible && !Main.overview.animationInProgress,
             'show after notification ranking commit');
