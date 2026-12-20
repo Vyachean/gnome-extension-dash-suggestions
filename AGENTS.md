@@ -1,5 +1,7 @@
 # Agent workflow
 
+The manager-architect's issue and ProPR process is documented in [docs/task-setter-workflow.md](docs/task-setter-workflow.md).
+
 - Read the task, relevant implementation, existing tests and latest CI failure before editing. For regressions, establish the cause or explicitly identify the missing evidence; inspect the matching upstream GNOME implementation when relevant.
 - Prefer the smallest native-compatible fix. GNOME owns Dash layout and overflow; do not introduce custom layout, polling, dependencies or abstractions without demonstrated need. Preserve unrelated behavior and historical release notes.
 - Review all affected tests, translations, packaging and documentation together. Run existing relevant checks before pushing; use `npm ci` and `npm run check` where available. Follow existing CI and shell-testing documentation. Do not weaken tests to hide regressions.
