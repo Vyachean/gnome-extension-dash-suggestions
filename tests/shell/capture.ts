@@ -70,16 +70,20 @@ async function saveDash(name: string): Promise<void> {
 async function savePreferences(name: string): Promise<void> {
     let rect: ReturnType<Meta.Window['get_frame_rect']> | null = null;
     for (let attempt = 0; attempt < 300; attempt++) {
-        const preferencesWindow = global.get_window_actors().map(candidate => candidate.meta_window)
-            .find(candidate => candidate instanceof Meta.Window && candidate.get_title() === 'Dash Suggestions Preferences');
-        if (preferencesWindow instanceof Meta.Window) {
-            const frame = preferencesWindow.get_frame_rect();
-            const stageWidth = global.stage.get_width();
-            const stageHeight = global.stage.get_height();
-            if (frame.width >= 500 && frame.height >= 400 && frame.x >= 0 && frame.y >= 0 &&
-                frame.x + frame.width <= stageWidth && frame.y + frame.height <= stageHeight) {
-                rect = frame;
-                break;
+        const windowActor = global.get_window_actors().find(candidate =>
+            candidate.meta_window instanceof Meta.Window &&
+            candidate.meta_window.get_title() === 'Dash Suggestions Preferences' && candidate.is_mapped());
+        if (windowActor) {
+            const preferencesWindow = windowActor.meta_window;
+            if (preferencesWindow instanceof Meta.Window) {
+                const frame = preferencesWindow.get_frame_rect();
+                const stageWidth = global.stage.get_width();
+                const stageHeight = global.stage.get_height();
+                if (frame.width >= 500 && frame.height >= 400 && frame.x >= 0 && frame.y >= 0 &&
+                    frame.x + frame.width <= stageWidth && frame.y + frame.height <= stageHeight) {
+                    rect = frame;
+                    break;
+                }
             }
         }
         // The separate GTK process can take time to map and negotiate its final size.
@@ -87,6 +91,9 @@ async function savePreferences(name: string): Promise<void> {
         await Scripting.sleep(100);
     }
     const frame = required(rect, 'Packaged GTK preferences window did not map with a capturable frame');
+    // Shell login notices can briefly cover the newly mapped preferences window.
+    // Let their normal timeout complete before recording the GTK surface.
+    await Scripting.sleep(6000);
     const file = Gio.File.new_for_path(GLib.build_filenamev([directory, name]));
     const stream = file.replace(null, false, Gio.FileCreateFlags.REPLACE_DESTINATION, null);
     await Shell.Screenshot.new().screenshot_area(frame.x, frame.y, frame.width, frame.height, stream);

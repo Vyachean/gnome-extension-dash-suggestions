@@ -35,8 +35,8 @@ const prefs: unknown = await import(required(root.get_child('prefs-ui.js').get_u
 if (!isPreferencesUi(prefs)) throw new Error('packaged preferences UI is missing');
 // Keep the entire window inside the 1280x720 headless capture stage, including
 // its title bar and decorations.
-const window = new Adw.PreferencesWindow({title: 'Dash Suggestions Preferences', default_width: 760, default_height: 620});
-window.set_default_size(760, 620);
+const window = new Adw.PreferencesWindow({title: 'Dash Suggestions Preferences', default_width: 700, default_height: 540});
+window.set_default_size(700, 540);
 prefs.fillPreferences(window, settings, (message: string) => message);
 window.present();
 GLib.MainLoop.new(null, false).run();
