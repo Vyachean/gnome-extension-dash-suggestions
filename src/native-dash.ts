@@ -717,7 +717,9 @@ export class NativeDashController<App extends Application> {
         destroyed = true;
         this.disable();
       });
-      schedule();
+      // Enable is a ranking-relevant event even when the Overview is hidden.
+      // Seed the committed projection before a later opening replays it.
+      schedule(true);
     } catch (error) {
       this.disable();
       throw error;
