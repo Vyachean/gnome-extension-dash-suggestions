@@ -705,6 +705,10 @@ export async function run() {
             const allocationSignal = dashBox.connect('notify::allocation', () => { allocationChanges++; });
             try {
                 queueRedisplay().call(nativeDash());
+                const directRedisplay: unknown = Reflect.get(nativeDash(), '_redisplay');
+                if (typeof directRedisplay !== 'function')
+                    throw new Error('native direct redisplay method available');
+                Reflect.apply(directRedisplay, nativeDash(), []);
                 await Scripting.sleep(300);
                 assert(equalIds(ids(), expected), 'hover must not change recommendation slots');
                 assert(dashBox.get_size()[0] === allocationBefore[0] && dashBox.get_size()[1] === allocationBefore[1],
@@ -933,7 +937,7 @@ export async function run() {
                 'unpin preserves the guarded recommendation projection');
             unpinMenu.close();
             await until(() => equalIds(ids(), expected), 'menu unpin settles refreshed suggestions after safe idle');
-            assertMarkers(expected.slice(1));
+            assertMarkers(ids().filter(appId => !global.settings.get_strv('favorite-apps').includes(appId)));
 
             // Native drag/drop target methods, with real Shell.App and actor.
             // This exercises the actual index calculation and scheduled favorite

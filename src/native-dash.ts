@@ -455,6 +455,11 @@ export class NativeDashController<App extends Application> {
 
     const redisplay = (): void => {
       if (!active || destroyed || Main.overview.dash !== actor) return;
+      // Shell can call _redisplay() directly, bypassing _queueRedisplay().
+      // Keep the same idle and interaction boundary at the actual mutation
+      // point; mandatory native reconciliation below still proceeds if this
+      // discretionary commit is deferred.
+      commitRankingIfSafe();
       // Reorder surviving native actors only outside active Dash interaction
       // and Overview transitions. Visibility itself is not a ranking guard.
       const orderSafe = !Main.overview.animationInProgress && !dragging && !interactionActive();
