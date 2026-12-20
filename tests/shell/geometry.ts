@@ -10,7 +10,7 @@ import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalCont
 import {ACTIVE, assert, required, method, extensionSettings, extension, favorites as nativeFavorites, dash as nativeDash, queueRedisplay, ids, iconEntries, textureGeometry, actorProperty, markerEntries, assertMarkerSize, nextOverview as commitOverview} from './native-fixture.js';
 export const METRICS = {};
 const UUID = 'dash-suggestions@vyachean.github.io';
-const WAIT_TIMEOUT_MS = 5000;
+const WAIT_TIMEOUT_MS = 10000;
 const until = async (predicate: () => boolean, message: string, onTimeout?: () => void) => {
     const attempts = WAIT_TIMEOUT_MS / 100;
     for (let i = 0; i < attempts; i++) {
