@@ -417,7 +417,7 @@ async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
         Main.messageTray.add(live);
         const notificationBaseline = ids();
         const notificationGuard = iconFor(id('alpha'));
-        const notificationInput = Clutter.get_default_backend().get_default_seat()
+        const notificationInput = global.stage.context.get_backend().get_default_seat()
             .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
         // Trigger a real Mutter core-idle reset outside the Dash, then hold a
         // separate keyboard interaction while the notification invalidates
@@ -664,7 +664,7 @@ export async function run() {
                 assert(equalIds(ids(), expected), 'entry changed the committed projection');
                 await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'fresh usage first reopen');
                 assert(equalIds(ids(), expected), 'shown Overview changed the committed projection');
-                const activityPointer = Clutter.get_default_backend().get_default_seat()
+                const activityPointer = global.stage.context.get_backend().get_default_seat()
                     .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
                 activityPointer.notify_absolute_motion(GLib.get_monotonic_time(), 0, 0);
                 await Scripting.sleep(1800);
@@ -719,7 +719,7 @@ export async function run() {
             const alphaIcon = iconFor(id('alpha'));
             const [iconX, iconY] = alphaIcon.get_transformed_position();
             const [iconWidth, iconHeight] = alphaIcon.get_transformed_size();
-            const pointer = Clutter.get_default_backend().get_default_seat()
+            const pointer = global.stage.context.get_backend().get_default_seat()
                 .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
             pointer.notify_absolute_motion(GLib.get_monotonic_time(), iconX + iconWidth / 2, iconY + iconHeight / 2);
             alphaIcon.set_hover(true);
