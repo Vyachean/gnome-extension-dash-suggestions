@@ -411,6 +411,8 @@ export class NativeDashController<App extends Application> {
     let unsubscribe: (() => void) | null = null;
     let unsubscribeMarker: (() => void) | null = null;
     let idle = 0;
+    let pendingNativeRedisplay = false;
+    let pendingRanking = false;
     const overviewSignals: number[] = [];
     const interactionSignals: Array<{ actor: GObject.Object; id: number }> = [];
     const overviewGroup = Main.layoutManager.overviewGroup;
@@ -463,7 +465,7 @@ export class NativeDashController<App extends Application> {
       return false;
     };
 
-    const redisplay = (): void => {
+    const redisplay = (applyPendingRanking: boolean): void => {
       if (!active || destroyed || Main.overview.dash !== actor) return;
       if (!committing && interactionActive()) { schedule(); return; }
       const hidden = !Main.overview.visible && !Main.overview.animationInProgress;
@@ -482,7 +484,7 @@ export class NativeDashController<App extends Application> {
         committed = [];
         previousIds = [];
         initialized = true;
-      } else if (!dragging && (hidden || bootstrap ||
+      } else if (!dragging && applyPendingRanking && (hidden || bootstrap ||
           (Main.overview.visible && !Main.overview.animationInProgress &&
            !reconciledThisOpening && !interactionActive()))) {
         const count = availableCount(actor, displayed.size, requested);
@@ -537,23 +539,29 @@ export class NativeDashController<App extends Application> {
       markers.sync(actor, recommendationIds);
     };
 
-    const reconcile = (): void => {
+    const reconcile = (applyPendingRanking: boolean): void => {
       try {
-        redisplay();
+        redisplay(applyPendingRanking);
       } catch (error) {
         logError(error, "Dash Suggestions redisplay failed");
         this.disable();
       }
     };
 
-    const schedule = (): void => {
+    const schedule = (ranking = false): void => {
       if (!active || destroyed) return;
+      pendingNativeRedisplay = true;
+      pendingRanking ||= ranking;
       if (idle !== 0) return;
       idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
         idle = 0;
         if (interactionActive()) return GLib.SOURCE_REMOVE;
+        const applyNative = pendingNativeRedisplay;
+        const applyRanking = pendingRanking;
+        pendingNativeRedisplay = false;
+        pendingRanking = false;
         committing = true;
-        reconcile();
+        if (applyNative || applyRanking) reconcile(applyRanking);
         committing = false;
         return GLib.SOURCE_REMOVE;
       });
@@ -562,7 +570,7 @@ export class NativeDashController<App extends Application> {
     const wrappedRedisplay = (): void => {
       if (!committing && interactionActive()) { schedule(); return; }
       committing = true;
-      try { reconcile(); } finally { committing = false; }
+      try { reconcile(false); } finally { committing = false; }
     };
 
     const interactionChanged = (): void => { if (!interactionActive()) schedule(); };
@@ -589,14 +597,14 @@ export class NativeDashController<App extends Application> {
       if (!active || destroyed || Main.overview.dash !== actor) return;
       watchHover();
       if (redisplaying || dragging || !Main.overview.visible || recommendationIds.size === 0) return;
-      schedule();
+      schedule(true);
     };
 
     // GNOME can emit hidden and immediately begin a queued reopening in
     // the same stack. Commit here, before the next transition, not at idle.
     const onHidden = (): void => {
       reconciledThisOpening = false;
-      schedule();
+      schedule(true);
     };
 
     // GNOME 51's normal show path makes the overview group visible before
@@ -606,7 +614,7 @@ export class NativeDashController<App extends Application> {
     // Gesture entry sets Overview.visible earlier, so its begin signal
     // samples while still hidden, before the first progress update.
     const onEntry = (): void => {
-      if (overviewGroup.visible && !Main.overview.visible && !Main.overview.animationInProgress) schedule();
+      if (overviewGroup.visible && !Main.overview.visible && !Main.overview.animationInProgress) schedule(true);
     };
 
     const onSwipeBegin = (): void => {
@@ -618,11 +626,11 @@ export class NativeDashController<App extends Application> {
     const refresh = (): void => {
       if (!active || destroyed) return;
       if (!Main.overview.visible && !Main.overview.animationInProgress) {
-        schedule();
+        schedule(true);
       } else if (committed.length > 0 &&
           (this.source.getRequestedCount() === 0 ||
            this.source.filterAllowed(committed).length !== committed.length)) {
-        schedule();
+        schedule(true);
       }
     };
     const visualRefresh = (): void => markers.update();
@@ -682,7 +690,7 @@ export class NativeDashController<App extends Application> {
           }
         }
       }
-      overviewSignals.push(Main.overview.connect("shown", schedule));
+      overviewSignals.push(Main.overview.connect("shown", () => schedule(true)));
       overviewSignals.push(Main.overview.connect("hidden", onHidden));
       entrySignal = overviewGroup.connect("notify::visible", onEntry);
       if (swipeTracker !== null) {
