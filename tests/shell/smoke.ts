@@ -725,7 +725,7 @@ export async function run() {
             }, 'mapped alpha icon with non-zero hover fixture allocation');
             // Overview redisplay may replace the actor while it is becoming
             // visible, so use the current launcher for ancestry and geometry.
-            const alphaIcon = iconFor(id('alpha'));
+            let alphaIcon = iconFor(id('alpha'));
             const dashActor = nativeDash();
             const insideDash = (candidate: Clutter.Actor | null): boolean => {
                 for (let current = candidate; current !== null; current = current.get_parent()) {
@@ -743,6 +743,11 @@ export async function run() {
             };
             let actualHover = hoverState();
             for (let i = 0; i < 100 && !actualHover.focusInsideDash; i++) {
+                // A native redisplay may replace the launcher during the
+                // focus handoff. Follow the current actor and focus it again.
+                alphaIcon = iconFor(id('alpha'));
+                alphaIcon.set_hover(true);
+                global.stage.set_key_focus(alphaIcon);
                 // Let Mutter settle focus ancestry before taking the guarded snapshot.
                 // oxlint-disable-next-line eslint/no-await-in-loop
                 await Scripting.sleep(20);
