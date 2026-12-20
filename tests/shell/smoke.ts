@@ -789,11 +789,11 @@ export async function run() {
             let allocationChanges = 0;
             const allocationSignal = dashBox.connect('notify::allocation', () => { allocationChanges++; });
             try {
+                // Exercise the extension's queue boundary while keyboard focus
+                // is inside the Dash. Calling the captured native _redisplay
+                // directly bypasses that boundary and lets GNOME remove the
+                // projected launchers underneath its pending label timeout.
                 queueRedisplay().call(nativeDash());
-                const directRedisplay: unknown = Reflect.get(nativeDash(), '_redisplay');
-                if (typeof directRedisplay !== 'function')
-                    throw new Error('native direct redisplay method available');
-                Reflect.apply(directRedisplay, nativeDash(), []);
                 await Scripting.sleep(300);
                 const guardedIds = ids();
                 const {focus} = hoverState();
