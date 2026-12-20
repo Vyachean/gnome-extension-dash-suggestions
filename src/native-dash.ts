@@ -439,11 +439,11 @@ export class NativeDashController<App extends Application> {
       if (box === null) return true;
       const focus = global.stage.get_key_focus();
       if (focus !== null && containsActor(box, focus)) return true;
+      const [pointerX, pointerY] = global.get_pointer();
+      const hovered = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, pointerX, pointerY);
+      if (hovered !== null && containsActor(box, hovered)) return true;
       for (const item of box.get_children()) {
         if (!(item instanceof Dash.DashItemContainer)) continue;
-        const [x, y] = global.get_pointer();
-        const hovered = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
-        if (hovered !== null && containsActor(item, hovered)) return true;
         const icon = iconOf(item);
         if (icon !== null && "_menu" in icon) {
           const menu: unknown = Reflect.get(icon, "_menu");
@@ -522,9 +522,17 @@ export class NativeDashController<App extends Application> {
       const requested = this.source.getRequestedCount();
       const displayed = this.source.getDisplayed();
       const selected = requested === 0 ? [] : this.source.select(requested, displayed, previousIds);
+      const next = this.source.filterAllowed(selected);
+      const sameCountReplacement = next.length === committed.length &&
+        next.some((app, index) => app.get_id() !== committed[index]?.get_id());
+      // GNOME 51's native diff temporarily counts both the incoming actor and
+      // its animating-out predecessor. This can resize Dash at a same-count
+      // replacement. Keep that pending until hidden, where _redisplay destroys
+      // outgoing items synchronously and preserves native geometry.
+      if (sameCountReplacement && (Main.overview.visible || overviewGroup.visible)) return;
       // select() uses rankRecommendations(), which already preserves retained
       // slot indices and fills displaced or newly available slots in place.
-      committed = this.source.filterAllowed(selected);
+      committed = next;
       previousIds = committed.map((app) => app.get_id());
       rankingPending = false;
     };
@@ -536,7 +544,8 @@ export class NativeDashController<App extends Application> {
         idle = 0;
         if (rankingPending) {
           const monitor = global.backend.get_core_idle_monitor();
-          if (Main.overview.animationInProgress || monitor.get_idletime() < RANKING_IDLE_MS || interactionActive() || dragging) {
+          if (Main.overview.animationInProgress || monitor.get_idletime() < RANKING_IDLE_MS ||
+              interactionActive() || dragging) {
             if (interactionActive() && activityWatch === 0) {
               activityWatch = monitor.add_user_active_watch(() => {
                 const watch = activityWatch;

@@ -421,7 +421,15 @@ async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
         await Scripting.sleep(300);
         assert(equalIds(ids(), notificationBaseline), 'notification changed recommendation during focused interaction');
         global.stage.set_key_focus(null);
-        await until(() => ids().includes(appId), 'notification ranking did not commit after idle while visible');
+        await Scripting.sleep(3200);
+        assert(equalIds(ids(), notificationBaseline), 'notification same-count replacement changed visible Dash');
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress,
+            'hide before notification ranking commit');
+        await until(() => ids().includes(appId), 'notification ranking did not commit while hidden');
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress,
+            'show after notification ranking commit');
         settings.set_strv('excluded-apps', [appId]);
         await until(() => !ids().includes(appId), 'exclude notification-only candidate');
         settings.set_strv('excluded-apps', []);
@@ -647,9 +655,16 @@ export async function run() {
                 assert(equalIds(ids(), expected), 'entry changed the committed projection');
                 await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'fresh usage first reopen');
                 assert(equalIds(ids(), expected), 'shown Overview changed the committed projection');
-                assert(usageReads === readsBeforeEntry, 'shown Overview sampled current usage');
+                await Scripting.sleep(3200);
+                assert(equalIds(ids(), expected), 'fresh same-count ranking changed visible slots');
+                Main.overview.hide();
+                await until(() => !Main.overview.visible && !Main.overview.animationInProgress,
+                    'hide before fresh same-count ranking commit');
                 await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
-                    'fresh ranking commits after idle while Overview is visible');
+                    'fresh ranking commits at hidden safe boundary');
+                Main.overview.show();
+                await until(() => Main.overview.visible && !Main.overview.animationInProgress,
+                    'show after fresh ranking commit');
                 usage.get_most_used = normalUsage;
                 await nextOverview(() => equalIds(ids(), expected), 'restore usage freshness fixture');
                 Main.overview.hide();
@@ -743,50 +758,23 @@ export async function run() {
                     'visible redisplay queried ranking before drag guard release');
                 Main.overview.emit('item-drag-end', alphaIcon);
                 dragActive = false;
-                let sawNewMembership = false;
-                for (let frame = 0; frame < 300; frame++) {
-                    // oxlint-disable-next-line eslint/no-await-in-loop
-                    await Scripting.sleep(16);
-                    const sample = {ids: ids(), bounds: visibleBox.get_size()};
-                    renderedSamples.push(sample);
-                    if (equalIds(sample.ids, [pinned, id('alpha'), id('beta'), id('delta')])) {
-                        sawNewMembership = true;
-                        break;
-                    }
-                }
-                assert(sawNewMembership,
-                    `same-count replacement never reached new membership; old=${JSON.stringify(oldIds)}, ` +
-                    `samples=${JSON.stringify(renderedSamples)}, signalSamples=${JSON.stringify(signalStates)}, ` +
-                    `allocationNotifications=${visibleAllocationChanges}`);
-                // Continue sampling after the first new-membership frame to
-                // cover native removal/insertion animations and final layout.
                 for (let frame = 0; frame < 8; frame++) {
                     // oxlint-disable-next-line eslint/no-await-in-loop
                     await Scripting.sleep(16);
                     renderedSamples.push({ids: ids(), bounds: visibleBox.get_size()});
                 }
-                await Scripting.sleep(250);
                 const settledBounds = visibleBox.get_size();
-                const changedFrames = renderedSamples.filter(sample =>
-                    sample.bounds[0] !== visibleBounds[0] || sample.bounds[1] !== visibleBounds[1]);
                 const firstRenderedSample = required(renderedSamples[0], 'missing initial rendered frame sample');
-                assert(equalIds(firstRenderedSample.ids, oldIds) &&
-                    equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
-                    `same-count replacement membership transition mismatch: old=${JSON.stringify(oldIds)}, new=${JSON.stringify(ids())}`);
                 assert(usageReads > readsBeforeGuardRelease,
                     `fresh ranking did not query usage after drag guard release; before=${readsBeforeGuardRelease}, after=${usageReads}`);
+                assert(equalIds(firstRenderedSample.ids, oldIds) && equalIds(ids(), oldIds),
+                    `visible same-count replacement escaped the geometry guard: old=${JSON.stringify(oldIds)}, ` +
+                    `new=${JSON.stringify(ids())}, frames=${JSON.stringify(renderedSamples)}`);
                 assert(settledBounds[0] === visibleBounds[0] && settledBounds[1] === visibleBounds[1],
-                    `same-slot replacement changed settled Dash bounds: before=${JSON.stringify(visibleBounds)}, ` +
-                    `settled=${JSON.stringify(settledBounds)}, frameSamples=${JSON.stringify(renderedSamples)}, ` +
-                    `signalSamples=${JSON.stringify(signalStates)}, allocationNotifications=${visibleAllocationChanges}`);
-                assert(changedFrames.length === 0,
-                    `same-slot replacement changed frame-spaced Dash bounds: before=${JSON.stringify(visibleBounds)}, ` +
-                    `frames=${JSON.stringify(changedFrames)}, settled=${JSON.stringify(settledBounds)}, ` +
-                    `signalSamples=${JSON.stringify(signalStates)}, allocationNotifications=${visibleAllocationChanges}`);
-                assert(signalStates.length > 0,
-                    `same-count replacement produced no child mutation observations; old=${JSON.stringify(oldIds)}, ` +
-                    `new=${JSON.stringify(ids())}, frameSamples=${JSON.stringify(renderedSamples)}, ` +
-                    `allocationNotifications=${visibleAllocationChanges}`);
+                    `deferred visible replacement changed settled Dash bounds: before=${JSON.stringify(visibleBounds)}, ` +
+                    `settled=${JSON.stringify(settledBounds)}, frames=${JSON.stringify(renderedSamples)}`);
+                assert(visibleAllocationChanges === 0,
+                    `deferred visible replacement emitted allocation changes: ${visibleAllocationChanges}`);
             } finally {
                 if (dragActive)
                     Main.overview.emit('item-drag-end', alphaIcon);
@@ -800,6 +788,11 @@ export async function run() {
                 assert(iconEntries().some(entry => entry.id === retainedId && entry.icon === originalActor),
                     `visible rank update recreated retained launcher ${retainedId}`);
             }
+            Main.overview.hide();
+            await until(() => !Main.overview.visible && !Main.overview.animationInProgress,
+                'hide before deferred same-count replacement');
+            await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
+                'same-count replacement commits at the hidden safe boundary');
             usage.get_most_used = normalUsage;
             await nextOverview(() => equalIds(ids(), expected), 'restore normal ranking');
 
