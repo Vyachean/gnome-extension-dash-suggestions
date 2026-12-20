@@ -23,7 +23,7 @@ if [[ "${SCREENSHOT_REUSE_BUILD:-0}" != 1 ]]; then
 fi
 docker build --tag dash-suggestions-shell-test "$repo/tests/shell"
 
-images=(overview.png dash.png context-menu.png preferences-light.png preferences-dark.png)
+images=(overview.png dash-context-menu.png preferences-dash.png preferences-marker.png preferences-privacy.png preferences-exclusions.png)
 for run in a b; do
   mkdir -p "$tmp/run-$run"
   chmod 0777 "$tmp/run-$run"
@@ -43,8 +43,6 @@ done
 for image in "${images[@]}"; do
   python3 "$repo/scripts/validate-screenshot.py" --compare "$tmp/run-a/$image" "$tmp/run-b/$image"
 done
-python3 "$repo/scripts/validate-screenshot.py" --appearance \
-  "$tmp/run-a/preferences-light.png" "$tmp/run-a/preferences-dark.png"
 # Replace reviewed candidates only once both independent sets validate and match.
 mkdir -p "$tmp/approved"
 cp "$tmp/run-a/"*.png "$tmp/approved/"
@@ -53,4 +51,4 @@ for image in "$tmp/approved/"*.png; do
   install -m 0644 "$image" "$output/$(basename "$image")"
 done
 cp "$tmp/run-a.log" "$tmp/run-b.log" "$output/"
-printf 'Captured five rendered GNOME screenshots in %s (two visually stable runs).\n' "$output"
+printf 'Captured six rendered GNOME screenshots in %s (two visually stable runs).\n' "$output"

@@ -43,7 +43,7 @@ async function saveStage(name: string): Promise<void> {
     }
 }
 
-async function saveDash(name: string): Promise<void> {
+async function saveDash(name: string, menuActor: { get_transformed_position(): [number, number]; get_transformed_size(): [number, number] }): Promise<void> {
     const textures = markerEntries().map(({icon}) => actorProperty(icon.icon, 'icon'));
     assert(textures.length === 4, 'Expected four visible screenshot icons');
     const boxes = textures.map(texture => {
@@ -51,10 +51,13 @@ async function saveDash(name: string): Promise<void> {
         const [width, height] = texture.get_transformed_size();
         return {x, y, width, height};
     });
-    const left = Math.floor(Math.min(...boxes.map(box => box.x)) - 12);
-    const top = Math.floor(Math.min(...boxes.map(box => box.y)) - 12);
-    const right = Math.ceil(Math.max(...boxes.map(box => box.x + box.width)) + 12);
-    const bottom = Math.ceil(Math.max(...boxes.map(box => box.y + box.height)) + 12);
+    const [menuX, menuY] = menuActor.get_transformed_position();
+    const [menuWidth, menuHeight] = menuActor.get_transformed_size();
+    const all = [...boxes, {x: menuX, y: menuY, width: menuWidth, height: menuHeight}];
+    const left = Math.floor(Math.min(...all.map(box => box.x)) - 12);
+    const top = Math.floor(Math.min(...all.map(box => box.y)) - 12);
+    const right = Math.ceil(Math.max(...all.map(box => box.x + box.width)) + 12);
+    const bottom = Math.ceil(Math.max(...all.map(box => box.y + box.height)) + 12);
     const bounds = {x: left, y: top, width: right - left, height: bottom - top};
     assert(bounds.width > 100 && bounds.height > 30, 'Dash icon content is not rendered at expected size');
     const file = Gio.File.new_for_path(GLib.build_filenamev([directory, name]));
@@ -148,26 +151,22 @@ export async function run(): Promise<void> {
                 entry.marker?.visible && entry.marker.is_mapped());
         }, 'visible recommendation markers');
         await saveStage('overview.png');
-        await saveDash('dash.png');
         const recommended = required(iconEntries().find(entry => entry.id === ids[1]), 'Missing recommended menu fixture');
         const menu = openMenu(recommended.icon);
         assert(neverRecommendAction(menu).label.text === 'Never recommend', 'Native exclusion menu action missing');
         await Scripting.sleep(300);
-        await saveStage('context-menu.png');
+        await saveDash('dash-context-menu.png', actorProperty(menu, 'actor'));
         menu.close();
         Main.overview.hide();
         desktop.set_string('color-scheme', originalColorScheme);
         await waitFor(() => !Main.overview.visible, 'Overview close');
-        for (const preference of [{scheme: 'default', name: 'preferences-light.png'},
-            {scheme: 'prefer-dark', name: 'preferences-dark.png'}]) {
-            desktop.set_string('color-scheme', preference.scheme);
-            // oxlint-disable-next-line eslint/no-await-in-loop
-            await Scripting.sleep(300);
-            const preferences = Gio.Subprocess.new(['gjs', '-m', '/opt/dash-test/prefs-capture.js', required(ext.dir.get_path(), 'Extension path unavailable'), preference.scheme],
+        for (const [section, image] of [['dash', 'preferences-dash.png'], ['marker', 'preferences-marker.png'],
+            ['privacy', 'preferences-privacy.png'], ['exclusions', 'preferences-exclusions.png']]) {
+            const preferences = Gio.Subprocess.new(['gjs', '-m', '/opt/dash-test/prefs-capture.js', required(ext.dir.get_path(), 'Extension path unavailable'), section],
                 Gio.SubprocessFlags.NONE);
             try {
                 // oxlint-disable-next-line eslint/no-await-in-loop
-                await savePreferences(preference.name);
+                await savePreferences(image);
             } finally {
                 preferences.force_exit();
             }

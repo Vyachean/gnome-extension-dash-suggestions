@@ -67,7 +67,7 @@ def decode(path):
         rows.append(row)
     return width, height, color_type, channels, rows
 
-def compare(first, second, appearance=False):
+def compare(first, second):
     a, b = decode(first), decode(second)
     if a[:2] != b[:2]:
         raise SystemExit(f"{first}, {second}: dimensions differ")
@@ -80,23 +80,18 @@ def compare(first, second, appearance=False):
             pixel_b = row_b[x*b[3]:x*b[3]+min(3, b[3])]
             delta = max(abs(pixel_a[c] - pixel_b[c]) for c in range(min(len(pixel_a), len(pixel_b))))
             total_delta += delta
-            changed += delta > (12 if appearance else 24)
+            changed += delta > 24
     ratio = changed / (width * height)
     mean = total_delta / (width * height)
-    if appearance and (ratio < 0.03 or mean < 5):
-        raise SystemExit(f"{first}, {second}: appearance change too small ({ratio:.1%} pixels, mean delta {mean:.1f})")
-    if not appearance and (ratio > 0.08 or mean > 12):
+    if ratio > 0.08 or mean > 12:
         raise SystemExit(f"{first}, {second}: independent captures differ too much ({ratio:.1%} pixels, mean delta {mean:.1f})")
     print(f"{first}, {second}: visual comparison passed ({ratio:.1%} pixels changed, mean delta {mean:.1f})")
 
 if len(sys.argv) == 4 and sys.argv[1] == "--compare":
     compare(Path(sys.argv[2]), Path(sys.argv[3]))
     raise SystemExit(0)
-if len(sys.argv) == 4 and sys.argv[1] == "--appearance":
-    compare(Path(sys.argv[2]), Path(sys.argv[3]), appearance=True)
-    raise SystemExit(0)
 if len(sys.argv) != 2:
-    raise SystemExit("usage: validate-screenshot.py IMAGE | --compare IMAGE IMAGE | --appearance IMAGE IMAGE")
+    raise SystemExit("usage: validate-screenshot.py IMAGE | --compare IMAGE IMAGE")
 
 path = Path(sys.argv[1])
 width, height, color_type, channels, rows = decode(path)
