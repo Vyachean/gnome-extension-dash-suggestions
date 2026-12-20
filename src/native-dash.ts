@@ -398,7 +398,7 @@ export class NativeDashController<App extends Application> {
           armIdleCommit();
           return;
         }
-        if (!active || destroyed || !rankingPending || Main.overview.animationInProgress) return;
+        if (!active || destroyed || (!rankingPending && !redisplayPending) || Main.overview.animationInProgress) return;
         if (interactionActive() || dragging) {
           if (interactionActive() && activityWatch === 0) {
             activityWatch = coreIdleMonitor.add_user_active_watch(() => {
@@ -483,6 +483,15 @@ export class NativeDashController<App extends Application> {
       if (labelPending()) {
         redisplayPending = true;
         deferForPendingLabel();
+        return;
+      }
+      // Shell's native redisplay can remove or replace a recommendation even
+      // when the ranking itself is unchanged. Keep the whole actor diff out
+      // of an active Dash interaction; the pending work is replayed after the
+      // interaction ends at the same idle-checked boundary as ranking commits.
+      if (interactionActive()) {
+        redisplayPending = true;
+        armIdleCommit();
         return;
       }
       redisplayPending = false;
