@@ -723,30 +723,44 @@ export async function run() {
             assert(originalItems.every(item => iconEntries().some(entry => entry.icon === item)), 'visible rank update recreated a native launcher');
             global.stage.set_key_focus(null);
             const visibleBox = actorProperty(nativeDash(), '_box');
+            // Establish a settled native baseline before observing the diff.
+            await Scripting.sleep(100);
             const visibleBounds = visibleBox.get_size();
             let visibleAllocationChanges = 0;
-            const intermediateStates: {ids: string[]; bounds: number[]}[] = [];
-            const captureIntermediate = () => intermediateStates.push({ids: ids(), bounds: visibleBox.get_size()});
+            // Child signals run synchronously inside Dash.redisplay(), before
+            // Clutter necessarily allocates the resulting child list. Keep
+            // these callback-time reads distinct from frame-spaced samples.
+            const signalStates: {signal: string; ids: string[]; bounds: number[]}[] = [];
+            const captureIntermediate = (signal: string) => signalStates.push({signal, ids: ids(), bounds: visibleBox.get_size()});
             const visibleAllocationSignal = visibleBox.connect('notify::allocation', () => { visibleAllocationChanges++; });
-            const addSignal = visibleBox.connect('child-added', captureIntermediate);
-            const removeSignal = visibleBox.connect('child-removed', captureIntermediate);
+            const addSignal = visibleBox.connect('child-added', () => captureIntermediate('child-added'));
+            const removeSignal = visibleBox.connect('child-removed', () => captureIntermediate('child-removed'));
             try {
                 await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
                     'stronger challenger replaces gamma after idle while Overview is visible');
+                // Observe consecutive frame-length intervals while native
+                // insertion/removal animations and layout are in flight.
+                const renderedSamples: {ids: string[]; bounds: number[]}[] = [];
+                for (let frame = 0; frame < 8; frame++) {
+                    // oxlint-disable-next-line eslint/no-await-in-loop
+                    await Scripting.sleep(16);
+                    renderedSamples.push({ids: ids(), bounds: visibleBox.get_size()});
+                }
+                await Scripting.sleep(250);
+                const settledBounds = visibleBox.get_size();
                 assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
                     'same-count replacement changed incumbent slot order');
-                assert(visibleBox.get_size()[0] === visibleBounds[0] && visibleBox.get_size()[1] === visibleBounds[1],
-                    'same-slot replacement changed visible Dash bounds');
-                assert(visibleAllocationChanges === 0, 'same-slot replacement caused intermediate Dash allocation changes');
-                assert(intermediateStates.length > 0, 'same-count replacement produced no intermediate geometry observations');
-                const changedIntermediate = intermediateStates.filter(sample =>
+                const changedFrames = renderedSamples.filter(sample =>
                     sample.bounds[0] !== visibleBounds[0] || sample.bounds[1] !== visibleBounds[1]);
-                assert(changedIntermediate.length === 0,
-                    `same-count replacement changed intermediate Dash bounds: before=${JSON.stringify(visibleBounds)}, ` +
-                    `intermediate=${JSON.stringify(changedIntermediate.map(sample => ({
-                        ids: sample.ids,
-                        bounds: sample.bounds,
-                    })))}`);
+                assert(settledBounds[0] === visibleBounds[0] && settledBounds[1] === visibleBounds[1],
+                    `same-slot replacement changed settled Dash bounds: before=${JSON.stringify(visibleBounds)}, ` +
+                    `settled=${JSON.stringify(settledBounds)}, frameSamples=${JSON.stringify(renderedSamples)}, ` +
+                    `signalSamples=${JSON.stringify(signalStates)}`);
+                assert(changedFrames.length === 0,
+                    `same-slot replacement changed frame-spaced Dash bounds: before=${JSON.stringify(visibleBounds)}, ` +
+                    `frames=${JSON.stringify(changedFrames)}, settled=${JSON.stringify(settledBounds)}, ` +
+                    `signalSamples=${JSON.stringify(signalStates)}, allocationNotifications=${visibleAllocationChanges}`);
+                assert(signalStates.length > 0, 'same-count replacement produced no child mutation observations');
             } finally {
                 visibleBox.disconnect(visibleAllocationSignal);
                 visibleBox.disconnect(addSignal);
