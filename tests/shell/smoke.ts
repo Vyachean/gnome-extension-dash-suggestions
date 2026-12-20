@@ -683,7 +683,7 @@ export async function run() {
                 return [appAt(0), appAt(4), appAt(1), appAt(2), appAt(3)];
             };
             const beforeRanking = usageReads;
-            const originalItems = iconEntries().map(entry => entry.icon);
+            const originalActors = new Map(iconEntries().map(entry => [entry.id, entry.icon]));
             const dashBox = actorProperty(nativeDash(), '_box');
             const allocationBefore = dashBox.get_size();
             let allocationChanges = 0;
@@ -793,7 +793,12 @@ export async function run() {
                 visibleBox.disconnect(addSignal);
                 visibleBox.disconnect(removeSignal);
             }
-            assert(originalItems.every(item => iconEntries().some(entry => entry.icon === item)), 'visible rank update recreated a native launcher');
+            for (const retainedId of [pinned, id('alpha'), id('beta')]) {
+                const originalActor = required(originalActors.get(retainedId),
+                    `missing original actor for retained launcher ${retainedId}`);
+                assert(iconEntries().some(entry => entry.id === retainedId && entry.icon === originalActor),
+                    `visible rank update recreated retained launcher ${retainedId}`);
+            }
             usage.get_most_used = normalUsage;
             await nextOverview(() => equalIds(ids(), expected), 'restore normal ranking');
 
@@ -828,7 +833,7 @@ export async function run() {
 
             settings.set_strv('excluded-apps', [pinned, id('alpha'), id('alpha')]);
             await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma')]),
-                'explicit exclusion removes suggestion without replacing it while visible');
+                'explicit exclusion removes suggestion after the safe idle commit while visible');
             assert(equalIds(global.settings.get_strv('favorite-apps'), [pinned]), 'exclusion modified favorites');
             await nextOverview(() => equalIds(ids(), [pinned, id('delta'), id('beta'), id('gamma')]),
                 'fill excluded slot while hidden');
@@ -884,7 +889,8 @@ export async function run() {
             currentNeverIcon.set_hover(false);
             await until(() => equalIds(settings.get_strv('excluded-apps'),
                 [pinned, 'preserved-existing.desktop', id('alpha')]), 'persist exclusion without replacing existing entries');
-            await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma')]), 'menu exclusion removes suggestion immediately');
+            await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma')]),
+                'menu exclusion removes suggestion after the safe idle commit');
             assertMarkers([id('beta'), id('gamma')]);
             settings.set_strv('excluded-apps', []); // Preferences can undo the same persisted exclusion.
             await nextOverview(() => equalIds(ids(), expected), 'restore recommendation after preference undo');
