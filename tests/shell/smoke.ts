@@ -713,34 +713,49 @@ export async function run() {
             assert(equalIds(ids(), expected), 'idle time must not commit while a Dash item has keyboard focus');
             global.stage.set_key_focus(null);
             Main.overview.emit('item-drag-begin', alphaIcon);
-            try {
-                await Scripting.sleep(3200);
-                assert(equalIds(ids(), expected), 'idle time must not commit during a Dash drag');
-            } finally {
-                Main.overview.emit('item-drag-end', alphaIcon);
-            }
-            assert(usageReads === beforeRanking, 'visible redisplay queried ranking');
-            assert(originalItems.every(item => iconEntries().some(entry => entry.icon === item)), 'visible rank update recreated a native launcher');
-            global.stage.set_key_focus(null);
             const visibleBox = actorProperty(nativeDash(), '_box');
-            // Establish a settled native baseline before observing the diff.
-            await Scripting.sleep(100);
-            const visibleBounds = visibleBox.get_size();
             let visibleAllocationChanges = 0;
             // Child signals run synchronously inside Dash.redisplay(), before
             // Clutter necessarily allocates the resulting child list. Keep
-            // these callback-time reads distinct from frame-spaced samples.
+            // callback-time reads distinct from frame-spaced samples.
             const signalStates: {signal: string; ids: string[]; bounds: number[]}[] = [];
             const captureIntermediate = (signal: string) => signalStates.push({signal, ids: ids(), bounds: visibleBox.get_size()});
             const visibleAllocationSignal = visibleBox.connect('notify::allocation', () => { visibleAllocationChanges++; });
             const addSignal = visibleBox.connect('child-added', () => captureIntermediate('child-added'));
             const removeSignal = visibleBox.connect('child-removed', () => captureIntermediate('child-removed'));
+            let dragActive = true;
             try {
-                await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
-                    'stronger challenger replaces gamma after idle while Overview is visible');
-                // Observe consecutive frame-length intervals while native
-                // insertion/removal animations and layout are in flight.
+                await Scripting.sleep(3200);
+                assert(equalIds(ids(), expected), 'idle time must not commit during a Dash drag');
+                const oldIds = ids();
+                assert(equalIds(oldIds, expected), 'same-count replacement baseline IDs');
+                // The drag guard holds this settled projection in place while
+                // the observers are connected, so an idle commit cannot race
+                // ahead of the baseline.
+                await Scripting.sleep(100);
+                const visibleBounds = visibleBox.get_size();
                 const renderedSamples: {ids: string[]; bounds: number[]}[] = [];
+                // Start frame sampling with the old projection still guarded.
+                renderedSamples.push({ids: ids(), bounds: visibleBox.get_size()});
+                Main.overview.emit('item-drag-end', alphaIcon);
+                dragActive = false;
+                let sawNewMembership = false;
+                for (let frame = 0; frame < 300; frame++) {
+                    // oxlint-disable-next-line eslint/no-await-in-loop
+                    await Scripting.sleep(16);
+                    const sample = {ids: ids(), bounds: visibleBox.get_size()};
+                    renderedSamples.push(sample);
+                    if (equalIds(sample.ids, [pinned, id('alpha'), id('beta'), id('delta')])) {
+                        sawNewMembership = true;
+                        break;
+                    }
+                }
+                assert(sawNewMembership,
+                    `same-count replacement never reached new membership; old=${JSON.stringify(oldIds)}, ` +
+                    `samples=${JSON.stringify(renderedSamples)}, signalSamples=${JSON.stringify(signalStates)}, ` +
+                    `allocationNotifications=${visibleAllocationChanges}`);
+                // Continue sampling after the first new-membership frame to
+                // cover native removal/insertion animations and final layout.
                 for (let frame = 0; frame < 8; frame++) {
                     // oxlint-disable-next-line eslint/no-await-in-loop
                     await Scripting.sleep(16);
@@ -748,24 +763,32 @@ export async function run() {
                 }
                 await Scripting.sleep(250);
                 const settledBounds = visibleBox.get_size();
-                assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
-                    'same-count replacement changed incumbent slot order');
                 const changedFrames = renderedSamples.filter(sample =>
                     sample.bounds[0] !== visibleBounds[0] || sample.bounds[1] !== visibleBounds[1]);
+                assert(equalIds(renderedSamples[0].ids, oldIds) &&
+                    equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
+                    `same-count replacement membership transition mismatch: old=${JSON.stringify(oldIds)}, new=${JSON.stringify(ids())}`);
                 assert(settledBounds[0] === visibleBounds[0] && settledBounds[1] === visibleBounds[1],
                     `same-slot replacement changed settled Dash bounds: before=${JSON.stringify(visibleBounds)}, ` +
                     `settled=${JSON.stringify(settledBounds)}, frameSamples=${JSON.stringify(renderedSamples)}, ` +
-                    `signalSamples=${JSON.stringify(signalStates)}`);
+                    `signalSamples=${JSON.stringify(signalStates)}, allocationNotifications=${visibleAllocationChanges}`);
                 assert(changedFrames.length === 0,
                     `same-slot replacement changed frame-spaced Dash bounds: before=${JSON.stringify(visibleBounds)}, ` +
                     `frames=${JSON.stringify(changedFrames)}, settled=${JSON.stringify(settledBounds)}, ` +
                     `signalSamples=${JSON.stringify(signalStates)}, allocationNotifications=${visibleAllocationChanges}`);
-                assert(signalStates.length > 0, 'same-count replacement produced no child mutation observations');
+                assert(signalStates.length > 0,
+                    `same-count replacement produced no child mutation observations; old=${JSON.stringify(oldIds)}, ` +
+                    `new=${JSON.stringify(ids())}, frameSamples=${JSON.stringify(renderedSamples)}, ` +
+                    `allocationNotifications=${visibleAllocationChanges}`);
             } finally {
+                if (dragActive)
+                    Main.overview.emit('item-drag-end', alphaIcon);
                 visibleBox.disconnect(visibleAllocationSignal);
                 visibleBox.disconnect(addSignal);
                 visibleBox.disconnect(removeSignal);
             }
+            assert(usageReads === beforeRanking, 'visible redisplay queried ranking');
+            assert(originalItems.every(item => iconEntries().some(entry => entry.icon === item)), 'visible rank update recreated a native launcher');
             usage.get_most_used = normalUsage;
             await nextOverview(() => equalIds(ids(), expected), 'restore normal ranking');
 
