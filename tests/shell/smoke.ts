@@ -636,12 +636,13 @@ export async function run() {
                     usageReads++;
                     return [appAt(0), appAt(4), appAt(1), appAt(2), appAt(3)];
                 };
-                // No queueRedisplay or settings event: the normal entry boundary
-                // must read current usage before the first transition frame.
+                // No queueRedisplay or settings event: keep the prior projection
+                // stable through opening, then reconcile once the Overview is shown.
                 Main.overview.show();
-                assert(usageReads > readsBeforeEntry, 'entry did not sample current usage');
-                assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'entry retained stale ranking');
+                assert(usageReads === readsBeforeEntry, 'opening synchronously sampled current usage');
+                assert(equalIds(ids(), expected), 'opening changed the previous projection');
                 await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'fresh usage first reopen');
+                await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'post-open usage reconciliation');
                 usage.get_most_used = normalUsage;
                 await nextOverview(() => equalIds(ids(), expected), 'restore usage freshness fixture');
                 Main.overview.hide();
