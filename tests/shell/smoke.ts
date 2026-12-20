@@ -30,6 +30,18 @@ async function until(predicate: () => boolean, description: string) {
     throw new Error('Timed out: ' + description + '; current dash: ' + JSON.stringify(ids()));
 }
 
+async function assertRecentGlobalInput(description: string): Promise<void> {
+    const monitor = global.backend.get_core_idle_monitor();
+    for (let i = 0; i < 20; i++) {
+        if (monitor.get_idletime() < 3000)
+            return;
+        // Virtual input delivery may be dispatched on the next Shell turn.
+        // oxlint-disable-next-line eslint/no-await-in-loop
+        await Scripting.sleep(50);
+    }
+    throw new Error(`${description}: virtual pointer did not reset Mutter core idle age (age=${monitor.get_idletime()}ms)`);
+}
+
 
 function equalIds(actual: readonly string[], wanted: readonly string[]) {
     return JSON.stringify(actual) === JSON.stringify(wanted);
@@ -423,6 +435,7 @@ async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
         // separate keyboard interaction while the notification invalidates
         // ranking. Visibility is intentionally irrelevant to this guard.
         notificationInput.notify_absolute_motion(GLib.get_monotonic_time(), 0, 0);
+        await assertRecentGlobalInput('initial notification fixture input');
         global.stage.set_key_focus(notificationGuard);
         const liveNotification = addNotification(live);
         await Scripting.sleep(300);
@@ -433,6 +446,7 @@ async function checkNotifications(settings: Gio.Settings, app: Shell.App) {
         // Renew input before the original deadline to exercise the one-shot
         // idle watch's actual input-age recheck, with no Dash focus or hover.
         notificationInput.notify_absolute_motion(GLib.get_monotonic_time(), 1, 0);
+        await assertRecentGlobalInput('renewed notification fixture input');
         await Scripting.sleep(1800);
         assert(equalIds(ids(), notificationBaseline), 'notification ranking ignored renewed global input activity');
         await until(() => ids().includes(appId), 'notification ranking did not commit after three seconds of global input inactivity');
@@ -667,11 +681,13 @@ export async function run() {
                 const activityPointer = global.stage.context.get_backend().get_default_seat()
                     .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
                 activityPointer.notify_absolute_motion(GLib.get_monotonic_time(), 0, 0);
+                await assertRecentGlobalInput('initial ranking fixture input');
                 await Scripting.sleep(1800);
                 assert(equalIds(ids(), expected), 'fresh ranking committed before three seconds of input inactivity');
                 // Renew real Mutter input activity before the original idle
                 // deadline; the one-shot watch must recheck age and defer.
                 activityPointer.notify_absolute_motion(GLib.get_monotonic_time(), 1, 0);
+                await assertRecentGlobalInput('renewed ranking fixture input');
                 await Scripting.sleep(1800);
                 assert(equalIds(ids(), expected), 'fresh ranking ignored renewed pointer activity');
                 await Scripting.sleep(1500);
