@@ -162,11 +162,12 @@ export async function run(): Promise<void> {
         await waitFor(() => !Main.overview.visible, 'Overview close');
         for (const [section, image] of [['dash', 'preferences-dash.png'], ['marker', 'preferences-marker.png'],
             ['privacy', 'preferences-privacy.png'], ['exclusions', 'preferences-exclusions.png']]) {
-            const preferences = Gio.Subprocess.new(['gjs', '-m', '/opt/dash-test/prefs-capture.js', required(ext.dir.get_path(), 'Extension path unavailable'), section],
+            const extensionPath = required(ext.dir.get_path(), 'Extension path unavailable');
+            const preferences = Gio.Subprocess.new(['gjs', '-m', '/opt/dash-test/prefs-capture.js', extensionPath, required(section, 'Preferences section unavailable')],
                 Gio.SubprocessFlags.NONE);
             try {
                 // oxlint-disable-next-line eslint/no-await-in-loop
-                await savePreferences(image);
+                await savePreferences(required(image, 'Preferences image name unavailable'));
             } finally {
                 preferences.force_exit();
             }

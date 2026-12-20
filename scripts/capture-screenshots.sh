@@ -28,7 +28,8 @@ for run in a b; do
   mkdir -p "$tmp/run-$run"
   chmod 0777 "$tmp/run-$run"
   set -o pipefail
-  docker run --rm --network none \
+  printf 'Starting isolated screenshot capture run %s (six-minute limit per container)\n' "$run"
+  timeout --signal=TERM --kill-after=20s 6m docker run --rm --stop-timeout 15 --network none \
     -e DASH_SCREENSHOT_CAPTURE=1 -e DASH_SCREENSHOT_DIR=/output \
     -v "$repo/dist:/input:ro" \
     -v "$repo/tests/shell:/test-source:ro" \
