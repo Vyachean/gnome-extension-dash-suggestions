@@ -685,14 +685,24 @@ export async function run() {
             assert(equalIds(ids(), expected), 'open menu must not change recommendation slots');
             menu.close();
             menuIcon.set_hover(false);
-            await Scripting.sleep(300);
-            assert(equalIds(ids(), expected), 'ending interaction must not commit visible ranking');
-            assert(usageReads === beforeRanking, 'visible redisplay queried ranking');
+            await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
+                'post-open ranking commits after interaction ends');
+            assert(usageReads > beforeRanking, 'post-open idle commit did not read fresh ranking');
             assert(originalItems.every(item => iconEntries().some(entry => entry.icon === item)), 'visible rank update recreated a native launcher');
-            await nextOverview(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
-                'stronger challenger replaces gamma in its slot');
+            const focusedIcon = iconFor(id('alpha'));
+            global.stage.set_key_focus(focusedIcon);
             usage.get_most_used = normalUsage;
-            await nextOverview(() => equalIds(ids(), expected), 'restore normal ranking');
+            const focusedBefore = iconEntries().map(entry => entry.icon);
+            queueRedisplay().call(nativeDash());
+            await Scripting.sleep(300);
+            assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
+                'focused launcher must defer post-open ranking');
+            assert(iconEntries().some(entry => entry.icon === focusedIcon), 'focused launcher was destroyed');
+            assert(focusedBefore.every(item => iconEntries().some(entry => entry.icon === item)),
+                'focused interaction changed native launcher actors');
+            global.stage.set_key_focus(null);
+            await until(() => equalIds(ids(), expected), 'focused pending ranking commits after focus leaves');
+            usage.get_most_used = normalUsage;
 
             if (cycle === 0) {
                 const workspaceManager = global.workspace_manager;

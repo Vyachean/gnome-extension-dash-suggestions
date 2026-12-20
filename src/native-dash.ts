@@ -65,6 +65,12 @@ function boxOf(actor: DashActor): St.Widget | null {
   return BOX in actor && actor[BOX] instanceof St.Widget ? actor[BOX] : null;
 }
 
+function isWithin(actor: Clutter.Actor | null, parent: Clutter.Actor): boolean {
+  for (let current = actor; current !== null; current = current.get_parent())
+    if (current === parent) return true;
+  return false;
+}
+
 function iconOf(item: Clutter.Actor): NativeIcon | null {
   if (!(item instanceof Dash.DashItemContainer) || !("child" in item) ||
       !(item.child instanceof Dash.DashIcon)) return null;
@@ -400,11 +406,13 @@ export class NativeDashController<App extends Application> {
     const originalRedisplay = dash[REDISPLAY];
     if (typeof originalQueue !== "function" || typeof originalRedisplay !== "function") return;
     const descriptor = Object.getOwnPropertyDescriptor(dash, "_queueRedisplay");
+    const redisplayDescriptor = Object.getOwnPropertyDescriptor(dash, REDISPLAY);
     const favorites = this.source.favorites;
     let unsubscribe: (() => void) | null = null;
     let unsubscribeMarker: (() => void) | null = null;
     let idle = 0;
     const overviewSignals: number[] = [];
+    const interactionSignals: Array<{ actor: GObject.Object; id: number }> = [];
     const overviewGroup = Main.layoutManager.overviewGroup;
     let entrySignal = 0;
     // GNOME 51 owns the swipe tracker; observe its existing begin signal,
@@ -413,6 +421,7 @@ export class NativeDashController<App extends Application> {
     const swipeTracker = tracker instanceof GObject.Object ? tracker : null;
     let swipeSignal = 0;
     let dragging = false;
+    let committing = false;
     let destroySignal = 0;
     let observedBox: St.Widget | null = null;
     let boxSignals: number[] = [];
@@ -438,8 +447,24 @@ export class NativeDashController<App extends Application> {
       }
     };
 
+    const interactionActive = (): boolean => {
+      if (dragging || isWithin(global.stage.get_key_focus(), actor)) return true;
+      const box = boxOf(actor);
+      if (box === null) return false;
+      for (const item of box.get_children()) {
+        const icon = iconOf(item);
+        if (icon === null) continue;
+        const labelTimeout: unknown = Reflect.get(icon, "_labelTimeoutId");
+        if (icon.hover || (typeof labelTimeout === "number" && labelTimeout !== 0)) return true;
+        const menu: unknown = Reflect.get(icon, "_menu");
+        if (typeof menu === "object" && menu !== null && "isOpen" in menu && menu.isOpen === true) return true;
+      }
+      return false;
+    };
+
     const redisplay = (): void => {
       if (!active || destroyed || Main.overview.dash !== actor) return;
+      if (!committing && interactionActive()) { schedule(); return; }
       const hidden = !Main.overview.visible && !Main.overview.animationInProgress;
       const requested = this.source.getRequestedCount();
       const displayed = this.source.getDisplayed();
@@ -456,7 +481,8 @@ export class NativeDashController<App extends Application> {
         committed = [];
         previousIds = [];
         initialized = true;
-      } else if (!dragging && (hidden || bootstrap)) {
+      } else if (!dragging && (hidden || bootstrap ||
+          (Main.overview.visible && !Main.overview.animationInProgress && !interactionActive()))) {
         const count = availableCount(actor, displayed.size, requested);
         committed = count === 0 ? [] : this.source.select(count, displayed, previousIds);
         previousIds = committed.map((app) => app.get_id());
@@ -522,9 +548,33 @@ export class NativeDashController<App extends Application> {
       if (idle !== 0) return;
       idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
         idle = 0;
+        if (interactionActive()) return GLib.SOURCE_REMOVE;
+        committing = true;
         reconcile();
+        committing = false;
         return GLib.SOURCE_REMOVE;
       });
+    };
+
+    const wrappedRedisplay = (): void => {
+      if (!committing && interactionActive()) { schedule(); return; }
+      committing = true;
+      try { reconcile(); } finally { committing = false; }
+    };
+
+    const interactionChanged = (): void => { if (!interactionActive()) schedule(); };
+    const watchHover = (): void => {
+      const currentBox = boxOf(actor);
+      if (currentBox === null) return;
+      for (const item of currentBox.get_children()) {
+        const icon = iconOf(item);
+        if (icon !== null && !interactionSignals.some(({ actor: watched }) => watched === icon)) {
+          const signal = connectSignal(icon, "notify::hover", interactionChanged);
+          if (signal !== null) interactionSignals.push({ actor: icon, id: signal });
+          const menuSignal = connectSignal(icon, "menu-state-changed", interactionChanged);
+          if (menuSignal !== null) interactionSignals.push({ actor: icon, id: menuSignal });
+        }
+      }
     };
 
     // A native deferred-work callback captured before this controller was
@@ -533,19 +583,15 @@ export class NativeDashController<App extends Application> {
     // once the native operation has completed. Internal redisplays are guarded
     // so this cannot recursively queue itself.
     const onNativeBoxMutation = (): void => {
-      if (!active || destroyed || redisplaying || dragging ||
-          Main.overview.dash !== actor || !Main.overview.visible ||
-          recommendationIds.size === 0) return;
+      if (!active || destroyed || Main.overview.dash !== actor) return;
+      watchHover();
+      if (redisplaying || dragging || !Main.overview.visible || recommendationIds.size === 0) return;
       schedule();
     };
 
     // GNOME can emit hidden and immediately begin a queued reopening in
     // the same stack. Commit here, before the next transition, not at idle.
-    const onHidden = (): void => {
-      if (!active || destroyed) return;
-      cancel();
-      reconcile();
-    };
+    const onHidden = (): void => { schedule(); };
 
     // GNOME 51's normal show path makes the overview group visible before
     // setting Overview.visible/animationInProgress and starting animation.
@@ -554,7 +600,7 @@ export class NativeDashController<App extends Application> {
     // Gesture entry sets Overview.visible earlier, so its begin signal
     // samples while still hidden, before the first progress update.
     const onEntry = (): void => {
-      if (overviewGroup.visible && !Main.overview.visible && !Main.overview.animationInProgress) onHidden();
+      if (overviewGroup.visible && !Main.overview.visible && !Main.overview.animationInProgress) schedule();
     };
 
     const onSwipeBegin = (): void => {
@@ -565,7 +611,8 @@ export class NativeDashController<App extends Application> {
     // set is visible. Only mandatory eligibility removals bypass that freeze.
     const refresh = (): void => {
       if (!active || destroyed) return;
-      if (!Main.overview.visible && !Main.overview.animationInProgress) {
+      if ((!Main.overview.visible && !Main.overview.animationInProgress) ||
+          (Main.overview.visible && !Main.overview.animationInProgress && !interactionActive())) {
         schedule();
       } else if (committed.length > 0 &&
           (this.source.getRequestedCount() === 0 ||
@@ -585,6 +632,8 @@ export class NativeDashController<App extends Application> {
       active = false;
       cancel();
       for (const signal of overviewSignals) Main.overview.disconnect(signal);
+      for (const { actor: signalActor, id } of interactionSignals)
+        if (GObject.signal_handler_is_connected(signalActor, id)) signalActor.disconnect(id);
       if (observedBox !== null) for (const signal of boxSignals) {
         if (GObject.signal_handler_is_connected(observedBox, signal)) observedBox.disconnect(signal);
       }
@@ -605,10 +654,15 @@ export class NativeDashController<App extends Application> {
           }
           originalQueue.call(dash);
         }
+        if (dash[REDISPLAY] === wrappedRedisplay) {
+          if (redisplayDescriptor === undefined) Reflect.deleteProperty(dash, REDISPLAY);
+          else Object.defineProperty(dash, REDISPLAY, redisplayDescriptor);
+        }
       }
     };
     try {
       dash[QUEUE_REDISPLAY] = schedule;
+      dash[REDISPLAY] = wrappedRedisplay;
       const box = boxOf(actor);
       if (box !== null) {
         observedBox = box;
@@ -641,6 +695,9 @@ export class NativeDashController<App extends Application> {
       overviewSignals.push(Main.overview.connect("window-drag-begin", dragBegin));
       overviewSignals.push(Main.overview.connect("window-drag-end", dragEnd));
       overviewSignals.push(Main.overview.connect("window-drag-cancelled", dragEnd));
+      watchHover();
+      const keyFocusSignal = connectSignal(global.stage, "notify::key-focus", interactionChanged);
+      if (keyFocusSignal !== null) interactionSignals.push({ actor: global.stage, id: keyFocusSignal });
       unsubscribe = this.source.subscribe(refresh);
       unsubscribeMarker = this.source.subscribeMarker(visualRefresh);
       destroySignal = actor.connect("destroy", () => {
