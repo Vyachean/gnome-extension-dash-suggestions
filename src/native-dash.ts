@@ -572,8 +572,9 @@ export class NativeDashController<App extends Application> {
 
     const wrappedRedisplay = (): void => {
       if (!committing && interactionActive()) { schedule(); return; }
+      const trulyHidden = !Main.overview.visible && !Main.overview.animationInProgress && !overviewGroup.visible;
       committing = true;
-      try { reconcile(false); } finally { committing = false; }
+      try { reconcile(trulyHidden); } finally { committing = false; }
     };
 
     const interactionChanged = (): void => { if (!interactionActive()) schedule(); };
