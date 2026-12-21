@@ -276,17 +276,99 @@ export async function run() {
             horizontalPadding: theme.get_horizontal_padding(), resultingBudget: shrinkBudget,
         }));
         assert(shrinkWidth > 0 && shrinkBudget < 3, 'could not select a width below the current recommendation budget');
+        const originalSetMaxSize = dash.setMaxSize.bind(dash);
+        const originalSetMaxSizeDescriptor = Object.getOwnPropertyDescriptor(dash, 'setMaxSize');
+        let maxSizeRestored = false;
+        const restoreMaxSize = () => {
+            if (maxSizeRestored) return;
+            if (originalSetMaxSizeDescriptor === undefined)
+                Reflect.deleteProperty(dash, 'setMaxSize');
+            else
+                Object.defineProperty(dash, 'setMaxSize', originalSetMaxSizeDescriptor);
+            originalSetMaxSize(originalMaxWidth, Reflect.get(dash, '_maxHeight'));
+            maxSizeRestored = true;
+        };
         try {
-            assert(Reflect.set(dash, '_maxWidth', shrinkWidth),
-                'could not reduce native Dash allocation');
-            queueRedisplay().call(dash);
-            await until(() => ids().length < threeIds.length, 'native capacity shrink did not evict visible recommendations');
+            dash.setMaxSize = function (_width, height) {
+                originalSetMaxSize(shrinkWidth, height);
+            };
+            dash.setMaxSize(shrinkWidth, Reflect.get(dash, '_maxHeight'));
+            const nativeQueue = queueRedisplay();
+            const box = actorProperty(dash, '_box');
+            const queuedAt = Date.now();
+            const childEvents: Array<{event: string; id: string | null; offsetMs: number}> = [];
+            const itemIds = new Map(iconEntries().map(({id, icon}) => [actorId(icon.get_parent()), id]));
+            const childAdded = box.connect('child-added', (_box: unknown, child: unknown) => {
+                childEvents.push({event: 'child-added', id: itemIds.get(actorId(child)) ?? null,
+                    offsetMs: Date.now() - queuedAt});
+            });
+            const childRemoved = box.connect('child-removed', (_box: unknown, child: unknown) => {
+                childEvents.push({event: 'child-removed', id: itemIds.get(actorId(child)) ?? null,
+                    offsetMs: Date.now() - queuedAt});
+            });
+            const snapshot = () => ({
+                dashIds: ids(),
+                icons: iconEntries().map(({id, icon}) => {
+                    const labelTimeoutId: unknown = Reflect.get(icon, '_labelTimeoutId');
+                    return {
+                    id,
+                    labelTimeoutId,
+                    menuIsOpen: (() => {
+                        const menu: unknown = Reflect.get(icon, '_menu');
+                        return typeof menu === 'object' && menu !== null && 'isOpen' in menu
+                            ? menu.isOpen : null;
+                    })(),
+                    };
+                }),
+                maxWidth: Reflect.get(dash, '_maxWidth'),
+            });
+            nativeQueue.call(dash);
+            const queueMatchesNative = Reflect.get(dash, '_queueRedisplay') === nativeQueue;
+            const snapshots: Array<{afterMs: number; state: ReturnType<typeof snapshot>}> = [];
+            const snapshotAfter = async (delay: number) => {
+                await Scripting.sleep(delay);
+                const state = snapshot();
+                snapshots.push({afterMs: Date.now() - queuedAt, state});
+                print('DASH_SUGGESTIONS_GEOMETRY_SHRINK_STEP ' + JSON.stringify(
+                    snapshots[snapshots.length - 1]));
+            };
+            await snapshotAfter(50);
+            await snapshotAfter(50);
+            await snapshotAfter(50);
+            await until(() => ids().length < threeIds.length, 'native capacity shrink did not evict visible recommendations', () => {
+                const focus = global.stage.get_key_focus();
+                const hovered = iconEntries().find(({icon}) => icon.hover);
+                print('DASH_SUGGESTIONS_GEOMETRY_TIMEOUT ' + JSON.stringify({
+                    overviewVisible: Main.overview.visible,
+                    animationInProgress: Main.overview.animationInProgress,
+                    overviewGroupVisible: Main.layoutManager.overviewGroup.visible,
+                    keyFocus: focus === null ? null : {
+                        name: focus.name,
+                        type: focus.constructor?.name,
+                        inDash: (() => {
+                            for (let current: Clutter.Actor | null = focus;
+                                current !== null; current = current.get_parent())
+                                if (current === nativeDash()) return true;
+                            return false;
+                        })(),
+                    },
+                    hoveredIcon: hovered?.id ?? null,
+                    dashIds: ids(),
+                    maxWidth: Reflect.get(dash, '_maxWidth'),
+                    queueMatchesNative,
+                    icons: snapshot().icons,
+                    snapshots,
+                    childEvents,
+                }));
+            });
+            box.disconnect(childAdded);
+            box.disconnect(childRemoved);
             const shrunkIds = ids();
             assert(shrunkIds.length >= pinned.length && pinned.every((id, i) => shrunkIds[i] === id),
                 'capacity shrink displaced native favorites');
             assert(JSON.stringify(shrunkIds) === JSON.stringify(threeIds.filter(id => shrunkIds.includes(id))),
                 'capacity shrink changed the order of retained IDs');
-            assert(Reflect.set(dash, '_maxWidth', originalMaxWidth), 'could not restore native Dash allocation');
+            restoreMaxSize();
             queueRedisplay().call(dash);
             await until(() => ids().length >= threeIds.length, 'native capacity growth did not restore baseline capacity');
             const grownVisibleIds = ids();
@@ -296,7 +378,7 @@ export async function run() {
                 full: threeIds, shrunk: shrunkIds, grownVisible: grownVisibleIds,
             }));
         } finally {
-            Reflect.set(dash, '_maxWidth', originalMaxWidth);
+            restoreMaxSize();
             queueRedisplay().call(dash);
         }
         const markerTargets = markerEntries().filter(entry => entry.marker !== undefined && threeIds.includes(entry.id));
