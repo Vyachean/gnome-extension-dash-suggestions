@@ -233,11 +233,14 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
               try {
                 const store = new NotificationTitleKeyStore();
                 titleKeyStore = store;
-                let pending: readonly import("./notification-context.js").NotificationTitleContext[] | null = null;
+                type QueuedTitleContext = import("./notification-context.js").NotificationTitleContext & { readonly timeline: number };
+                let pending: readonly QueuedTitleContext[] | null = null;
                 let running = false;
                 const epoch = titleLifetime;
                 titleObserver = startTitleObserver(titleAffinityAllowed, (contexts: readonly NotificationTitleContext[]) => {
-                  pending = contexts;
+                  notificationAffinity.reconcile(Date.now());
+                  const timeline = notificationAffinity.timelineIdentity();
+                  pending = contexts.map((context) => ({ ...context, timeline }));
                   titleObservation += 1;
                   if (running) return;
                   running = true;
@@ -256,7 +259,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
                           const titleKey = await store.digest(context.getTitle, () => authorized(revision), () => notificationAffinity.clear());
                           if (!authorized(revision)) break;
                           if (titleKey === null) continue;
-                          if (context.arrival) notificationAffinity.arrive({ senderAppId: context.senderAppId, titleKey, time: context.time });
+                          if (context.arrival) notificationAffinity.arrive({ senderAppId: context.senderAppId, titleKey, time: context.time }, context.timeline);
                           next.push({ senderAppId: context.senderAppId, titleKey });
                         }
                         if (authorized(revision)) { titleContexts = next; refresh(); }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 // Pure, bounded notification-to-activation evidence. Callers provide opaque title keys.
-import { AFFINITY_LIMIT, HISTORY_HALF_LIFE_MS, HISTORY_ID_LIMIT, HISTORY_TTL_MS } from "./history.js";
+import { AFFINITY_LIMIT, HISTORY_HALF_LIFE_MS, HISTORY_ID_LIMIT, HISTORY_ROLLBACK_LIMIT_MS, HISTORY_TTL_MS } from "./history.js";
 
 const ASSOCIATION_WINDOW_MS = 30_000;
 const BURST_WINDOW_MS = 2_000;
@@ -51,24 +51,33 @@ export class NotificationAffinityModel {
   private pending: Pending[] = [];
   private recentArrivals: Pending[] = [];
   private latestTime = 0;
+  private latestQualifiedActivationTime: number | null = null;
+  private timeline = 0;
 
-  arrive(arrival: NotificationArrival): boolean {
+  /** Identity to capture before asynchronous title processing. */
+  timelineIdentity(): number { return this.timeline; }
+
+  /** Reconcile a trusted live clock sample before asynchronous work is queued. */
+  reconcile(now: number): boolean { return this.liveSample(now); }
+
+  arrive(arrival: NotificationArrival, timeline = this.timeline): boolean {
     if (!validId(arrival.senderAppId) || !validId(arrival.titleKey) || !validTime(arrival.time) ||
-        !this.advance(arrival.time)) return false;
-    this.prune(arrival.time);
+        timeline !== this.timeline || (this.latestQualifiedActivationTime !== null &&
+          arrival.time < this.latestQualifiedActivationTime)) return false;
     const duplicate = this.pending.some((item) => item.senderAppId === arrival.senderAppId &&
       item.titleKey === arrival.titleKey && item.time === arrival.time);
     if (!duplicate) {
       this.pending.push({ ...arrival });
       this.recentArrivals.push({ ...arrival });
     }
-    this.pending = this.pending.filter((item) => arrival.time - item.time <= ASSOCIATION_WINDOW_MS).slice(-PENDING_LIMIT);
-    this.recentArrivals = this.recentArrivals.filter((item) => arrival.time - item.time <= BURST_WINDOW_MS).slice(-PENDING_LIMIT);
+    this.pending = this.pending.filter((item) => item.time > arrival.time || arrival.time - item.time <= ASSOCIATION_WINDOW_MS).slice(-PENDING_LIMIT);
+    this.recentArrivals = this.recentArrivals.filter((item) => item.time > arrival.time || arrival.time - item.time <= BURST_WINDOW_MS).slice(-PENDING_LIMIT);
     return !duplicate;
   }
 
   activate(activation: QualifiedActivation): boolean {
-    if (!validId(activation.appId) || !validTime(activation.time) || !this.advance(activation.time)) return false;
+    if (!validId(activation.appId) || !this.liveSample(activation.time)) return false;
+    this.latestQualifiedActivationTime = activation.time;
     this.prune(activation.time);
     const eligible = this.pending.filter((item) => item.time <= activation.time &&
       activation.time - item.time <= ASSOCIATION_WINDOW_MS);
@@ -101,7 +110,7 @@ export class NotificationAffinityModel {
   /** Returns target boosts in the [0, 1] range for one exact opaque context. */
   scores(senderAppId: string, titleKey: string, now: number): ReadonlyMap<string, number> {
     const result = new Map<string, number>();
-    if (!validId(senderAppId) || !validId(titleKey) || !validTime(now) || !this.advance(now)) return result;
+    if (!validId(senderAppId) || !validId(titleKey) || !this.liveSample(now)) return result;
     this.prune(now);
     for (const association of this.associations.get(contextKey(senderAppId, titleKey)) ?? []) {
       const value = association.count * decay(now - association.lastUsedAt);
@@ -116,10 +125,12 @@ export class NotificationAffinityModel {
     this.pending = [];
     this.recentArrivals = [];
     this.latestTime = 0;
+    this.latestQualifiedActivationTime = null;
+    this.timeline++;
   }
 
   export(now: number): readonly (readonly [string, string, string, number, number])[] {
-    if (!validTime(now) || !this.advance(now)) return [];
+    if (!this.liveSample(now)) return [];
     this.prune(now);
     return [...this.associations.values()].flat().map((item) =>
       [item.senderAppId, item.titleKey, item.targetAppId, item.count, item.lastUsedAt] as const);
@@ -145,8 +156,28 @@ export class NotificationAffinityModel {
     this.latestTime = now;
   }
 
-  private advance(now: number): boolean {
-    if (now < this.latestTime) return false;
+  private liveSample(now: number): boolean {
+    if (!validTime(now)) return false;
+    if (now < this.latestTime) {
+      const shift = this.latestTime - now;
+      this.prune(this.latestTime);
+      this.pending = [];
+      this.recentArrivals = [];
+      this.latestQualifiedActivationTime = null;
+      this.timeline++;
+      for (const [key, targets] of this.associations) {
+        const kept = targets.flatMap((item) => {
+          if (item.lastUsedAt > this.latestTime) return [];
+          if (shift <= HISTORY_ROLLBACK_LIMIT_MS) {
+            const shifted = item.lastUsedAt - shift;
+            return Number.isSafeInteger(shifted) && shifted >= 0 && shifted <= now ? [{ ...item, lastUsedAt: shifted }] : [];
+          }
+          return item.lastUsedAt <= now ? [{ ...item }] : [];
+        });
+        if (kept.length === 0) this.associations.delete(key);
+        else this.associations.set(key, kept);
+      }
+    }
     this.latestTime = now;
     return true;
   }

@@ -6,7 +6,7 @@ import { NotificationAffinityModel } from "../build/notification-affinity.js";
 import { rankRecommendations } from "../build/recommendations.js";
 import { readTitleKey } from "../build/notification-title.js";
 import { encodeHistory, decodeHistory } from "../build/history-format.js";
-import { UsageModel } from "../build/history.js";
+import { HISTORY_ROLLBACK_LIMIT_MS, UsageModel } from "../build/history.js";
 
 const now = 100 * 86400000;
 const context = { senderAppId: "mail", titleKey: "opaque-title-key" };
@@ -80,13 +80,124 @@ void test("without notifications ranking exactly matches baseline; different tit
   assert.deepEqual(rank(), ["other", "target"]);
 });
 
-void test("clear resets associations and backwards timestamps are rejected", () => {
+void test("clear resets associations; event timestamps and activation boundaries have distinct policies", () => {
   const model = new NotificationAffinityModel();
   record(model, "target", now - 10000);
   record(model, "target", now - 5000);
-  assert.equal(model.arrive({ ...context, time: now - 20000 }), false);
+  // A real score advances trusted time, but it is not an activation boundary.
+  const scored = new NotificationAffinityModel();
+  scored.scores("mail", context.titleKey, now);
+  assert.equal(scored.arrive({ ...context, time: now - 20000 }), true);
+  assert.equal(scored.activate({ appId: "target", time: now + 1000 }), false);
+  assert.equal(scored.arrive({ ...context, time: now }), false);
   model.clear();
   assert.equal(model.scores("mail", context.titleKey, now).size, 0);
+  assert.equal(model.arrive({ ...context, time: now - 20000 }), true);
+});
+
+void test("only live samples initiate rollback; obsolete and pending arrivals cannot cross a discontinuity", () => {
+  const model = new NotificationAffinityModel();
+  const base = now;
+  model.arrive({ ...context, time: base });
+  const identity = model.timelineIdentity();
+  // The delayed event carries its old event time, but that is not a clock sample.
+  assert.equal(model.activate({ appId: "target", time: base + 1000 }), true);
+  assert.equal(model.arrive({ ...context, time: base + 500 }, identity), false);
+  assert.equal(model.activate({ appId: "target", time: base + 2000 }), false);
+
+  model.arrive({ ...context, time: base + 5000 });
+  const obsolete = model.timelineIdentity();
+  assert.equal(model.scores("mail", context.titleKey, base - 60_000).size, 0);
+  assert.equal(model.arrive({ ...context, time: base - 1000 }, obsolete), false);
+  assert.equal(model.activate({ appId: "target", time: base - 50_000 }), false);
+  assert.equal(model.arrive({ ...context, time: base - 49_000 }), true);
+  assert.equal(model.activate({ appId: "target", time: base - 48_000 }), true);
+  assert.equal(model.arrive({ ...context, time: base - 47_000 }), true);
+  assert.equal(model.activate({ appId: "target", time: base - 46_000 }), true);
+  assert.ok((model.scores("mail", context.titleKey, base - 45_000).get("target") ?? 0) > 0);
+  const priorEpoch = model.timelineIdentity();
+  assert.equal(model.reconcile(base - 120_000), true);
+  assert.notEqual(model.timelineIdentity(), priorEpoch);
+  assert.equal(model.arrive({ ...context, time: base - 46_000 }, priorEpoch), false);
+  const currentEpoch = model.timelineIdentity();
+  assert.equal(model.reconcile(base - 180_000), true);
+  assert.notEqual(model.timelineIdentity(), currentEpoch);
+  assert.equal(model.arrive({ ...context, time: base - 119_000 }, currentEpoch), false);
+});
+
+void test("an activation consumes the arrival window even when delayed work has not arrived", () => {
+  const model = new NotificationAffinityModel();
+  const base = now;
+  model.reconcile(base);
+  const captured = model.timelineIdentity();
+  assert.equal(model.activate({ appId: "target", time: base + 500 }), false);
+  assert.equal(model.arrive({ ...context, time: base }, captured), false);
+  assert.equal(model.activate({ appId: "target", time: base + 1000 }), false);
+  assert.equal(model.scores("mail", context.titleKey, base + 1000).size, 0);
+});
+
+void test("receipt reconciles rollback before capturing the first post-jump arrival", () => {
+  const model = new NotificationAffinityModel();
+  const base = now;
+  model.reconcile(base);
+  const preJump = model.timelineIdentity();
+  assert.equal(model.arrive({ ...context, time: base - 60_000 }, preJump), true);
+  // The first post-correction activity is receipt itself; no score/export precedes it.
+  assert.equal(model.reconcile(base - 60_000), true);
+  const postJump = model.timelineIdentity();
+  assert.notEqual(postJump, preJump);
+  assert.equal(model.arrive({ ...context, time: base - 60_000 }, postJump), true);
+  assert.equal(model.activate({ appId: "target", time: base - 59_000 }), true);
+});
+
+void test("a later score does not invalidate a captured arrival still awaiting title work", () => {
+  const model = new NotificationAffinityModel();
+  model.reconcile(now);
+  const captured = model.timelineIdentity();
+  assert.equal(model.scores("mail", context.titleKey, now + 1000).size, 0);
+  assert.equal(model.arrive({ ...context, time: now }, captured), true);
+  assert.equal(model.activate({ appId: "target", time: now + 2000 }), true);
+});
+
+void test("a large rollback discards corrected-future rows during reconcile", () => {
+  const model = new NotificationAffinityModel();
+  const base = now;
+  model.restore([
+    ["mail", "eligible", "target", 2, base - 2 * HISTORY_ROLLBACK_LIMIT_MS - 1000],
+    ["mail", "future", "target", 2, base - HISTORY_ROLLBACK_LIMIT_MS],
+  ], base);
+  const corrected = base - 2 * HISTORY_ROLLBACK_LIMIT_MS;
+  model.reconcile(corrected);
+  // Move forward past the discarded row without observing at the corrected time.
+  model.reconcile(base - HISTORY_ROLLBACK_LIMIT_MS);
+  assert.deepEqual(model.export(base - HISTORY_ROLLBACK_LIMIT_MS), [["mail", "eligible", "target", 2, corrected - 1000]]);
+  assert.equal(model.scores("mail", "future", base - HISTORY_ROLLBACK_LIMIT_MS).size, 0);
+});
+
+void test("title affinity TTL expires without revival and does not affect ordinary history", () => {
+  const model = new NotificationAffinityModel();
+  record(model, "target", now - 10_000);
+  record(model, "target", now - 5_000);
+  const usage = new UsageModel();
+  usage.record("ordinary", now, { weekday: 1, hour: 12 });
+  assert.equal(model.export(now + 366 * 86400000).length, 0);
+  assert.equal(model.scores("mail", context.titleKey, now + 366 * 86400000).size, 0);
+  assert.equal(usage.snapshot(now + 86400000, { weekday: 1, hour: 12 }).has("ordinary"), true);
+  assert.equal(model.reconcile(now), true);
+  assert.equal(model.scores("mail", context.titleKey, now + 366 * 86400000).size, 0);
+});
+
+void test("bounded rollback shifts title rows together and preserves score age", () => {
+  const model = new NotificationAffinityModel();
+  record(model, "target", now - 10_000);
+  record(model, "target", now - 5_000);
+  const before = model.scores("mail", context.titleKey, now).get("target");
+  const correction = 60_000;
+  const after = model.scores("mail", context.titleKey, now - correction).get("target");
+  assert.equal(after, before);
+  const restored = new NotificationAffinityModel();
+  restored.restore(model.export(now - correction), now - correction);
+  assert.equal(restored.scores("mail", context.titleKey, now - correction).get("target"), after);
 });
 
 void test("title getter is never evaluated while title affinity is off", () => {
