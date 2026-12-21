@@ -661,6 +661,24 @@ export async function run() {
                 await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'post-open usage reconciliation');
                 usage.get_most_used = normalUsage;
                 await nextOverview(() => equalIds(ids(), expected), 'restore usage freshness fixture');
+
+                // Queue a reopen before the hide transition settles. Shell must
+                // keep the committed projection until the reopened Overview is shown.
+                const beforeQueuedReopen = usageReads;
+                usage.get_most_used = () => {
+                    usageReads++;
+                    return [appAt(0), appAt(4), appAt(1), appAt(2), appAt(3)];
+                };
+                Main.overview.hide();
+                Main.overview.show();
+                assert(usageReads === beforeQueuedReopen, 'queued reopen synchronously sampled current usage');
+                assert(equalIds(ids(), expected), 'queued reopen changed the committed projection');
+                await until(() => Main.overview.visible && !Main.overview.animationInProgress,
+                    'queued reopen shown');
+                await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
+                    'queued reopen reconciliation');
+                usage.get_most_used = normalUsage;
+                await nextOverview(() => equalIds(ids(), expected), 'restore queued reopen fixture');
                 Main.overview.hide();
                 await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'hidden gesture fixture');
                 const beforeGesture = usageReads;
