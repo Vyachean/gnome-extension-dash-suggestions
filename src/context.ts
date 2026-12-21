@@ -200,12 +200,13 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
       };
       try {
         const collector = observeFocus((id, now, time) => {
-          if (!canLearn() || !session.record(id, now, { ...time, runningApps: runningApps() })) return;
+          if (!alive || !canLearn() || !session.record(id, now, { ...time, runningApps: runningApps() })) return;
           // Ranking invalidation is independent of persistence throttling.
           refresh();
           if (saveTimer !== 0) return;
           // Coalesce activations into one write, at most once per 30 seconds.
           saveTimer = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 30, () => {
+            if (!alive) return GLib.SOURCE_REMOVE;
             saveTimer = 0;
             if (learningAllowed()) session.flush().catch(report);
             return GLib.SOURCE_REMOVE;
@@ -223,6 +224,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
             session.markDirty();
             refresh();
             if (saveTimer === 0) saveTimer = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 30, () => {
+              if (!alive) return GLib.SOURCE_REMOVE;
               saveTimer = 0;
               if (learningAllowed()) session.flush().catch(report);
               return GLib.SOURCE_REMOVE;
@@ -235,7 +237,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
           if (!alive) return;
           if (notificationAllowed()) {
             if (notifications === null) {
-              try { notifications = startNotifications(refresh); }
+              try { notifications = startNotifications(() => { if (alive) refresh(); }); }
               catch (error) { logError(error, "Dash Suggestions notification context unavailable"); }
             }
           } else {
@@ -361,31 +363,37 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
           refresh();
         };
         const invalidate = (): void => {
+          if (!alive) return;
           const next = (generation() + 1) % 4294967296;
           // The generation change also invalidates any file left by a crash.
           if (!settings.set_uint("history-reset-generation", next)) clear();
         };
         const changedPolicy = (): void => {
+          if (!alive) return;
           if (!learningAllowed()) invalidate();
           else restore();
         };
         const count = settings.connect("changed::recommendation-count", () => {
+          if (!alive) return;
           reconcileNotifications();
           if (!canLearn()) session.forgetPrevious();
           reconcile();
         });
         disconnects.push(() => settings.disconnect(count));
         const usage = privacy.connect("changed::remember-app-usage", () => {
+          if (!alive) return;
           reconcileNotifications();
           changedPolicy();
         });
         disconnects.push(() => privacy.disconnect(usage));
         const notification = settings.connect("changed::use-notifications", () => {
+          if (!alive) return;
           reconcileNotifications();
           refresh();
         });
         disconnects.push(() => settings.disconnect(notification));
         const titleAffinity = settings.connect("changed::use-notification-affinity", () => {
+          if (!alive) return;
           reconcileNotifications();
           refresh();
         });
@@ -415,6 +423,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
         const exclusions = settings.connect("changed::excluded-apps", () => { if (alive) refresh(); });
         disconnects.push(() => settings.disconnect(exclusions));
         const learning = settings.connect("changed::learn-usage", () => {
+          if (!alive) return;
           reconcileNotifications();
           changedPolicy();
         });

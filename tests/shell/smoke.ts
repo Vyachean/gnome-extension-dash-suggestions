@@ -39,6 +39,14 @@ function equalIds(actual: readonly string[], wanted: readonly string[]) {
     return JSON.stringify(actual) === JSON.stringify(wanted);
 }
 
+function isLearningSignal(signal: unknown): boolean {
+    return signal === 'changed::learn-usage';
+}
+
+function isCallback(value: unknown): value is (...args: unknown[]) => unknown {
+    return typeof value === 'function';
+}
+
 async function nextOverview(predicate: () => boolean, description: string): Promise<void> {
     await commitOverview(predicate, description, until);
 }
@@ -812,12 +820,21 @@ export async function run() {
     let ordinaryDisposals = 0;
     let titleDisposals = 0;
     let staleRefreshes = 0;
+    let retainedLearningCallback: unknown;
+    const settingsConnectDescriptor = Object.getOwnPropertyDescriptor(settings, 'connect');
+    const nativeSettingsConnect = settings.connect.bind(settings);
     settings.set_boolean('learn-usage', true);
     privacy.set_boolean('remember-app-usage', true);
     settings.set_boolean('use-notifications', true);
     settings.set_boolean('use-notification-affinity', true);
     settings.set_uint('history-reset-ack-generation', settings.get_uint('history-reset-generation'));
     settings.set_uint('title-key-revoke-generation', settings.get_uint('title-key-revoke-acknowledged'));
+    try {
+    settings.connect = (signal, callback) => {
+        const handler = nativeSettingsConnect(signal, callback);
+        if (isLearningSignal(signal)) retainedLearningCallback = callback;
+        return handler;
+    };
     const teardownSource = shellContextModule.createShellSource(settings, '', {
         observeNotifications: () => ({
             snapshot: () => new Map<string, number>(),
@@ -832,6 +849,13 @@ export async function run() {
     await until(() => retainedTitleUpdate.callback !== undefined, 'title observer starts for teardown fixture');
     stopTeardown();
     stopTeardown();
+    const stoppedGeneration = settings.get_uint('history-reset-generation');
+    settings.set_boolean('learn-usage', false);
+    const retainedCallback = required(retainedLearningCallback, 'retained learning settings callback unavailable');
+    if (!isCallback(retainedCallback)) throw new Error('retained learning settings callback is not callable');
+    retainedCallback();
+    assert(settings.get_uint('history-reset-generation') === stoppedGeneration,
+        'inactive learning settings callback advanced history generation');
     const baselineRefreshes = staleRefreshes;
     let staleTitleReads = 0;
     const invokeRetained = retainedTitleUpdate.callback;
@@ -841,9 +865,9 @@ export async function run() {
     }]);
     assert(ordinaryDisposals === 1 && titleDisposals === 1, 'throwing cleanup skipped or repeated another observer cleanup');
     assert(staleRefreshes === baselineRefreshes && staleTitleReads === 0, 'inactive title callback read or published an observation');
-    try {
         print('DASH_TEST_CONTEXT_TEARDOWN_FIXTURE_OK');
     } finally {
+        restoreMethod(settings, 'connect', settingsConnectDescriptor);
         settings.set_boolean('use-notification-affinity', originalTitleAffinity);
         settings.set_boolean('use-notifications', originalNotifications);
         settings.set_boolean('learn-usage', originalLearn);
