@@ -25,8 +25,66 @@ else
   timeout --kill-after=5s 30s dbus-run-session -- env LC_ALL=ru_RU.UTF-8 LANGUAGE=ru GSETTINGS_BACKEND=memory GDK_BACKEND=x11 xvfb-run -a gjs -m /opt/dash-test/prefs-smoke.js "$prefs_dir" ru
   export DASH_TEST_CLK_TCK="$(getconf CLK_TCK)"
   printf '%s\n' 'DASH_TEST_STAGE shell-smoke'
-  timeout --kill-after=10s 150s dbus-run-session -- gnome-shell-test-tool --headless --disable-animations --extension "$archive" /opt/dash-test/smoke.js
+  run_shell_stage() {
+    local stage="$1"
+    shift
+    local runtime_dir
+    runtime_dir="$(mktemp -d "$XDG_RUNTIME_DIR/$stage.XXXXXX")"
+    chmod 0700 "$runtime_dir"
+    local status=0
+    XDG_RUNTIME_DIR="$runtime_dir" timeout --kill-after=10s "$@" || status=$?
+    rm -rf "$runtime_dir"
+    cleanup_shell_state
+    return "$status"
+  }
+  cleanup_shell_state() {
+    local process
+    for process in gnome-shell Xwayland; do
+      pkill -TERM -u "$(id -u)" -x "$process" 2>/dev/null || true
+    done
+    for ((i = 0; i < 50; i++)); do
+      if ! pgrep -u "$(id -u)" -x gnome-shell >/dev/null &&
+         ! pgrep -u "$(id -u)" -x Xwayland >/dev/null; then
+        break
+      fi
+      sleep 0.1
+    done
+    # The disposable test container has no other X11 clients or displays.
+    rm -f /tmp/.X*-lock /tmp/.X11-unix/X*
+  }
+  run_shell_stage smoke 150s dbus-run-session -- gnome-shell-test-tool --headless --disable-animations --extension "$archive" /opt/dash-test/smoke.js
 
   printf '%s\n' 'DASH_TEST_STAGE geometry'
-  timeout --kill-after=10s 60s dbus-run-session -- gnome-shell-test-tool --headless --disable-animations --wrap /opt/dash-test/small-monitor.sh --extension "$archive" /opt/dash-test/geometry.js
+  geometry_log="$(mktemp)"
+  geometry_runtime="$(mktemp -d "$XDG_RUNTIME_DIR/geometry.XXXXXX")"
+  chmod 0700 "$geometry_runtime"
+  XDG_RUNTIME_DIR="$geometry_runtime" timeout --kill-after=10s 60s dbus-run-session -- gnome-shell-test-tool --headless --disable-animations --wrap /opt/dash-test/small-monitor.sh --extension "$archive" /opt/dash-test/geometry.js >"$geometry_log" 2>&1 &
+  geometry_pid=$!
+  geometry_started=0
+  for ((i = 0; i < 300; i++)); do
+    if grep -Fxq 'DASH_TEST_STAGE geometry-shell-started' "$geometry_log"; then
+      geometry_started=1
+      break
+    fi
+    if ! kill -0 "$geometry_pid" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
+  if [[ "$geometry_started" == 0 ]]; then
+    printf '%s\n' 'DASH_SUGGESTIONS_GEOMETRY_FAIL: shell did not start'
+    tail -n 80 "$geometry_log"
+    kill -TERM "$geometry_pid" 2>/dev/null || true
+  fi
+  set +e
+  wait "$geometry_pid"
+  geometry_status=$?
+  set -e
+  if [[ "$geometry_started" == 0 && "$geometry_status" == 0 ]]; then
+    geometry_status=1
+  fi
+  cat "$geometry_log"
+  cleanup_shell_state
+  rm -rf "$geometry_runtime" "$geometry_log"
+  exit "$geometry_status"
 fi
