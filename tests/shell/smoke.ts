@@ -636,12 +636,13 @@ export async function run() {
                     usageReads++;
                     return [appAt(0), appAt(4), appAt(1), appAt(2), appAt(3)];
                 };
-                // No queueRedisplay or settings event: the normal entry boundary
-                // must read current usage before the first transition frame.
+                // No queueRedisplay or settings event: keep the prior projection
+                // stable through opening, then reconcile once the Overview is shown.
                 Main.overview.show();
-                assert(usageReads > readsBeforeEntry, 'entry did not sample current usage');
-                assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'entry retained stale ranking');
+                assert(usageReads === readsBeforeEntry, 'opening synchronously sampled current usage');
+                assert(equalIds(ids(), expected), 'opening changed the previous projection');
                 await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'fresh usage first reopen');
+                await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'post-open usage reconciliation');
                 usage.get_most_used = normalUsage;
                 await nextOverview(() => equalIds(ids(), expected), 'restore usage freshness fixture');
                 Main.overview.hide();
@@ -653,14 +654,15 @@ export async function run() {
                 };
                 const swipe = overviewSwipeTracker();
                 swipe.emit('begin', 0);
-                assert(usageReads > beforeGesture, 'gesture begin did not sample current usage');
-                assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'gesture begins with stale ranking');
+                assert(usageReads === beforeGesture, 'gesture begin synchronously sampled current usage');
+                assert(equalIds(ids(), expected), 'gesture begin changed the previous projection');
                 const beforeProgress = usageReads;
                 swipe.emit('update', 0.5);
                 swipe.emit('end', 0, 1);
+                assert(equalIds(ids(), expected), 'gesture progress changed membership');
                 await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'gesture overview shown');
-                assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'gesture transition changed membership');
                 assert(usageReads === beforeProgress, 'gesture progress queried ranking');
+                await until(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]), 'post-gesture-open usage reconciliation');
                 usage.get_most_used = normalUsage;
                 await nextOverview(() => equalIds(ids(), expected), 'restore gesture freshness fixture');
                 print('DASH_SUGGESTIONS_GESTURE_OK');
@@ -686,13 +688,26 @@ export async function run() {
             menu.close();
             menuIcon.set_hover(false);
             await Scripting.sleep(300);
-            assert(equalIds(ids(), expected), 'ending interaction must not commit visible ranking');
-            assert(usageReads === beforeRanking, 'visible redisplay queried ranking');
-            assert(originalItems.every(item => iconEntries().some(entry => entry.icon === item)), 'visible rank update recreated a native launcher');
+            assert(equalIds(ids(), expected), 'post-open ranking changed after interaction ended');
+            assert(usageReads === beforeRanking, 'shown Overview re-read ranking after its opening reconciliation');
+            assert(originalItems.every(item => iconEntries().some(entry => entry.icon === item)), 'deferred rank update recreated a native launcher');
+            const focusedIcon = iconFor(id('alpha'));
+            global.stage.set_key_focus(focusedIcon);
+            const focusedBefore = iconEntries().map(entry => entry.icon);
+            const focusedReads = usageReads;
+            queueRedisplay().call(nativeDash());
+            await Scripting.sleep(300);
+            assert(equalIds(ids(), expected), 'focused launcher changed the committed projection');
+            assert(iconEntries().some(entry => entry.icon === focusedIcon), 'focused launcher was destroyed');
+            assert(focusedBefore.every(item => iconEntries().some(entry => entry.icon === item)),
+                'focused interaction changed native launcher actors');
+            assert(usageReads === focusedReads, 'focused launcher queried ranking after opening reconciliation');
+            global.stage.set_key_focus(null);
+            await Scripting.sleep(300);
+            assert(equalIds(ids(), expected), 'focused pending ranking changed after focus left');
             await nextOverview(() => equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
-                'stronger challenger replaces gamma in its slot');
+                'deferred ranking commits on next Overview opening');
             usage.get_most_used = normalUsage;
-            await nextOverview(() => equalIds(ids(), expected), 'restore normal ranking');
 
             if (cycle === 0) {
                 const workspaceManager = global.workspace_manager;
@@ -723,6 +738,7 @@ export async function run() {
                 await nextOverview(() => equalIds(ids(), expected), 'ranking after workspace restore');
             }
 
+            await nextOverview(() => equalIds(ids(), expected), 'restore ranking before exclusion');
             settings.set_strv('excluded-apps', [pinned, id('alpha'), id('alpha')]);
             await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma')]),
                 'explicit exclusion removes suggestion without replacing it while visible');

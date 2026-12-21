@@ -210,6 +210,8 @@ export async function nextOverview(predicate: () => boolean, description: string
     await until(predicate, description + ': committed while hidden');
     Main.overview.show();
     await until(() => Main.overview.visible && !Main.overview.animationInProgress, description + ': shown');
+    await Scripting.waitLeisure();
+    await Scripting.sleep(100);
     await until(predicate, description + ': retained when shown');
 }
 
