@@ -6,6 +6,8 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import { ActivationGate, MIN_DWELL_MS } from "./activation.js";
 import type { TimeContext } from "./history.js";
 
+declare function logError(error: unknown, message: string): void;
+
 export function localTime(now: number): TimeContext {
   const date = new Date(now);
   return { weekday: date.getDay(), hour: date.getHours() };
@@ -34,12 +36,12 @@ export function observeFocus(
   let active = true;
 
   const cancel = (): void => {
-    if (timer !== 0) {
-      GLib.Source.remove(timer);
-      timer = 0;
-    }
+    const ownedTimer = timer;
+    timer = 0;
+    if (ownedTimer !== 0) GLib.Source.remove(ownedTimer);
   };
   const pause = (): void => {
+    if (!active) return;
     cancel();
     gate.pause();
   };
@@ -49,12 +51,14 @@ export function observeFocus(
     return app !== null && eligible(app) ? app.get_id() : null;
   };
   const observe = (): void => {
+    if (!active) return;
     const id = current();
     // A focus notification starts a new qualification interval; interruptions never count.
     pause();
     if (!gate.observe(id, monotonic())) return;
     timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, MIN_DWELL_MS, () => {
       timer = 0;
+      if (!active) return GLib.SOURCE_REMOVE;
       const accepted = gate.confirm(current(), monotonic());
       gate.pause();
       if (accepted !== null) {
@@ -65,13 +69,16 @@ export function observeFocus(
     });
   };
   const reset = (): void => {
-    cancel();
-    gate.reset();
+    try { cancel(); } finally { gate.reset(); }
   };
   const dispose = (): void => {
+    if (!active) return;
     active = false;
-    reset();
-    for (const remove of disconnects.splice(0)) remove();
+    const removals = disconnects.splice(0);
+    try { reset(); } catch (error) { logError(error, "Dash Suggestions focus cleanup failed"); }
+    for (const remove of removals) {
+      try { remove(); } catch (error) { logError(error, "Dash Suggestions focus cleanup failed"); }
+    }
   };
   try {
     const focus = tracker.connect("notify::focus-app", observe);
@@ -81,6 +88,7 @@ export function observeFocus(
     const hidden = Main.overview.connect("hidden", observe);
     disconnects.push(() => Main.overview.disconnect(hidden));
     const session = Main.sessionMode.connect("updated", () => {
+      if (!active) return;
       if (!sessionAllowsFocus(Main.sessionMode)) {
         reset();
         onRestrictedSession?.();
@@ -88,7 +96,7 @@ export function observeFocus(
     });
     disconnects.push(() => Main.sessionMode.disconnect(session));
   } catch (error) {
-    dispose();
+    try { dispose(); } catch (cleanupError) { logError(cleanupError, "Dash Suggestions focus setup cleanup failed"); }
     throw error;
   }
   return { reset, reconcile: observe, dispose };

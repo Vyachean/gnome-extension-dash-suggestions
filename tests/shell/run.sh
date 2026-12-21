@@ -52,7 +52,20 @@ else
     # The disposable test container has no other X11 clients or displays.
     rm -f /tmp/.X*-lock /tmp/.X11-unix/X*
   }
-  run_shell_stage smoke 150s dbus-run-session -- gnome-shell-test-tool --headless --disable-animations --extension "$archive" /opt/dash-test/smoke.js
+  smoke_log="$(mktemp)"
+  if ! run_shell_stage smoke 150s dbus-run-session -- gnome-shell-test-tool --headless --disable-animations --extension "$archive" /opt/dash-test/smoke.js >"$smoke_log" 2>&1; then
+    cat "$smoke_log"
+    rm -f "$smoke_log"
+    exit 1
+  fi
+  cat "$smoke_log"
+  if ! grep -Fxq 'DASH_TEST_OBSERVER_PARTIAL_SETUP_OK' "$smoke_log" ||
+     ! grep -Fxq 'DASH_TEST_CONTEXT_TEARDOWN_FIXTURE_OK' "$smoke_log"; then
+    printf '%s\n' 'DASH_SUGGESTIONS_SMOKE_FAIL: lifecycle fixture completion markers missing'
+    rm -f "$smoke_log"
+    exit 1
+  fi
+  rm -f "$smoke_log"
 
   printf '%s\n' 'DASH_TEST_STAGE geometry'
   geometry_log="$(mktemp)"
