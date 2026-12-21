@@ -26,6 +26,7 @@ export interface DelayedPreferencesSettings {
 export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Settings, _: (message: string) => string, operations: PreferencesSettingsOperations = {}): { pages: Adw.PreferencesPage[]; recommendationGroups: Adw.PreferencesGroup[] } {
   let alive = true;
   const cleanup: Array<() => void> = [];
+  const addedPages: Adw.PreferencesPage[] = [];
   const retire = (): void => {
     if (!alive) return;
     alive = false;
@@ -106,8 +107,8 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
   updateSensitivity();
   page.add(markerGroup);
   page.add(group);
-  cleanup.push(() => { try { window.remove(page); } catch (error) { logError(error instanceof Error ? error : new Error(String(error)), "Preferences page removal failed"); } });
   window.add(page);
+  addedPages.push(page);
   const privacy = new Adw.PreferencesGroup({ title: _("Learning and privacy") });
   const learn = new Adw.SwitchRow({
     title: _("Learn from app usage"),
@@ -221,12 +222,15 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
   page.add(privacy);
   const exclusions = exclusionsPage(settings, _);
   cleanup.push(() => exclusions.dispose());
-  cleanup.push(() => { try { window.remove(exclusions.page); } catch (error) { logError(error instanceof Error ? error : new Error(String(error)), "Preferences page removal failed"); } });
   window.add(exclusions.page);
+  addedPages.push(exclusions.page);
   window.search_enabled = true;
   return { pages: [page, exclusions.page], recommendationGroups: [group, markerGroup, privacy] };
   } catch (error) {
     retire();
+    for (const addedPage of addedPages.toReversed()) {
+      try { window.remove(addedPage); } catch (removeError) { logError(removeError instanceof Error ? removeError : new Error(String(removeError)), "Preferences page removal failed"); }
+    }
     throw error;
   }
 }

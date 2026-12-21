@@ -243,12 +243,22 @@ let markerDisconnectFailed = false;
 let revertReached = false;
 let settingsDisconnectReached = false;
 let closeFilled = false;
-let retainedReset: Gtk.Button | null = null;
+let markerDisconnectAttempts = 0;
+let revertCalls = 0;
+let settingsDisconnectAttempts = 0;
+const registeredSettingsSignals: string[] = [];
+const strandedMarker = { disconnect: null as (() => void) | null };
+let retainedMarkerPosition: Adw.ComboRow | null = null;
+const markerPositionBeforeClose = settings.get_string('marker-position');
 try {
 fillPreferences(closeWindow, settings, t, {
+    onSettingsSignal: signal => { registeredSettingsSignals.push(signal); },
     disconnectSettings: (_signal, disconnect) => {
+        settingsDisconnectAttempts++;
         if (!markerDisconnectFailed) {
             markerDisconnectFailed = true;
+            markerDisconnectAttempts++;
+            strandedMarker.disconnect = disconnect;
             throw new Error('injected disconnect failure');
         }
         settingsDisconnectReached = true;
@@ -257,18 +267,27 @@ fillPreferences(closeWindow, settings, t, {
     createDelayedSettings: source => {
         const delayed = new Gio.Settings({settings_schema: source.settings_schema, path: source.path});
         delayed.delay();
-        return {set_boolean: (key, value) => delayed.set_boolean(key, value), set_uint: (key, value) => delayed.set_uint(key, value), apply: () => delayed.apply(), revert: () => { revertReached = true; delayed.revert(); }};
+        return {set_boolean: (key, value) => delayed.set_boolean(key, value), set_uint: (key, value) => delayed.set_uint(key, value), apply: () => delayed.apply(), revert: () => { revertCalls++; revertReached = true; delayed.revert(); }};
     },
 });
-retainedReset = required([...walk(closeWindow)].find((widget): widget is Gtk.Button => widget instanceof Gtk.Button && widget.label === t('Clear')), 'retained closed reset button');
+retainedMarkerPosition = required([...walk(closeWindow)].find((widget): widget is Adw.ComboRow => widget instanceof Adw.ComboRow && widget.title === t('Marker position')), 'retained marker position row');
 closeFilled = true;
 } finally {
     closeWindow.close();
 }
 settle();
-assert(closeFilled && markerDisconnectFailed && settingsDisconnectReached && revertReached, 'close continues through disconnect failure to later cleanup');
-const retainedGeneration = settings.get_uint('history-reset-generation');
-required(retainedReset, 'retained closed reset button').emit('clicked');
-assert(settings.get_uint('history-reset-generation') === retainedGeneration, 'retained callback cannot write after close');
+try {
+    assert(closeFilled && markerDisconnectFailed && settingsDisconnectReached && revertReached, 'close continues through disconnect failure to later cleanup');
+    assert(registeredSettingsSignals[0] === 'changed::marker-position', 'injected failed disconnect belongs to marker position');
+    assert(markerDisconnectAttempts === 1 && settingsDisconnectAttempts > 1 && revertCalls === 1, 'close and destroy retire callbacks exactly once');
+    const retainedMarker = required(retainedMarkerPosition, 'retained marker position row');
+    const markerIndexAfterClose = retainedMarker.selected;
+    settings.set_string('marker-position', markerIndexAfterClose === 0 ? 'top-right' : 'top-left');
+    settle();
+    assert(retainedMarker.selected === markerIndexAfterClose, 'stranded marker settings callback cannot update the closed ComboRow');
+} finally {
+    settings.set_string('marker-position', markerPositionBeforeClose);
+    strandedMarker.disconnect?.();
+}
 print('DASH_SUGGESTIONS_PREFS_LIFECYCLE_OK');
 print(translated ? 'DASH_SUGGESTIONS_TRANSLATION_OK' : 'DASH_SUGGESTIONS_PREFS_OK');
