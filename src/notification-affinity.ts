@@ -51,6 +51,7 @@ export class NotificationAffinityModel {
   private pending: Pending[] = [];
   private recentArrivals: Pending[] = [];
   private latestTime = 0;
+  private latestQualifiedActivationTime: number | null = null;
   private timeline = 0;
 
   /** Identity to capture before asynchronous title processing. */
@@ -61,7 +62,8 @@ export class NotificationAffinityModel {
 
   arrive(arrival: NotificationArrival, timeline = this.timeline): boolean {
     if (!validId(arrival.senderAppId) || !validId(arrival.titleKey) || !validTime(arrival.time) ||
-        timeline !== this.timeline) return false;
+        timeline !== this.timeline || (this.latestQualifiedActivationTime !== null &&
+          arrival.time < this.latestQualifiedActivationTime)) return false;
     const duplicate = this.pending.some((item) => item.senderAppId === arrival.senderAppId &&
       item.titleKey === arrival.titleKey && item.time === arrival.time);
     if (!duplicate) {
@@ -75,6 +77,7 @@ export class NotificationAffinityModel {
 
   activate(activation: QualifiedActivation): boolean {
     if (!validId(activation.appId) || !this.liveSample(activation.time)) return false;
+    this.latestQualifiedActivationTime = activation.time;
     this.prune(activation.time);
     const eligible = this.pending.filter((item) => item.time <= activation.time &&
       activation.time - item.time <= ASSOCIATION_WINDOW_MS);
@@ -122,6 +125,7 @@ export class NotificationAffinityModel {
     this.pending = [];
     this.recentArrivals = [];
     this.latestTime = 0;
+    this.latestQualifiedActivationTime = null;
     this.timeline++;
   }
 
@@ -159,15 +163,16 @@ export class NotificationAffinityModel {
       this.prune(this.latestTime);
       this.pending = [];
       this.recentArrivals = [];
+      this.latestQualifiedActivationTime = null;
       this.timeline++;
       for (const [key, targets] of this.associations) {
         const kept = targets.flatMap((item) => {
           if (item.lastUsedAt > this.latestTime) return [];
           if (shift <= HISTORY_ROLLBACK_LIMIT_MS) {
             const shifted = item.lastUsedAt - shift;
-            return Number.isSafeInteger(shifted) && shifted >= 0 ? [{ ...item, lastUsedAt: shifted }] : [];
+            return Number.isSafeInteger(shifted) && shifted >= 0 && shifted <= now ? [{ ...item, lastUsedAt: shifted }] : [];
           }
-          return [{ ...item }];
+          return item.lastUsedAt <= now ? [{ ...item }] : [];
         });
         if (kept.length === 0) this.associations.delete(key);
         else this.associations.set(key, kept);
