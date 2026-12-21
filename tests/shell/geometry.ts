@@ -285,36 +285,42 @@ export async function run() {
             const childEvents: Array<{event: string; id: string | null; offsetMs: number}> = [];
             const itemIds = new Map(iconEntries().map(({id, icon}) => [icon.get_parent(), id]));
             const childAdded = box.connect('child-added', (_box: unknown, child: unknown) => {
-                childEvents.push({event: 'child-added', id: itemIds.get(child as Clutter.Actor) ?? null,
+                childEvents.push({event: 'child-added', id: child instanceof Clutter.Actor ? itemIds.get(child) ?? null : null,
                     offsetMs: Date.now() - queuedAt});
             });
             const childRemoved = box.connect('child-removed', (_box: unknown, child: unknown) => {
-                childEvents.push({event: 'child-removed', id: itemIds.get(child as Clutter.Actor) ?? null,
+                childEvents.push({event: 'child-removed', id: child instanceof Clutter.Actor ? itemIds.get(child) ?? null : null,
                     offsetMs: Date.now() - queuedAt});
             });
             const snapshot = () => ({
                 dashIds: ids(),
-                icons: iconEntries().map(({id, icon}) => ({
+                icons: iconEntries().map(({id, icon}) => {
+                    const labelTimeoutId: unknown = Reflect.get(icon, '_labelTimeoutId');
+                    return {
                     id,
-                    labelTimeoutId: Reflect.get(icon, '_labelTimeoutId') as unknown,
+                    labelTimeoutId,
                     menuIsOpen: (() => {
                         const menu: unknown = Reflect.get(icon, '_menu');
                         return typeof menu === 'object' && menu !== null && 'isOpen' in menu
                             ? menu.isOpen : null;
                     })(),
-                })),
-                maxWidth: Reflect.get(dash, '_maxWidth') as unknown,
+                    };
+                }),
+                maxWidth: Reflect.get(dash, '_maxWidth'),
             });
             nativeQueue.call(dash);
             const queueMatchesNative = Reflect.get(dash, '_queueRedisplay') === nativeQueue;
             const snapshots: Array<{afterMs: number; state: ReturnType<typeof snapshot>}> = [];
-            for (const delay of [50, 50, 50]) {
+            const snapshotAfter = async (delay: number) => {
                 await Scripting.sleep(delay);
                 const state = snapshot();
                 snapshots.push({afterMs: Date.now() - queuedAt, state});
                 print('DASH_SUGGESTIONS_GEOMETRY_SHRINK_STEP ' + JSON.stringify(
                     snapshots[snapshots.length - 1]));
-            }
+            };
+            await snapshotAfter(50);
+            await snapshotAfter(50);
+            await snapshotAfter(50);
             await until(() => ids().length < threeIds.length, 'native capacity shrink did not evict visible recommendations', () => {
                 const focus = global.stage.get_key_focus();
                 const hovered = iconEntries().find(({icon}) => icon.hover);
@@ -334,7 +340,7 @@ export async function run() {
                     },
                     hoveredIcon: hovered?.id ?? null,
                     dashIds: ids(),
-                    maxWidth: Reflect.get(dash, '_maxWidth') as unknown,
+                    maxWidth: Reflect.get(dash, '_maxWidth'),
                     queueMatchesNative,
                     icons: snapshot().icons,
                     snapshots,
