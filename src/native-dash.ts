@@ -93,6 +93,7 @@ class SuggestionMarkers {
     iconBinDestroySignal: number;
     iconBinState: { alive: boolean };
     replacementIdle: number;
+    geometryIdle: number;
     menuSignal: number;
     section: PopupMenu.PopupMenuSection | null;
   }>();
@@ -133,8 +134,8 @@ class SuggestionMarkers {
       });
       const allocationSignals: SignalOwner[] = [];
       for (const signal of ["notify::x", "notify::y", "notify::width", "notify::height", "allocation-changed"]) {
-        trackSignal(allocationSignals, icon, signal, () => this.updateItem(item));
-        trackSignal(allocationSignals, item, signal, () => this.updateItem(item));
+        trackSignal(allocationSignals, icon, signal, () => this.queueItem(item));
+        trackSignal(allocationSignals, item, signal, () => this.queueItem(item));
       }
       let iconBin: St.Widget | null = null;
       let iconBinSignal = 0;
@@ -148,17 +149,17 @@ class SuggestionMarkers {
           iconBin = bin;
           iconBinDestroySignal = connectSignal(bin, "destroy", () => { iconBinState.alive = false; }) ?? 0;
           iconBinSignal = connectSignal(bin, "notify::child", () => {
-            this.updateItem(item);
+            this.queueItem(item);
             const mark = this.marks.get(item);
             if (mark === undefined || mark.replacementIdle !== 0) return;
             mark.replacementIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
               mark.replacementIdle = 0;
-              if (this.marks.get(item) === mark) this.updateItem(item);
+              if (this.marks.get(item) === mark) this.queueItem(item);
               return GLib.SOURCE_REMOVE;
             });
           }) ?? 0;
           for (const signal of ["notify::width", "notify::height", "notify::mapped", "allocation-changed"])
-            trackSignal(allocationSignals, bin, signal, () => this.updateItem(item));
+            trackSignal(allocationSignals, bin, signal, () => this.queueItem(item));
         }
       }
       const menuSignal = icon.connect("menu-state-changed", () => {
@@ -176,7 +177,8 @@ class SuggestionMarkers {
         mark.section = section;
       });
       this.marks.set(item, { marker, name, icon, destroySignal, allocationSignals,
-        iconBin, iconBinSignal, iconBinDestroySignal, iconBinState, replacementIdle, menuSignal, section: null });
+        iconBin, iconBinSignal, iconBinDestroySignal, iconBinState, replacementIdle, geometryIdle: 0,
+        menuSignal, section: null });
       item.add_child(marker);
       item.setLabelText(`${name} — ${_("Recommendation")}`);
     }
@@ -184,10 +186,20 @@ class SuggestionMarkers {
   }
 
   update(): void {
-    for (const item of this.marks.keys()) this.updateItem(item);
+    for (const item of this.marks.keys()) this.queueItem(item);
   }
 
-  private updateItem(item: NativeItem): void {
+  private queueItem(item: NativeItem): void {
+    const mark = this.marks.get(item);
+    if (mark === undefined || mark.geometryIdle !== 0) return;
+    mark.geometryIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+      mark.geometryIdle = 0;
+      if (this.marks.get(item) === mark) this.applyItem(item);
+      return GLib.SOURCE_REMOVE;
+    });
+  }
+
+  private applyItem(item: NativeItem): void {
     const mark = this.marks.get(item);
     if (mark === undefined) return;
     if (!mark.iconBinState.alive) {
@@ -249,12 +261,14 @@ class SuggestionMarkers {
     const iconBinState = mark.iconBinState;
     const iconBinAlive = iconBinState.alive;
     const replacementIdle = mark.replacementIdle;
+    const geometryIdle = mark.geometryIdle;
     mark.iconBin = null;
     mark.icon = null;
     mark.iconBinSignal = 0;
     mark.iconBinDestroySignal = 0;
     iconBinState.alive = false;
     mark.replacementIdle = 0;
+    mark.geometryIdle = 0;
     mark.allocationSignals = [];
     mark.destroySignal = 0;
     mark.menuSignal = 0;
@@ -276,6 +290,7 @@ class SuggestionMarkers {
         iconBin.disconnect(iconBinDestroySignal);
     }
     if (replacementIdle !== 0) GLib.source_remove(replacementIdle);
+    if (geometryIdle !== 0) GLib.source_remove(geometryIdle);
     mark.section?.destroy();
     mark.marker.destroy();
     if (!iconDestroyed) item.setLabelText(mark.name);
@@ -417,7 +432,6 @@ export class NativeDashController<App extends Application> {
     const overviewSignals: number[] = [];
     const interactionSignals: Array<{ actor: GObject.Object; id: number }> = [];
     const overviewGroup = Main.layoutManager.overviewGroup;
-    let entrySignal = 0;
     // GNOME 51 owns the swipe tracker; observe its existing begin signal,
     // without replacing gesture methods or creating another gesture handler.
     const tracker: unknown = Reflect.get(Main.overview, "_swipeTracker");
@@ -560,6 +574,10 @@ export class NativeDashController<App extends Application> {
       idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
         idle = 0;
         if (interactionActive()) return GLib.SOURCE_REMOVE;
+        // Lifecycle callbacks will re-arm this work once Shell has finished
+        // the transition. Never mutate the projected Dash during animation.
+        if (Main.overview.animationInProgress ||
+            (overviewGroup.visible && !Main.overview.visible)) return GLib.SOURCE_REMOVE;
         const applyNative = pendingNativeRedisplay;
         const applyRanking = pendingRanking;
         pendingNativeRedisplay = false;
@@ -572,6 +590,14 @@ export class NativeDashController<App extends Application> {
     };
 
     const wrappedRedisplay = (): void => {
+      // Shell may redisplay while overview.js is entering or exiting. Keep its
+      // native actor update in that stack, then let the shown/hidden lifecycle
+      // callbacks reconcile the projection after the transition settles.
+      if (Main.overview.animationInProgress ||
+          (overviewGroup.visible && !Main.overview.visible)) {
+        originalRedisplay.call(dash);
+        return;
+      }
       if (!committing && interactionActive()) { schedule(); return; }
       const trulyHidden = !Main.overview.visible && !Main.overview.animationInProgress && !overviewGroup.visible;
       committing = true;
@@ -621,6 +647,8 @@ export class NativeDashController<App extends Application> {
       const shouldRank = !interactionActive();
       reconciledThisOpening = true;
       if (!shouldRank) return;
+      pendingNativeRedisplay = false;
+      pendingRanking = false;
       if (shownIdle !== 0) GLib.Source.remove(shownIdle);
       shownIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
         shownIdle = 0;
@@ -630,16 +658,6 @@ export class NativeDashController<App extends Application> {
         try { reconcile(true, true); } finally { committing = false; }
         return GLib.SOURCE_REMOVE;
       });
-    };
-
-    // GNOME 51's normal show path makes the overview group visible before
-    // setting Overview.visible/animationInProgress and starting animation.
-    // The synchronous actor notification is before any rendered frame.
-    // Re-sample even without an invalidation (time, AppUsage, TTL changes).
-    // Gesture entry sets Overview.visible earlier, so its begin signal
-    // samples while still hidden, before the first progress update.
-    const onEntry = (): void => {
-      if (overviewGroup.visible && !Main.overview.visible && !Main.overview.animationInProgress) schedule(true);
     };
 
     const onSwipeBegin = (): void => {
@@ -677,7 +695,6 @@ export class NativeDashController<App extends Application> {
       }
       boxSignals = [];
       observedBox = null;
-      if (entrySignal !== 0) overviewGroup.disconnect(entrySignal);
       if (swipeSignal !== 0) swipeTracker?.disconnect(swipeSignal);
       unsubscribe?.();
       unsubscribeMarker?.();
@@ -717,7 +734,6 @@ export class NativeDashController<App extends Application> {
       }
       overviewSignals.push(Main.overview.connect("shown", onShown));
       overviewSignals.push(Main.overview.connect("hidden", onHidden));
-      entrySignal = overviewGroup.connect("notify::visible", onEntry);
       if (swipeTracker !== null) {
         // The generated base GObject declaration lacks the verified GNOME 51
         // SwipeTracker signal. Validate the returned native handler ID.

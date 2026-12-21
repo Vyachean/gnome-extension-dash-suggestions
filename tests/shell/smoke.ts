@@ -598,6 +598,22 @@ export async function run() {
         queueRedisplay().call(nativeDash());
         await until(() => equalIds(ids(), [pinned]), 'baseline: ' + JSON.stringify(ids()));
 
+        // Exercise repeated transition boundaries against the real Shell
+        // Overview while the extension is enabled. The smoke runner disables
+        // animations, so each cycle also checks the queued lifecycle path.
+        const cycleOverview = async (cycle: number): Promise<void> => {
+            if (cycle === 20) return;
+            Main.overview.hide();
+            await until(() => !Main.overview.visible && !Main.overview.animationInProgress,
+                'rapid-cycle hidden ' + cycle);
+            Main.overview.show();
+            await until(() => Main.overview.visible && !Main.overview.animationInProgress,
+                'rapid-cycle shown ' + cycle);
+            await cycleOverview(cycle + 1);
+        };
+        await cycleOverview(0);
+        print('DASH_SUGGESTIONS_OVERVIEW_CYCLES_OK');
+
         const runCycle = async (cycle: number): Promise<void> => {
             await toggle(true);
             await until(() => equalIds(ids(), expected), 'recommendations: ' + JSON.stringify(ids()));
@@ -653,6 +669,11 @@ export async function run() {
                     return [appAt(0), appAt(4), appAt(1), appAt(2), appAt(3)];
                 };
                 const swipe = overviewSwipeTracker();
+                swipe.emit('begin', 0);
+                swipe.emit('update', 0.5);
+                swipe.emit('end', 0, 0);
+                assert(!Main.overview.visible, 'cancelled gesture opened the Overview');
+                assert(usageReads === beforeGesture, 'cancelled gesture sampled current usage');
                 swipe.emit('begin', 0);
                 assert(usageReads === beforeGesture, 'gesture begin synchronously sampled current usage');
                 assert(equalIds(ids(), expected), 'gesture begin changed the previous projection');
