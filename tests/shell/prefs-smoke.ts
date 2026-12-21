@@ -264,6 +264,7 @@ let markerDisconnectFailed = false;
 let revertReached = false;
 let settingsDisconnectReached = false;
 let closeFilled = false;
+let closeRequestCount = 0;
 let markerDisconnectAttempts = 0;
 let revertCalls = 0;
 let settingsDisconnectAttempts = 0;
@@ -292,13 +293,19 @@ fillPreferences(closeWindow, settings, t, {
     },
 });
 retainedMarkerPosition = required([...walk(closeWindow)].find((widget): widget is Adw.ComboRow => widget instanceof Adw.ComboRow && widget.title === t('Marker position')), 'retained marker position row');
+closeWindow.connect('close-request', () => { closeRequestCount++; return false; });
 closeFilled = true;
+closeWindow.present();
+settle();
+assert(closeWindow.get_realized(), 'close fixture is realized before native close');
+closeWindow.close();
 } finally {
     closeWindow.close();
 }
 settle();
 try {
-    assert(closeFilled && markerDisconnectFailed && settingsDisconnectReached && revertReached, 'close continues through disconnect failure to later cleanup');
+    assert(closeFilled && markerDisconnectFailed && settingsDisconnectReached && revertReached && closeRequestCount > 0,
+        `close continues through disconnect failure to later cleanup (marker disconnects: ${markerDisconnectAttempts}, settings disconnects: ${settingsDisconnectAttempts}, reverts: ${revertCalls}, close requests: ${closeRequestCount})`);
     assert(registeredSettingsSignals[0] === 'changed::marker-position', 'injected failed disconnect belongs to marker position');
     assert(markerDisconnectAttempts === 1 && settingsDisconnectAttempts > 1 && revertCalls === 1, 'close and destroy retire callbacks exactly once');
     const retainedMarker = required(retainedMarkerPosition, 'retained marker position row');
