@@ -71,6 +71,10 @@ function is_history(value: unknown): value is Pick<typeof import('../../build/hi
     return typeof value === 'object' && value !== null && 'UsageModel' in value && typeof value.UsageModel === 'function';
 }
 
+function is_state_history(value: unknown): value is Pick<typeof import('../../build/state-history.js'), 'notificationTitleDigest'> {
+    return typeof value === 'object' && value !== null && 'notificationTitleDigest' in value && typeof value.notificationTitleDigest === 'function';
+}
+
 function is_history_format(value: unknown): value is Pick<typeof import('../../build/history-format.js'), 'encodeHistory' | 'decodeHistory' | 'HISTORY_TIMELINE_UNAVAILABLE' | 'MAX_HISTORY_BYTES'> {
     return typeof value === 'object' && value !== null && 'encodeHistory' in value && typeof value.encodeHistory === 'function' && 'decodeHistory' in value && typeof value.decodeHistory === 'function' && 'HISTORY_TIMELINE_UNAVAILABLE' in value && typeof value.HISTORY_TIMELINE_UNAVAILABLE === 'symbol' && 'MAX_HISTORY_BYTES' in value && typeof value.MAX_HISTORY_BYTES === 'number';
 }
@@ -106,6 +110,11 @@ function is_shell_context(value: unknown): value is Pick<typeof import('../../bu
 
 async function checkStorage() {
     const ext = extension();
+    const stateHistoryModule: unknown = await import(ext.dir.get_child('state-history.js').get_uri());
+    if (!is_state_history(stateHistoryModule)) throw new Error('missing title digest export');
+    const firstDigest = stateHistoryModule.notificationTitleDigest('test-secret', 'exact title');
+    assert(firstDigest === stateHistoryModule.notificationTitleDigest('test-secret', 'exact title'), 'title digest stability');
+    assert(firstDigest !== stateHistoryModule.notificationTitleDigest('test-secret', 'different title'), 'title digest separation');
     const moduleUrl = (name: string) => ext.dir.get_child(name + '.js').get_uri();
     const historyModule: unknown = await import(moduleUrl('history'));
     if (!is_history(historyModule)) throw new Error('missing history exports');

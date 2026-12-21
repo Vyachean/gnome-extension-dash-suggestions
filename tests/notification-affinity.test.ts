@@ -4,6 +4,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { NotificationAffinityModel } from "../build/notification-affinity.js";
 import { rankRecommendations } from "../build/recommendations.js";
+import { readTitleKey } from "../build/notification-title.js";
+import { encodeHistory, decodeHistory } from "../build/history-format.js";
+import { UsageModel } from "../build/history.js";
 
 const now = 100 * 86400000;
 const context = { senderAppId: "mail", titleKey: "opaque-title-key" };
@@ -84,4 +87,30 @@ void test("clear resets associations and backwards timestamps are rejected", () 
   assert.equal(model.arrive({ ...context, time: now - 20000 }), false);
   model.clear();
   assert.equal(model.scores("mail", context.titleKey, now).size, 0);
+});
+
+void test("title getter is never evaluated while title affinity is off", () => {
+  let reads = 0;
+  assert.equal(readTitleKey(false, () => { reads++; return "sensitive"; }, (title) => title), null);
+  assert.equal(reads, 0);
+  assert.equal(readTitleKey(true, () => { reads++; return "title"; }, (title) => `key:${title}`), "key:title");
+  assert.equal(reads, 1);
+});
+
+void test("notification associations persist with history and old history remains compatible", () => {
+  const model = new NotificationAffinityModel();
+  record(model, "target", now - 10000);
+  record(model, "target", now - 5000);
+  const usage = new UsageModel();
+  usage.record("target", now, { weekday: 1, hour: 12 });
+  const encoded = encodeHistory(usage, 9, now, model.export(now));
+  assert.ok(encoded);
+  const restored = new NotificationAffinityModel();
+  assert.ok(decodeHistory(encoded, 9, now, () => true, (raw) => restored.restore(raw, now)) instanceof UsageModel);
+  assert.deepEqual(restored.scores("mail", context.titleKey, now), model.scores("mail", context.titleKey, now));
+
+  const old = new TextEncoder().encode(JSON.stringify({ version: 2, generation: 9, entries: [] }));
+  const compatible = new NotificationAffinityModel();
+  assert.ok(decodeHistory(old, 9, now, () => true, (raw) => compatible.restore(raw, now)) instanceof UsageModel);
+  assert.equal(compatible.scores("mail", context.titleKey, now).size, 0);
 });

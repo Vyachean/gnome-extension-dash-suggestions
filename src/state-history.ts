@@ -5,8 +5,12 @@ import GLib from "gi://GLib";
 import { GioHistoryFile } from "./gio-history-file.js";
 import { HistoryStorage } from "./history-storage.js";
 
+declare const TextEncoder: { new(): { encode(input: string): Uint8Array } };
+declare const TextDecoder: { new(): { decode(input: Uint8Array): string } };
+
 const directory = GLib.build_filenamev([GLib.get_user_state_dir(), "dash-suggestions"]);
 const file = Gio.File.new_for_path(directory).get_child("history.json");
+const secretFile = Gio.File.new_for_path(directory).get_child("notification-title.key");
 
 // One queue for the path, including across extension enable/disable cycles.
 // Creation of a private directory is a one-time local metadata operation.
@@ -30,3 +34,34 @@ function prepare(create: boolean): boolean {
 }
 
 export const stateHistory = new HistoryStorage(new GioHistoryFile(file, prepare));
+
+export function notificationTitleDigest(secret: string, title: string): string {
+  return GLib.compute_hmac_for_string(GLib.ChecksumType.SHA256, secret, title, -1);
+}
+
+export function notificationTitleKey(title: string): string {
+  prepare(true);
+  let secret: string;
+  try {
+    const info = secretFile.query_info("standard::type,unix::mode", Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+    if (info.get_file_type() !== Gio.FileType.REGULAR || (info.get_attribute_uint32("unix::mode") & 0o077) !== 0)
+      throw new Error("Notification title key is not private");
+    const [ok, bytes] = secretFile.load_contents(null);
+    if (!ok) throw new Error("Cannot read notification title key");
+    secret = new TextDecoder().decode(bytes);
+    if (!/^[0-9a-f-]{144}$/.test(secret)) throw new Error("Invalid notification title key");
+  } catch (error) {
+    if (!(error instanceof GLib.Error) || !error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND)) throw error;
+    secret = `${GLib.uuid_string_random()}${GLib.uuid_string_random()}${GLib.uuid_string_random()}${GLib.uuid_string_random()}`;
+    const [ok] = secretFile.replace_contents(new TextEncoder().encode(secret), null, false,
+      Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, null);
+    if (!ok) throw new Error("Cannot create notification title key", { cause: error });
+  }
+  return notificationTitleDigest(secret, title);
+}
+
+export function clearNotificationTitleKey(): void {
+  try { secretFile.delete(null); } catch (error) {
+    if (!(error instanceof GLib.Error) || !error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND)) throw error;
+  }
+}

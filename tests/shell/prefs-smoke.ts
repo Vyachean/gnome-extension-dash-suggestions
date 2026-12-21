@@ -110,7 +110,7 @@ assert(!secondLearn.active, 'second preferences window starts synchronized');
 settings.set_boolean('learn-usage', true);
 settle();
 assert(learn.active && secondLearn.active, 'external learning setting synchronizes across preferences windows');
-for (const [title, key] of [['Time and weekday', 'use-time-context'], ['Application context', 'use-app-context'], ['Consider notifications', 'use-notifications']] as const) {
+for (const [title, key] of [['Time and weekday', 'use-time-context'], ['Application context', 'use-app-context'], ['Consider notifications', 'use-notifications'], ['Learn notification title associations', 'use-notification-affinity']] as const) {
     const toggle = row(title, Adw.SwitchRow);
     const before = settings.get_boolean(key);
     assert(toggle.active === before, 'initial toggle: ' + key);
