@@ -598,7 +598,7 @@ export class NativeDashController<App extends Application> {
       try { reconcile(trulyHidden); } finally { committing = false; }
     };
 
-    const interactionChanged = (): void => { if (!interactionActive()) schedule(); };
+    const interactionChanged = (): void => { if (active && !destroyed && !interactionActive()) schedule(); };
     const watchHover = (): void => {
       const currentBox = boxOf(actor);
       const live = new Set<NativeIcon>();
@@ -619,17 +619,30 @@ export class NativeDashController<App extends Application> {
       for (const icon of live) {
         if (interactionSignals.some((owner) => owner.actor === icon)) continue;
         const owner = { actor: icon as NativeIcon | null, hoverId: 0, menuId: 0, destroyId: 0 };
-        owner.hoverId = connectSignal(icon, "notify::hover", interactionChanged) ?? 0;
-        owner.menuId = connectSignal(icon, "menu-state-changed", interactionChanged) ?? 0;
-        owner.destroyId = connectSignal(icon, "destroy", () => {
+        const retire = (): void => {
           const index = interactionSignals.indexOf(owner);
           if (index >= 0) interactionSignals.splice(index, 1);
           owner.actor = null;
-          owner.hoverId = 0;
-          owner.menuId = 0;
-          owner.destroyId = 0;
-        }) ?? 0;
+        };
         interactionSignals.push(owner);
+        try {
+          owner.destroyId = connectSignal(icon, "destroy", retire) ?? 0;
+          if (owner.destroyId === 0) { retire(); continue; }
+          if (owner.actor !== icon) continue;
+          const changed = (): void => {
+            if (owner.actor !== icon || !active || destroyed || Main.overview.dash !== actor) return;
+            if (!interactionActive()) schedule();
+          };
+          owner.hoverId = connectSignal(icon, "notify::hover", changed) ?? 0;
+          owner.menuId = connectSignal(icon, "menu-state-changed", changed) ?? 0;
+          if (owner.hoverId === 0 || owner.menuId === 0) throw new Error("unable to observe DashIcon interaction");
+        } catch (error) {
+          const stillOwned = owner.actor === icon;
+          retire();
+          if (stillOwned) for (const id of [owner.hoverId, owner.menuId, owner.destroyId])
+            if (id !== 0) cleanupStep(() => icon.disconnect(id));
+          throw error;
+        }
       }
     };
 

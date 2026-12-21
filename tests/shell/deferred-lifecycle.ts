@@ -16,10 +16,11 @@ if (!Number.isFinite(ACTIVE)) throw new Error('GNOME 51 ACTIVE extension state u
 const extState = () => Number(Main.extensionManager.lookup(UUID)?.state);
 const expectedNative = [PINNED, 'dash-test-beta.desktop'];
 const projected = RECOMMENDATIONS.filter(id => !expectedNative.includes(id));
+let recommendationOrder = [...RECOMMENDATIONS];
 type UsageMethod = typeof Shell.AppUsage.prototype.get_most_used;
 type PolicyMethod = ReturnType<typeof ParentalControls.getDefault>['shouldShowApp'];
 const recommendationSource: UsageMethod = function (this: unknown, ..._args: Parameters<UsageMethod>): ReturnType<UsageMethod> {
-    return RECOMMENDATIONS.map(id => {
+    return recommendationOrder.map(id => {
         const app = Shell.AppSystem.get_default().lookup_app(id);
         if (app === null) throw new Error('missing lifecycle fixture app: ' + id);
         return app;
@@ -163,6 +164,10 @@ export async function run(): Promise<void> {
         // Replace a displayed native icon while the controller is observing
         // the box, then return to baseline before exercising disable cleanup.
         const churnBefore = dashItems();
+        const alphaBefore = churnBefore.map(item => item instanceof Dash.DashItemContainer && 'child' in item &&
+            item.child instanceof Dash.DashIcon ? item.child : null).find(icon => icon !== null &&
+                Dash.Dash.getAppFromSource(icon) instanceof Shell.App &&
+                (Dash.Dash.getAppFromSource(icon) as Shell.App).get_id() === 'dash-test-alpha.desktop');
         const churnFavorites = [PINNED, 'dash-test-gamma.desktop'];
         global.settings.set_strv('favorite-apps', churnFavorites);
         favorites().reload();
@@ -178,22 +183,38 @@ export async function run(): Promise<void> {
             return app instanceof Shell.App && app.get_id() === 'dash-test-alpha.desktop';
         });
         assert(replacement !== undefined && replacement !== null, 'fresh replacement icon missing after churn');
+        assert(alphaBefore !== undefined && alphaBefore !== null && replacement !== alphaBefore,
+            'alpha DashIcon identity was not replaced by churn');
         replacement.set_hover(true);
+        await until(() => replacement.hover, 'replacement DashIcon did not enter native hover state');
+        recommendationOrder = ['dash-test-beta.desktop', 'dash-test-alpha.desktop', 'dash-test-gamma.desktop'];
         await Scripting.sleep(50);
+        queueRedisplay().call(dash());
+        await Scripting.sleep(100);
+        assert(equal(ids(), [...churnFavorites, 'dash-test-alpha.desktop', 'dash-test-beta.desktop']),
+            'replacement hover did not freeze the current projection');
         replacement.set_hover(false);
+        queueRedisplay().call(dash());
+        await until(() => equal(ids(), [...churnFavorites, 'dash-test-beta.desktop', 'dash-test-alpha.desktop']),
+            'replacement hover release did not reconcile the pending projection');
+        recommendationOrder = [...RECOMMENDATIONS];
+        queueRedisplay().call(dash());
         global.settings.set_strv('favorite-apps', expectedNative);
         favorites().reload();
         await until(() => equal(ids(), [...expectedNative, ...projected]) && equal(markers(), projected),
             'native icon churn baseline did not restore');
-        iconChurnScenario = {nativeIconReplacementObserved: true, replacementHovered: true,
+        iconChurnScenario = {nativeIconReplacementObserved: replacement !== alphaBefore, replacementHovered: true,
             restoredProjection: equal(ids(), [...expectedNative, ...projected])};
-        print('DASH_SUGGESTIONS_ICON_CHURN ' + JSON.stringify(iconChurnScenario));
 
         assert(Main.extensionManager.disableExtension(UUID), 'final disable failed');
         await until(() => extState() !== ACTIVE, 'final disable did not settle');
         await until(() => equal(ids(), expectedNative), 'final native cleanup did not settle');
         assert(markers().length === 0, 'final disable left markers');
         assert(equal(nativeAppIds(), expectedNative), 'final disable changed favorites');
+        assert(iconChurnScenario['nativeIconReplacementObserved'] && iconChurnScenario['restoredProjection'],
+            'icon churn cleanup assertions failed');
+        iconChurnScenario['replacementHovered'] = true;
+        print('DASH_SUGGESTIONS_ICON_CHURN ' + JSON.stringify(iconChurnScenario));
         print('DASH_SUGGESTIONS_DEFERRED_LIFECYCLE_RESULT ' + JSON.stringify({
             nativePendingBeforeEnable: initialScenario, explicitNativeQueue: mappedScenario,
             hiddenTimeoutMs: 21000, hiddenNativeQueue: hiddenScenario,
