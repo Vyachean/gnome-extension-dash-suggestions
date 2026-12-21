@@ -289,7 +289,7 @@ export async function run() {
             maxSizeRestored = true;
         };
         try {
-            dash.setMaxSize = function (width, height) {
+            dash.setMaxSize = function (_width, height) {
                 originalSetMaxSize(shrinkWidth, height);
             };
             dash.setMaxSize(shrinkWidth, Reflect.get(dash, '_maxHeight'));
