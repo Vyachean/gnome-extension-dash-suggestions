@@ -10,69 +10,110 @@ declare const TextDecoder: { new(): { decode(input: Uint8Array): string } };
 
 const directory = GLib.build_filenamev([GLib.get_user_state_dir(), "dash-suggestions"]);
 const file = Gio.File.new_for_path(directory).get_child("history.json");
-const secretFile = Gio.File.new_for_path(directory).get_child("notification-title.key");
-
-// One queue for the path, including across extension enable/disable cycles.
-// Creation of a private directory is a one-time local metadata operation.
-function prepare(create: boolean): boolean {
-  const folder = Gio.File.new_for_path(directory);
+export const stateHistory = new HistoryStorage(new GioHistoryFile(file, (create) => {
   if (create && GLib.mkdir_with_parents(directory, 0o700) !== 0) throw new Error("Cannot create history directory");
-  let info: Gio.FileInfo;
-  try {
-    info = folder.query_info(
-      "standard::type,unix::mode", Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null,
-    );
-  } catch (error) {
-    if (!create && error instanceof GLib.Error && error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND)) return false;
-    throw error;
-  }
-  if (info.get_file_type() !== Gio.FileType.DIRECTORY ||
-      (info.get_attribute_uint32("unix::mode") & 0o077) !== 0) {
-    throw new Error("History directory is not private");
-  }
   return true;
-}
-
-export const stateHistory = new HistoryStorage(new GioHistoryFile(file, prepare));
+}));
 
 export function notificationTitleDigest(secret: string, title: string): string {
   return GLib.compute_hmac_for_string(GLib.ChecksumType.SHA256, secret, title, -1);
 }
 
-export function notificationTitleKey(title: string, clearAssociations: () => void = () => {}): string {
-  prepare(true);
-  let secret: string;
-  let replaceInvalid = false;
-  try {
-    const info = secretFile.query_info("standard::type,unix::mode", Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
-    if (info.get_file_type() !== Gio.FileType.REGULAR || (info.get_attribute_uint32("unix::mode") & 0o077) !== 0)
-      throw new Error("Notification title key is not private");
-    const [ok, bytes] = secretFile.load_contents(null);
-    if (!ok) throw new Error("Cannot read notification title key");
-    secret = new TextDecoder().decode(bytes);
-    if (!/^[0-9a-f-]{144}$/.test(secret)) throw new Error("Invalid notification title key");
-  } catch (error) {
-    if (error instanceof GLib.Error && error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND)) {
-      replaceInvalid = false;
-    } else {
-      replaceInvalid = true;
-    }
-    if (replaceInvalid) {
-      try { secretFile.delete(null); } catch (deleteError) {
-        if (!(deleteError instanceof GLib.Error) || !deleteError.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND)) throw deleteError;
-      }
-      clearAssociations();
-    }
-    secret = `${GLib.uuid_string_random()}${GLib.uuid_string_random()}${GLib.uuid_string_random()}${GLib.uuid_string_random()}`;
-    const [ok] = secretFile.replace_contents(new TextEncoder().encode(secret), null, false,
-      Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, null);
-    if (!ok) throw new Error("Cannot create notification title key", { cause: error });
-  }
-  return notificationTitleDigest(secret, title);
+function missing(error: unknown): boolean {
+  return error instanceof GLib.Error && error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND);
 }
 
-export function clearNotificationTitleKey(): void {
-  try { secretFile.delete(null); } catch (error) {
-    if (!(error instanceof GLib.Error) || !error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND)) throw error;
+function metadata(target: Gio.File): Promise<Gio.FileInfo> {
+  return new Promise((resolve, reject) => target.query_info_async("standard::type,unix::mode", Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, GLib.PRIORITY_DEFAULT, null, (_f, result) => {
+    try { resolve(target.query_info_finish(result)); } catch (error) { reject(error); }
+  }));
+}
+async function readKey(target: Gio.File): Promise<Uint8Array | null> {
+  const stream = await new Promise<Gio.FileInputStream>((resolve, reject) => target.read_async(GLib.PRIORITY_DEFAULT, null, (_f, result) => {
+    try { resolve(target.read_finish(result)); } catch (error) { reject(error); }
+  }));
+  try {
+    const bytes = await new Promise<Uint8Array>((resolve, reject) => stream.read_bytes_async(145, GLib.PRIORITY_DEFAULT, null, (_s, result) => {
+      try { resolve(stream.read_bytes_finish(result).get_data() ?? new Uint8Array()); } catch (error) { reject(error); }
+    }));
+    return bytes;
+  } finally {
+    await new Promise<void>((resolve, reject) => stream.close_async(GLib.PRIORITY_DEFAULT, null, (_s, result) => {
+      try { stream.close_finish(result); resolve(); } catch (error) { reject(error); }
+    }));
+  }
+}
+function replaceKey(target: Gio.File, bytes: Uint8Array): Promise<void> {
+  return new Promise((resolve, reject) => target.replace_contents_bytes_async(new GLib.Bytes(bytes), null, false, Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, null, (_f, result) => {
+    try { const [ok] = target.replace_contents_finish(result); if (!ok) throw new Error("Cannot create notification title key"); resolve(); } catch (error) { reject(error); }
+  }));
+}
+function deleteKey(target: Gio.File): Promise<void> {
+  return new Promise((resolve, reject) => target.delete_async(GLib.PRIORITY_DEFAULT, null, (_f, result) => {
+    try { target.delete_finish(result); resolve(); } catch (error) { if (missing(error)) resolve(); else reject(error); }
+  }));
+}
+
+// One instance belongs to one authorized title observer lifetime. Operations
+// are serialized so reset/delete always precedes a later create.
+export class NotificationTitleKeyStore {
+  private static tail: Promise<void> = Promise.resolve();
+  private static deletionFailed = false;
+  private secret: string | null = null;
+  private revision = 0;
+  private readonly target = Gio.File.new_for_path(directory).get_child("notification-title.key");
+
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = NotificationTitleKeyStore.tail.then(operation);
+    NotificationTitleKeyStore.tail = result.then(() => {}, () => {});
+    return result;
+  }
+
+  async digest(getTitle: () => string, allowed: () => boolean, clear: () => void): Promise<string | null> {
+    const revision = this.revision;
+    return this.enqueue(async () => {
+      if (revision !== this.revision || !allowed() || NotificationTitleKeyStore.deletionFailed) return null;
+      if (this.secret === null) {
+        if (GLib.mkdir_with_parents(directory, 0o700) !== 0) throw new Error("Cannot create history directory");
+        const folder = Gio.File.new_for_path(directory);
+        const folderInfo = await metadata(folder);
+        if (folderInfo.get_file_type() !== Gio.FileType.DIRECTORY || (folderInfo.get_attribute_uint32("unix::mode") & 0o077) !== 0) throw new Error("History directory is not private");
+        let value: string | null = null;
+        try {
+          const info = await metadata(this.target);
+          if (info.get_file_type() !== Gio.FileType.REGULAR || (info.get_attribute_uint32("unix::mode") & 0o077) !== 0) throw new Error("Notification title key is not private");
+          const bytes = await readKey(this.target);
+          if (bytes === null || bytes.length > 145) throw new Error("Invalid notification title key size");
+          const decoded = new TextDecoder().decode(bytes);
+          if (/^[0-9a-f-]{144}$/.test(decoded)) value = decoded;
+          else throw new Error("Invalid notification title key");
+        } catch (error) {
+          if (!missing(error)) {
+            try { await deleteKey(this.target); } catch (deleteError) { NotificationTitleKeyStore.deletionFailed = true; throw deleteError; }
+            clear();
+          }
+        }
+        if (!allowed() || revision !== this.revision) return null;
+        if (value === null) {
+          value = `${GLib.uuid_string_random()}${GLib.uuid_string_random()}${GLib.uuid_string_random()}${GLib.uuid_string_random()}`;
+          await replaceKey(this.target, new TextEncoder().encode(value));
+        }
+        if (!allowed() || revision !== this.revision) return null;
+        this.secret = value;
+      }
+      if (!allowed() || revision !== this.revision) return null;
+      const title = getTitle();
+      if (!allowed() || revision !== this.revision) return null;
+      return notificationTitleDigest(this.secret, title);
+    });
+  }
+
+  reset(): Promise<void> {
+    this.revision += 1;
+    this.secret = null;
+    return this.enqueue(async () => {
+      try { await deleteKey(this.target); NotificationTitleKeyStore.deletionFailed = false; }
+      catch (error) { NotificationTitleKeyStore.deletionFailed = true; throw error; }
+    });
   }
 }

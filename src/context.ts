@@ -10,11 +10,10 @@ import type { FavoriteReaders } from "./projection.js";
 import { type UsageHistory, rankRecommendations } from "./recommendations.js";
 import { isMarkerCorner } from "./marker-sizing.js";
 import { HistorySession } from "./history-session.js";
-import { stateHistory, notificationTitleKey, clearNotificationTitleKey } from "./state-history.js";
+import { stateHistory, NotificationTitleKeyStore } from "./state-history.js";
 import { localTime, observeFocus } from "./focus-collector.js";
 import { observeNotifications, observeNotificationArrivals } from "./notification-context.js";
 import { NotificationAffinityModel } from "./notification-affinity.js";
-import { readTitleKey } from "./notification-title.js";
 import { workspaceRunningApps } from "./workspace-context.js";
 
 declare function logError(error: unknown, message: string): void;
@@ -64,6 +63,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
   };
   let notifications: ReturnType<typeof observeNotifications> | null = null;
   let titleObserver: ReturnType<typeof observeNotificationArrivals> | null = null;
+  let titleKeyStore: NotificationTitleKeyStore | null = null;
   let titleContexts: { senderAppId: string; titleKey: string }[] = [];
   const notificationAllowed = (): boolean => privacy.get_boolean("remember-app-usage") &&
     settings.get_boolean("use-notifications") && settings.get_uint("recommendation-count") > 0;
@@ -163,6 +163,8 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
         notifications = null;
         titleObserver?.dispose();
         titleObserver = null;
+        titleKeyStore?.reset().catch(report);
+        titleKeyStore = null;
         titleContexts = [];
         for (const remove of disconnects.splice(0)) remove();
         if (learningAllowed()) session.close().catch(report);
@@ -213,30 +215,35 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
           if (titleAffinityAllowed()) {
             if (titleObserver === null) {
               try {
-                titleObserver = observeNotificationArrivals((contexts) => {
-                  const next: { senderAppId: string; titleKey: string }[] = [];
-                  try {
-                    for (const context of contexts) {
-                      const titleKey = readTitleKey(titleAffinityAllowed(), () => context.title,
-                        (title) => notificationTitleKey(title, () => notificationAffinity.clear()));
-                      if (titleKey === null) continue;
-                      next.push({ senderAppId: context.senderAppId, titleKey });
-                      if (context.arrival) notificationAffinity.arrive({ senderAppId: context.senderAppId, titleKey, time: context.time });
-                    }
-                  } catch (error) {
-                    logError(error, "Dash Suggestions notification title affinity unavailable");
-                  }
-                  titleContexts = next;
-                  refresh();
+                const store = new NotificationTitleKeyStore();
+                titleKeyStore = store;
+                titleObserver = observeNotificationArrivals(titleAffinityAllowed, (contexts) => {
+                  void (async () => {
+                    const next: { senderAppId: string; titleKey: string }[] = [];
+                    const keyed = await Promise.all(contexts.map(async (context) => {
+                      if (!titleAffinityAllowed()) return undefined;
+                      const titleKey = await store.digest(context.getTitle, titleAffinityAllowed,
+                        () => notificationAffinity.clear());
+                      if (titleKey === null || !titleAffinityAllowed()) return undefined;
+                      if (context.arrival && titleAffinityAllowed()) notificationAffinity.arrive({ senderAppId: context.senderAppId, titleKey, time: context.time });
+                      return { senderAppId: context.senderAppId, titleKey };
+                    }));
+                    for (const entry of keyed) if (entry !== undefined) next.push(entry);
+                    if (!titleAffinityAllowed() || titleKeyStore !== store) return;
+                    titleContexts = next;
+                    refresh();
+                  })().catch((error: unknown) => logError(error, "Dash Suggestions notification title affinity unavailable"));
                 });
               } catch (error) { logError(error, "Dash Suggestions notification title affinity unavailable"); }
             }
           } else {
             titleObserver?.dispose();
             titleObserver = null;
+            const store = titleKeyStore;
+            titleKeyStore = null;
             titleContexts = [];
             notificationAffinity.clear();
-            clearNotificationTitleKey();
+            store?.reset().catch(report);
             session.markDirty();
             if (learningAllowed()) session.flush().catch(report);
           }
@@ -256,7 +263,9 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
           cancelSave();
           collector.reset();
           session.reset(generation(), learningAllowed()).catch(report);
-          clearNotificationTitleKey();
+          titleContexts = [];
+          notificationAffinity.clear();
+          titleKeyStore?.reset().catch(report);
           refresh();
         };
         const invalidate = (): void => {
