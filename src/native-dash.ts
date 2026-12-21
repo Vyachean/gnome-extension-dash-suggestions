@@ -16,6 +16,10 @@ import { markerPosition, markerSize, type MarkerCorner } from "./marker-sizing.j
 const QUEUE_REDISPLAY = "_queueRedisplay";
 const REDISPLAY = "_redisplay";
 
+function cleanupStep(operation: () => void): void {
+  try { operation(); } catch (error) { logError(error, "Dash Suggestions cleanup failed"); }
+}
+
 interface NativeDash {
   [REDISPLAY]: () => void;
   [QUEUE_REDISPLAY]: () => void;
@@ -688,32 +692,33 @@ export class NativeDashController<App extends Application> {
     this.cleanup = () => {
       active = false;
       cancel();
-      for (const signal of overviewSignals) Main.overview.disconnect(signal);
-      for (const { actor: signalActor, id } of interactionSignals)
+      for (const signal of overviewSignals) cleanupStep(() => Main.overview.disconnect(signal));
+      for (const { actor: signalActor, id } of interactionSignals) cleanupStep(() => {
         if (GObject.signal_handler_is_connected(signalActor, id)) signalActor.disconnect(id);
+      });
       if (observedBox !== null) for (const signal of boxSignals) {
-        if (GObject.signal_handler_is_connected(observedBox, signal)) observedBox.disconnect(signal);
+        cleanupStep(() => {
+          if (observedBox !== null && GObject.signal_handler_is_connected(observedBox, signal)) observedBox.disconnect(signal);
+        });
       }
       boxSignals = [];
       observedBox = null;
-      if (swipeSignal !== 0) swipeTracker?.disconnect(swipeSignal);
-      unsubscribe?.();
-      unsubscribeMarker?.();
+      if (swipeSignal !== 0) cleanupStep(() => swipeTracker?.disconnect(swipeSignal));
+      cleanupStep(() => unsubscribe?.());
+      cleanupStep(() => unsubscribeMarker?.());
       if (!destroyed) {
-        markers.clear();
-        if (destroySignal !== 0) actor.disconnect(destroySignal);
-        if (dash[QUEUE_REDISPLAY] === schedule) {
-          if (descriptor === undefined) {
-            Reflect.deleteProperty(dash, "_queueRedisplay");
-          } else {
-            Object.defineProperty(dash, "_queueRedisplay", descriptor);
-          }
-          originalQueue.call(dash);
-        }
-        if (dash[REDISPLAY] === wrappedRedisplay) {
+        cleanupStep(() => markers.clear());
+        if (destroySignal !== 0) cleanupStep(() => actor.disconnect(destroySignal));
+        const ownsQueue = dash[QUEUE_REDISPLAY] === schedule;
+        if (ownsQueue) cleanupStep(() => {
+          if (descriptor === undefined) Reflect.deleteProperty(dash, "_queueRedisplay");
+          else Object.defineProperty(dash, "_queueRedisplay", descriptor);
+        });
+        if (dash[REDISPLAY] === wrappedRedisplay) cleanupStep(() => {
           if (redisplayDescriptor === undefined) Reflect.deleteProperty(dash, REDISPLAY);
           else Object.defineProperty(dash, REDISPLAY, redisplayDescriptor);
-        }
+        });
+        if (ownsQueue) cleanupStep(() => originalQueue.call(dash));
       }
     };
     try {
