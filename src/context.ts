@@ -267,6 +267,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
               } catch (error) { logError(error, "Dash Suggestions notification title affinity unavailable"); }
             }
           } else {
+            const titleWasActive = titleObserver !== null || titleKeyStore !== null || titleContexts.length > 0;
             titleObserver?.dispose();
             titleObserver = null;
             const store = titleKeyStore;
@@ -275,10 +276,12 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
             titleContexts = [];
             notificationAffinity.clear();
             store?.revoke();
-            const requested = settings.get_uint("title-key-revoke-generation");
-            if (requested === settings.get_uint("title-key-revoke-acknowledged")) settings.set_uint("title-key-revoke-generation", (requested + 1) % 4294967296);
-            session.markDirty();
-            if (learningAllowed()) session.flush().catch(report);
+            if (titleWasActive) {
+              const requested = settings.get_uint("title-key-revoke-generation");
+              if (requested === settings.get_uint("title-key-revoke-acknowledged")) settings.set_uint("title-key-revoke-generation", (requested + 1) % 4294967296);
+              session.markDirty();
+              if (learningAllowed()) session.flush().catch(report);
+            }
           }
         };
         const reconcile = (): void => {

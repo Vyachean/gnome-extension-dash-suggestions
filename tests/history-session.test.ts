@@ -53,6 +53,26 @@ void test("opt-out skips restoring persisted notification affinity", async () =>
   await session.open(1);
   assert.equal(restores, 0);
 });
+void test("ordinary-only history stays untouched while title restore is disallowed", async () => {
+  const model = new UsageModel();
+  model.record("ordinary", now, context);
+  const seeded = encodeHistory(model, 1, now);
+  assert.ok(seeded);
+  let bytes: Uint8Array | null = seeded;
+  let saves = 0;
+  const storage = new HistoryStorage({
+    async read() { return bytes; },
+    async replace(next) { saves += 1; bytes = next; },
+    async remove() { bytes = null; },
+  });
+  const session = new HistorySession(storage, () => now, () => true, {
+    export: () => [], restore: () => {}, clear: () => {},
+  }, () => false);
+  await session.open(1);
+  assert.equal(saves, 0);
+  assert.equal(bytes, seeded);
+  assert.equal(session.snapshot(now, context).get("ordinary")?.frequency, 1);
+});
 void test("restore started during title revoke drops old rows and persists sanitized activity", async () => {
   const model = new UsageModel();
   model.record("ordinary", now, context);

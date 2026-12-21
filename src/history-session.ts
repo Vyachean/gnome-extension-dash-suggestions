@@ -55,9 +55,13 @@ export class HistorySession {
       const bytes = await this.storage.restore();
       if (epoch !== this.epoch) return;
       const affinityStillAuthorized = restoreAffinity && restoreLifetime === this.restoreNotificationAffinity();
+      let hasPersistedNotificationAffinity = false;
       if (bytes !== null) {
         const restored = decodeHistory(bytes, generation, this.clock(), this.eligible,
-          (raw) => { if (affinityStillAuthorized) this.notificationAffinity?.restore(raw, this.clock()); });
+          (raw) => {
+            hasPersistedNotificationAffinity = Array.isArray(raw) && raw.length > 0;
+            if (affinityStillAuthorized) this.notificationAffinity?.restore(raw, this.clock());
+          });
         if (restored === HISTORY_TIMELINE_UNAVAILABLE) {
           // The timestamped document may become readable when wall time
           // recovers. Do not reinterpret it as empty or overwrite it.
@@ -69,7 +73,7 @@ export class HistorySession {
           // Persist the sanitized document after a title-only revoke. This
           // keeps ordinary activity while ensuring the old title rows cannot
           // return after restart, even without another activation.
-          if (!affinityStillAuthorized && this.notificationAffinity !== undefined) this.dirty = true;
+          if (!affinityStillAuthorized && hasPersistedNotificationAffinity && this.notificationAffinity !== undefined) this.dirty = true;
         }
       }
     } finally {
