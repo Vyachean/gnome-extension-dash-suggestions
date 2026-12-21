@@ -23,6 +23,10 @@ function report(error: unknown): void {
   logError(error, "Dash Suggestions history operation failed");
 }
 
+function cleanup(operation: () => void): void {
+  try { operation(); } catch (error) { logError(error, "Dash Suggestions Shell context cleanup failed"); }
+}
+
 interface ParentalFilterSignals {
   connect(signal: "app-filter-changed", callback: () => void): number;
   disconnect(id: number): void;
@@ -163,6 +167,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
     subscribe: (refresh) => {
       const disconnects: (() => void)[] = [];
       let alive = true;
+      let disconnected = false;
       let saveTimer = 0;
       const cancelSave = (): void => {
         if (saveTimer !== 0) {
@@ -171,20 +176,28 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
         }
       };
       const disconnect = (): void => {
+        if (disconnected) return;
+        disconnected = true;
         alive = false;
         titleLifetime += 1;
-        cancelSave();
-        notifications?.dispose();
+        const ordinary = notifications;
         notifications = null;
-        titleObserver?.dispose();
+        const observer = titleObserver;
         titleObserver = null;
         titleObservation += 1;
-        titleKeyStore?.revoke();
+        const store = titleKeyStore;
         titleKeyStore = null;
         titleContexts = [];
-        for (const remove of disconnects.splice(0)) remove();
-        if (learningAllowed()) session.close().catch(report);
-        else session.reset(generation(), false).catch(report);
+        const removals = disconnects.splice(0);
+        cleanup(cancelSave);
+        if (ordinary !== null) cleanup(() => ordinary.dispose());
+        if (observer !== null) cleanup(() => observer.dispose());
+        if (store !== null) cleanup(() => store.revoke());
+        for (const remove of removals) cleanup(remove);
+        try {
+          if (learningAllowed()) session.close().catch(report);
+          else session.reset(generation(), false).catch(report);
+        } catch (error) { report(error); }
       };
       try {
         const collector = observeFocus((id, now, time) => {
@@ -225,8 +238,9 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
               catch (error) { logError(error, "Dash Suggestions notification context unavailable"); }
             }
           } else {
-            notifications?.dispose();
+            const observer = notifications;
             notifications = null;
+            if (observer !== null) cleanup(() => observer.dispose());
           }
           if (titleAffinityAllowed()) {
             if (titleObserver === null) {
@@ -238,6 +252,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
                 let running = false;
                 const epoch = titleLifetime;
                 titleObserver = startTitleObserver(titleAffinityAllowed, (contexts: readonly NotificationTitleContext[]) => {
+                  if (!alive || epoch !== titleLifetime || titleKeyStore !== store) return;
                   notificationAffinity.reconcile(Date.now());
                   const timeline = notificationAffinity.timelineIdentity();
                   pending = contexts.map((context) => ({ ...context, timeline }));
@@ -267,18 +282,26 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
                     } finally { running = false; }
                   })().catch((error: unknown) => logError(error, "Dash Suggestions notification title affinity unavailable"));
                 });
-              } catch (error) { logError(error, "Dash Suggestions notification title affinity unavailable"); }
+              } catch (error) {
+                if (titleKeyStore !== null) {
+                  const failedStore = titleKeyStore;
+                  titleKeyStore = null;
+                  cleanup(() => failedStore.revoke());
+                }
+                logError(error, "Dash Suggestions notification title affinity unavailable");
+              }
             }
           } else {
             const titleWasActive = titleObserver !== null || titleKeyStore !== null || titleContexts.length > 0;
-            titleObserver?.dispose();
+            const observer = titleObserver;
             titleObserver = null;
             const store = titleKeyStore;
             titleKeyStore = null;
             titleLifetime += 1;
             titleContexts = [];
             notificationAffinity.clear();
-            store?.revoke();
+            if (observer !== null) cleanup(() => observer.dispose());
+            if (store !== null) cleanup(() => store.revoke());
             if (titleWasActive) {
               const requested = settings.get_uint("title-key-revoke-generation");
               if (requested === settings.get_uint("title-key-revoke-acknowledged")) settings.set_uint("title-key-revoke-generation", (requested + 1) % 4294967296);
@@ -321,14 +344,16 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
         const clear = (): void => {
           titleLifetime += 1;
           cancelSave();
-          collector.reset();
+          cleanup(collector.reset);
           session.reset(generation(), learningAllowed()).catch(report);
           titleContexts = [];
           notificationAffinity.clear();
-          titleObserver?.dispose();
+          const observer = titleObserver;
           titleObserver = null;
-          titleKeyStore?.revoke();
+          const store = titleKeyStore;
           titleKeyStore = null;
+          if (observer !== null) cleanup(() => observer.dispose());
+          if (store !== null) cleanup(() => store.revoke());
           const requested = settings.get_uint("title-key-revoke-generation");
           if (requested === settings.get_uint("title-key-revoke-acknowledged")) settings.set_uint("title-key-revoke-generation", (requested + 1) % 4294967296);
           refresh();
@@ -411,7 +436,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
         else clear();
         return disconnect;
       } catch (error) {
-        disconnect();
+        try { disconnect(); } catch (cleanupError) { report(cleanupError); }
         throw error;
       }
     },

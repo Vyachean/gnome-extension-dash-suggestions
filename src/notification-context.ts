@@ -6,6 +6,8 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import type * as MessageTray from "resource:///org/gnome/shell/ui/messageTray.js";
 import { type NotificationObservation, notificationEvidence } from "./notification-policy.js";
 
+declare function logError(error: unknown, message: string): void;
+
 type Source = InstanceType<typeof MessageTray.Source>;
 const GTK_APP = "_app";
 
@@ -57,14 +59,22 @@ export function observeNotifications(refresh: () => void): {
   };
   const detach = (source: Source): void => {
     const signal = sources.get(source);
-    if (signal !== undefined) source.disconnect(signal);
     sources.delete(source);
+    if (signal !== undefined) source.disconnect(signal);
   };
   const dispose = (): void => {
+    if (!active) return;
     active = false;
-    cancelExpiry();
-    for (const remove of disconnects.splice(0)) remove();
-    for (const source of sources.keys()) detach(source);
+    const removals = disconnects.splice(0);
+    const ownedSources = [...sources.entries()];
+    sources.clear();
+    try { cancelExpiry(); } catch (error) { logError(error, "Dash Suggestions notification cleanup failed"); }
+    for (const remove of removals) {
+      try { remove(); } catch (error) { logError(error, "Dash Suggestions notification cleanup failed"); }
+    }
+    for (const [source, signal] of ownedSources) {
+      try { source.disconnect(signal); } catch (error) { logError(error, "Dash Suggestions notification cleanup failed"); }
+    }
   };
   try {
     const added = tray.connect("source-added", (_tray, source) => { attach(source); changed(); });
@@ -76,7 +86,7 @@ export function observeNotifications(refresh: () => void): {
     disconnects.push(() => Main.overview.disconnect(showing));
     for (const source of tray.getSources()) attach(source);
   } catch (error) {
-    dispose();
+    try { dispose(); } catch (cleanupError) { logError(cleanupError, "Dash Suggestions notification setup cleanup failed"); }
     throw error;
   }
   return {
@@ -129,14 +139,22 @@ export function observeNotificationArrivals(allowed: () => boolean, update: (con
     if (active) update(current);
   };
   const attach = (source: Source, includeNew: boolean): void => {
+    if (!active) return;
     if (!sources.has(source)) sources.set(source, source.connect("notify::count", () => inspect(source)));
     inspect(includeNew ? source : null);
   };
   const dispose = (): void => {
+    if (!active) return;
     active = false;
-    for (const remove of disconnects.splice(0)) remove();
-    for (const [source, id] of sources) source.disconnect(id);
+    const removals = disconnects.splice(0);
+    const ownedSources = [...sources.entries()];
     sources.clear();
+    for (const remove of removals) {
+      try { remove(); } catch (error) { logError(error, "Dash Suggestions title observer cleanup failed"); }
+    }
+    for (const [source, id] of ownedSources) {
+      try { source.disconnect(id); } catch (error) { logError(error, "Dash Suggestions title observer cleanup failed"); }
+    }
   };
   try {
     const added = tray.connect("source-added", (_tray, source) => attach(source, true));
@@ -149,6 +167,9 @@ export function observeNotificationArrivals(allowed: () => boolean, update: (con
     });
     disconnects.push(() => tray.disconnect(removed));
     for (const source of tray.getSources()) attach(source, false);
-  } catch (error) { dispose(); throw error; }
+  } catch (error) {
+    try { dispose(); } catch (cleanupError) { logError(cleanupError, "Dash Suggestions title observer setup cleanup failed"); }
+    throw error;
+  }
   return { dispose: () => { if (active) dispose(); } };
 }

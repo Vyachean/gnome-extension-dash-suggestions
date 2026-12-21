@@ -765,6 +765,44 @@ export async function run() {
     await titleGateFixture(false);
     await titleGateFixture(true);
 
+    // A failing earlier observer teardown must not skip title observer teardown,
+    // history settlement, or leave a retained callback authorized after stop.
+    const retainedTitleUpdate: { callback?: (contexts: readonly import('../../build/notification-context.js').NotificationTitleContext[]) => void } = {};
+    let ordinaryDisposals = 0;
+    let titleDisposals = 0;
+    let staleRefreshes = 0;
+    settings.set_boolean('learn-usage', true);
+    privacy.set_boolean('remember-app-usage', true);
+    settings.set_boolean('use-notifications', true);
+    settings.set_boolean('use-notification-affinity', true);
+    settings.set_uint('history-reset-ack-generation', settings.get_uint('history-reset-generation'));
+    settings.set_uint('title-key-revoke-generation', settings.get_uint('title-key-revoke-acknowledged'));
+    const teardownSource = shellContextModule.createShellSource(settings, '', {
+        observeNotifications: () => ({
+            snapshot: () => new Map<string, number>(),
+            dispose: () => { ordinaryDisposals++; throw new Error('fixture ordinary cleanup failure'); },
+        }),
+        observeNotificationArrivals: (_allowed, update) => {
+            retainedTitleUpdate.callback = update;
+            return {dispose: () => { titleDisposals++; }};
+        },
+    });
+    const stopTeardown = teardownSource.subscribe(() => staleRefreshes++);
+    await until(() => retainedTitleUpdate.callback !== undefined, 'title observer starts for teardown fixture');
+    stopTeardown();
+    stopTeardown();
+    const invokeRetained = retainedTitleUpdate.callback;
+    required(invokeRetained, 'retained title callback unavailable')([]);
+    assert(ordinaryDisposals === 1 && titleDisposals === 1, 'throwing cleanup skipped or repeated another observer cleanup');
+    assert(staleRefreshes === 0, 'inactive title callback published an observation');
+    settings.set_boolean('use-notification-affinity', originalTitleAffinity);
+    settings.set_boolean('use-notifications', originalNotifications);
+    settings.set_boolean('learn-usage', originalLearn);
+    privacy.set_boolean('remember-app-usage', originalPrivacy);
+    settings.set_uint('title-key-revoke-generation', originalTitleRevoke);
+    settings.set_uint('title-key-revoke-acknowledged', originalTitleRevokeAck);
+    settings.set_uint('history-reset-ack-generation', originalResetAck);
+
     const exclusionSource = shellContextModule.createShellSource(settings);
     const originalSetStrv = settings.set_strv.bind(settings);
     try {

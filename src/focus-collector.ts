@@ -6,6 +6,8 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import { ActivationGate, MIN_DWELL_MS } from "./activation.js";
 import type { TimeContext } from "./history.js";
 
+declare function logError(error: unknown, message: string): void;
+
 export function localTime(now: number): TimeContext {
   const date = new Date(now);
   return { weekday: date.getDay(), hour: date.getHours() };
@@ -69,9 +71,13 @@ export function observeFocus(
     gate.reset();
   };
   const dispose = (): void => {
+    if (!active) return;
     active = false;
-    reset();
-    for (const remove of disconnects.splice(0)) remove();
+    const removals = disconnects.splice(0);
+    try { reset(); } catch (error) { logError(error, "Dash Suggestions focus cleanup failed"); }
+    for (const remove of removals) {
+      try { remove(); } catch (error) { logError(error, "Dash Suggestions focus cleanup failed"); }
+    }
   };
   try {
     const focus = tracker.connect("notify::focus-app", observe);
@@ -88,7 +94,7 @@ export function observeFocus(
     });
     disconnects.push(() => Main.sessionMode.disconnect(session));
   } catch (error) {
-    dispose();
+    try { dispose(); } catch (cleanupError) { logError(cleanupError, "Dash Suggestions focus setup cleanup failed"); }
     throw error;
   }
   return { reset, reconcile: observe, dispose };
