@@ -575,7 +575,7 @@ export class NativeDashController<App extends Application> {
         idle = 0;
         if (interactionActive()) return GLib.SOURCE_REMOVE;
         // Lifecycle callbacks will re-arm this work once Shell has finished
-        // the transition. Never mutate the projected Dash during animation.
+        // the transition. Keep the pending flags intact until that happens.
         if (Main.overview.animationInProgress ||
             (overviewGroup.visible && !Main.overview.visible)) return GLib.SOURCE_REMOVE;
         const applyNative = pendingNativeRedisplay;
@@ -647,8 +647,9 @@ export class NativeDashController<App extends Application> {
       const shouldRank = !interactionActive();
       reconciledThisOpening = true;
       if (!shouldRank) return;
-      pendingNativeRedisplay = false;
-      pendingRanking = false;
+      // Preserve any native queue request received just before `shown`.
+      // Its idle may have deferred during the transition and must be re-armed.
+      if (pendingNativeRedisplay || pendingRanking) schedule(pendingRanking);
       if (shownIdle !== 0) GLib.Source.remove(shownIdle);
       shownIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
         shownIdle = 0;

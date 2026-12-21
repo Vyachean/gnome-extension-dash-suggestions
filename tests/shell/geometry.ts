@@ -280,7 +280,27 @@ export async function run() {
             assert(Reflect.set(dash, '_maxWidth', shrinkWidth),
                 'could not reduce native Dash allocation');
             queueRedisplay().call(dash);
-            await until(() => ids().length < threeIds.length, 'native capacity shrink did not evict visible recommendations');
+            await until(() => ids().length < threeIds.length, 'native capacity shrink did not evict visible recommendations', () => {
+                const focus = global.stage.get_key_focus();
+                const hovered = iconEntries().find(({icon}) => icon.hover);
+                print('DASH_SUGGESTIONS_GEOMETRY_TIMEOUT ' + JSON.stringify({
+                    overviewVisible: Main.overview.visible,
+                    animationInProgress: Main.overview.animationInProgress,
+                    overviewGroupVisible: Main.layoutManager.overviewGroup.visible,
+                    keyFocus: focus === null ? null : {
+                        name: focus.name,
+                        type: focus.constructor?.name,
+                        inDash: (() => {
+                            for (let current: Clutter.Actor | null = focus;
+                                current !== null; current = current.get_parent())
+                                if (current === nativeDash()) return true;
+                            return false;
+                        })(),
+                    },
+                    hoveredIcon: hovered?.id ?? null,
+                    dashIds: ids(),
+                }));
+            });
             const shrunkIds = ids();
             assert(shrunkIds.length >= pinned.length && pinned.every((id, i) => shrunkIds[i] === id),
                 'capacity shrink displaced native favorites');
