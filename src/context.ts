@@ -67,8 +67,6 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
   let titleContexts: { senderAppId: string; titleKey: string }[] = [];
   let titleLifetime = 0;
   let titleObservation = 0;
-  let titlePending: readonly import("./notification-context.js").NotificationTitleContext[] | null = null;
-  let titleRunning = false;
   const notificationAllowed = (): boolean => privacy.get_boolean("remember-app-usage") &&
     settings.get_boolean("use-notifications") && settings.get_uint("recommendation-count") > 0;
   const generation = (): number => settings.get_uint("history-reset-generation");
@@ -168,7 +166,6 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
         notifications = null;
         titleObserver?.dispose();
         titleObserver = null;
-        titlePending = null;
         titleObservation += 1;
         titleKeyStore?.revoke();
         titleKeyStore = null;
@@ -224,19 +221,21 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
               try {
                 const store = new NotificationTitleKeyStore();
                 titleKeyStore = store;
+                let pending: readonly import("./notification-context.js").NotificationTitleContext[] | null = null;
+                let running = false;
+                const epoch = titleLifetime;
                 titleObserver = observeNotificationArrivals(titleAffinityAllowed, (contexts) => {
-                  titlePending = contexts;
+                  pending = contexts;
                   titleObservation += 1;
-                  if (titleRunning) return;
-                  titleRunning = true;
-                  const epoch = titleLifetime;
+                  if (running) return;
+                  running = true;
                   const authorized = (revision: number): boolean => alive && epoch === titleLifetime && revision === titleObservation && titleAffinityAllowed() && titleKeyStore === store;
                   void (async () => {
                     try {
-                      while (titlePending !== null) {
+                      while (pending !== null) {
                         const revision = titleObservation;
-                        const current = titlePending;
-                        titlePending = null;
+                        const current = pending;
+                        pending = null;
                         const next: { senderAppId: string; titleKey: string }[] = [];
                         for (const context of current) {
                           if (!authorized(revision)) break;
@@ -250,7 +249,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
                         }
                         if (authorized(revision)) { titleContexts = next; refresh(); }
                       }
-                    } finally { titleRunning = false; }
+                    } finally { running = false; }
                   })().catch((error: unknown) => logError(error, "Dash Suggestions notification title affinity unavailable"));
                 });
               } catch (error) { logError(error, "Dash Suggestions notification title affinity unavailable"); }
@@ -280,16 +279,20 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
           const requested = settings.get_uint("title-key-revoke-generation");
           const resetPending = resetGeneration !== settings.get_uint("history-reset-ack-generation");
           const pending = requested !== settings.get_uint("title-key-revoke-acknowledged");
+          const lifecycle = titleLifetime;
+          const sessionOpen = learningAllowed() ? session.open(resetGeneration) : Promise.resolve();
           const purge = pending || resetPending ? purgeNotificationTitleKey() : Promise.resolve();
           purge.then(() => {
-            if (pending && requested === settings.get_uint("title-key-revoke-generation")) settings.set_uint("title-key-revoke-acknowledged", requested);
-            if (resetPending && resetGeneration === generation()) settings.set_uint("history-reset-ack-generation", resetGeneration);
-            if (resetGeneration === generation() && learningAllowed()) reconcileNotifications();
-            return session.open(resetGeneration);
-          }).then(reconcile, (error: unknown) => {
+            if (!alive || lifecycle !== titleLifetime || resetGeneration !== generation() ||
+                requested !== settings.get_uint("title-key-revoke-generation") ||
+                requested !== settings.get_uint("title-key-revoke-acknowledged") && pending) return;
+            if (pending) settings.set_uint("title-key-revoke-acknowledged", requested);
+            if (resetPending) settings.set_uint("history-reset-ack-generation", resetGeneration);
+            reconcileNotifications();
+          }).catch((error: unknown) => {
             report(error);
-            reconcile();
           });
+          void sessionOpen.then(reconcile, (error: unknown) => { report(error); reconcile(); });
         };
         const clear = (): void => {
           titleLifetime += 1;
@@ -363,15 +366,18 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
           clear();
           const requested = settings.get_uint("title-key-revoke-generation");
           const resetGeneration = generation();
+          const lifecycle = titleLifetime;
           purgeNotificationTitleKey().then(() => {
-            if (requested === settings.get_uint("title-key-revoke-generation")) settings.set_uint("title-key-revoke-acknowledged", requested);
-            if (resetGeneration === generation()) settings.set_uint("history-reset-ack-generation", resetGeneration);
-            if (resetGeneration === generation() && learningAllowed()) reconcileNotifications();
+            if (!alive || lifecycle !== titleLifetime || requested !== settings.get_uint("title-key-revoke-generation") || resetGeneration !== generation()) return;
+            if (requested !== settings.get_uint("title-key-revoke-acknowledged")) settings.set_uint("title-key-revoke-acknowledged", requested);
+            settings.set_uint("history-reset-ack-generation", resetGeneration);
+            if (learningAllowed()) reconcileNotifications();
           }, report);
         });
         disconnects.push(() => settings.disconnect(reset));
         const filter = parentalSignals.connect("app-filter-changed", invalidate);
         disconnects.push(() => parentalSignals.disconnect(filter));
+        reconcileNotifications();
         if (learningAllowed()) restore();
         else clear();
         return disconnect;
