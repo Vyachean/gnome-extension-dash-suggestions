@@ -411,6 +411,7 @@ export class NativeDashController<App extends Application> {
     let unsubscribe: (() => void) | null = null;
     let unsubscribeMarker: (() => void) | null = null;
     let idle = 0;
+    let shownIdle = 0;
     let pendingNativeRedisplay = false;
     let pendingRanking = false;
     const overviewSignals: number[] = [];
@@ -447,6 +448,10 @@ export class NativeDashController<App extends Application> {
       if (idle !== 0) {
         GLib.Source.remove(idle);
         idle = 0;
+      }
+      if (shownIdle !== 0) {
+        GLib.Source.remove(shownIdle);
+        shownIdle = 0;
       }
     };
 
@@ -601,6 +606,10 @@ export class NativeDashController<App extends Application> {
     // GNOME can emit hidden and immediately begin a queued reopening in
     // the same stack. Commit here, before the next transition, not at idle.
     const onHidden = (): void => {
+      if (shownIdle !== 0) {
+        GLib.Source.remove(shownIdle);
+        shownIdle = 0;
+      }
       reconciledThisOpening = false;
       schedule(true);
     };
@@ -610,8 +619,15 @@ export class NativeDashController<App extends Application> {
       const shouldRank = !interactionActive();
       reconciledThisOpening = true;
       if (!shouldRank) return;
-      committing = true;
-      try { reconcile(true, true); } finally { committing = false; }
+      if (shownIdle !== 0) GLib.Source.remove(shownIdle);
+      shownIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+        shownIdle = 0;
+        if (!active || destroyed || !Main.overview.visible || Main.overview.animationInProgress ||
+            interactionActive()) return GLib.SOURCE_REMOVE;
+        committing = true;
+        try { reconcile(true, true); } finally { committing = false; }
+        return GLib.SOURCE_REMOVE;
+      });
     };
 
     // GNOME 51's normal show path makes the overview group visible before
