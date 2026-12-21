@@ -58,6 +58,8 @@ npm run check
 
 GitHub Actions selects checks by changed paths: documentation checks, package/verifier checks, or the full suite (strict TypeScript, Oxlint, unit tests, reproducible archives, Extstream package verification and real GNOME Shell/GTK integration). Releases always require the full suite. See [development](docs/development.md) and [releasing](docs/releasing.md). Project plans are maintained in GitHub Issues.
 
+Reproduce the GNOME 51 demonstration capture locally with `bash scripts/capture-screenshots.sh`. It renders the packaged extension with synthetic app fixtures in an isolated container and compares two independent runs. The manual and pull request workflow uploads the PNGs and diagnostics as an artifact without blocking CI. See [screenshot capture](docs/screenshots.md) for output and review details.
+
 The manager-architect's issue and ProPR process is documented in [task-setter workflow](docs/task-setter-workflow.md).
 
 ## License

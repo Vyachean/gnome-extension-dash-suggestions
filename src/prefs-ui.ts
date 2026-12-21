@@ -20,7 +20,7 @@ export interface DelayedPreferencesSettings {
 
 // Standalone UI construction; translation domain and settings are supplied by
 // the GNOME preferences entrypoint, not by a test-only Shell shim.
-export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Settings, _: (message: string) => string, operations: PreferencesSettingsOperations = {}): void {
+export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Settings, _: (message: string) => string, operations: PreferencesSettingsOperations = {}): { pages: Adw.PreferencesPage[]; recommendationGroups: Adw.PreferencesGroup[] } {
   const setBoolean = (key: string, value: boolean, write: () => boolean): boolean => operations.setBoolean?.(key, value, write) ?? write();
   const setUint = (key: string, value: number, write: () => boolean): boolean => operations.setUint?.(key, value, write) ?? write();
   // Use a private delayed view for the two-key privacy transaction. Applying
@@ -175,4 +175,5 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
     return false;
   });
   window.connect("destroy", dispose);
+  return { pages: [page, exclusions.page], recommendationGroups: [group, markerGroup, privacy] };
 }
