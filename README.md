@@ -58,6 +58,8 @@ npm run check
 
 GitHub Actions selects checks by changed paths: documentation checks, package/verifier checks, or the full suite (strict TypeScript, Oxlint, unit tests, reproducible archives, Extstream package verification and real GNOME Shell/GTK integration). Releases always require the full suite. See [development](docs/development.md) and [releasing](docs/releasing.md). Project plans are maintained in GitHub Issues.
 
+The manager-architect's issue and ProPR process is documented in [task-setter workflow](docs/task-setter-workflow.md).
+
 ## License
 
 Dash Suggestions is free software under the [GNU General Public License, version 3 or later](LICENSE) (GPL-3.0-or-later). The original author is [Vyachean](https://github.com/Vyachean). The [NOTICE](NOTICE) contains the original copyright and author-attribution term under GPLv3 section 7(b).
