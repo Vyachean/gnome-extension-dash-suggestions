@@ -9,7 +9,12 @@ install -d -m 0755 /opt/dash-test
 install -m 0644 /test-build/{prefs-smoke,geometry,performance,native-fixture,smoke,learning-window,capture,prefs-capture}.js /opt/dash-test/
 install -m 0755 /test-source/{small-monitor,run}.sh /opt/dash-test/
 mkdir -p /usr/share/applications
-for name in pinned alpha beta gamma delta hidden; do
+if [[ "${DASH_SCREENSHOT_CAPTURE:-0}" == 1 ]]; then
+  fixture_names=(pinned alpha beta gamma)
+else
+  fixture_names=(pinned alpha beta gamma delta hidden)
+fi
+for name in "${fixture_names[@]}"; do
   title="Dash Test $name"
   icon=application-x-executable
   if [[ "${DASH_SCREENSHOT_CAPTURE:-0}" == 1 ]]; then
@@ -22,6 +27,7 @@ for name in pinned alpha beta gamma delta hidden; do
   fi
   printf '[Desktop Entry]\nType=Application\nName=%s\nExec=/usr/bin/true\nIcon=%s\nTerminal=false\n' "$title" "$icon" > "/usr/share/applications/dash-test-$name.desktop"
 done
+if [[ "${DASH_SCREENSHOT_CAPTURE:-0}" != 1 ]]; then
 printf 'NoDisplay=true\n' >> /usr/share/applications/dash-test-hidden.desktop
 # GTK Notifications identifies applications by their valid GApplication ID.
 # Keep this synthetic app installed only in the disposable Shell fixture.
@@ -41,6 +47,7 @@ for name in Alpha Beta Running; do
   app_id="org.gnome.DashTest.$name"
   printf '[Desktop Entry]\nType=Application\nName=Learning fixture %s\nExec=gjs -m /opt/dash-test/learning-window.js %s\nIcon=application-x-executable\nTerminal=false\n' "$name" "$app_id" > "/usr/share/applications/$app_id.desktop"
 done
+fi
 printf '%s\n' 'DASH_TEST_STAGE fixtures-ready'
 # Only the disposable container's system bus is started as root.
 install -d -m 0755 /run/dbus
