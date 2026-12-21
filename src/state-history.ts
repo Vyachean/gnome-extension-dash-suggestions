@@ -9,11 +9,7 @@ declare const TextEncoder: { new(): { encode(input: string): Uint8Array } };
 declare const TextDecoder: { new(): { decode(input: Uint8Array): string } };
 
 const directory = GLib.build_filenamev([GLib.get_user_state_dir(), "dash-suggestions"]);
-const file = Gio.File.new_for_path(directory).get_child("history.json");
-export const stateHistory = new HistoryStorage(new GioHistoryFile(file, (create) => {
-  if (create && GLib.mkdir_with_parents(directory, 0o700) !== 0) throw new Error("Cannot create history directory");
-  return true;
-}));
+export const stateHistory = new HistoryStorage(new GioHistoryFile(() => Gio.File.new_for_path(directory).get_child("history.json"), directory));
 
 export function notificationTitleDigest(secret: string, title: string): string {
   return GLib.compute_hmac_for_string(GLib.ChecksumType.SHA256, secret, title, -1);
@@ -116,4 +112,15 @@ export class NotificationTitleKeyStore {
       catch (error) { NotificationTitleKeyStore.deletionFailed = true; throw error; }
     });
   }
+
+  // End this observer lifetime without removing an established on-disk key.
+  revoke(): void {
+    this.revision += 1;
+    this.secret = null;
+  }
+}
+
+// Purge does not depend on an active observer (for example after cold start).
+export function purgeNotificationTitleKey(): Promise<void> {
+  return new NotificationTitleKeyStore().reset();
 }

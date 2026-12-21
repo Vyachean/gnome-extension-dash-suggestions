@@ -12,6 +12,12 @@ function missing(error: unknown): boolean {
   return error instanceof GLib.Error && error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND);
 }
 
+function metadata(file: Gio.File): Promise<Gio.FileInfo> {
+  return new Promise((resolve, reject) => file.query_info_async("standard::type,unix::mode", Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, PRIORITY, null, (_source, result) => {
+    try { resolve(file.query_info_finish(result)); } catch (error) { reject(error); }
+  }));
+}
+
 function openFile(file: Gio.File): Promise<Gio.FileInputStream> {
   return new Promise((resolve, reject) => {
     file.read_async(PRIORITY, null, (_source, result) => {
@@ -39,13 +45,30 @@ function closeStream(stream: Gio.InputStream): Promise<void> {
 }
 
 export class GioHistoryFile implements HistoryFile {
-  constructor(private readonly file: Gio.File, private readonly prepare?: (create: boolean) => boolean) {}
+  private bootstrapped = false;
+  constructor(private readonly fileSource: Gio.File | (() => Gio.File), private readonly directory?: string) {}
+
+  private get file(): Gio.File { return typeof this.fileSource === "function" ? this.fileSource() : this.fileSource; }
+
+  private async prepare(create: boolean): Promise<void> {
+    if (this.directory === undefined) return;
+    if (create && !this.bootstrapped) {
+      if (GLib.mkdir_with_parents(this.directory, 0o700) !== 0) throw new Error("Cannot create history directory");
+      this.bootstrapped = true;
+    }
+    const folder = Gio.File.new_for_path(this.directory);
+    try {
+      const info = await metadata(folder);
+      if (info.get_file_type() !== Gio.FileType.DIRECTORY || (info.get_attribute_uint32("unix::mode") & 0o077) !== 0)
+        throw new Error("History directory is not private");
+    } catch (error) { if (!create && missing(error)) return; throw error; }
+  }
 
   async read(): Promise<Uint8Array | null> {
     let stream: Gio.FileInputStream;
     try {
-      if (this.prepare?.(false) === false) return null;
-      const info = this.file.query_info("standard::type,unix::mode", Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+      await this.prepare(false);
+      const info = await metadata(this.file);
       if (info.get_file_type() !== Gio.FileType.REGULAR ||
           (info.get_attribute_uint32("unix::mode") & 0o077) !== 0) {
         throw new Error("History file is not a private regular file");
@@ -74,8 +97,12 @@ export class GioHistoryFile implements HistoryFile {
 
   replace(bytes: Uint8Array): Promise<void> {
     if (bytes.byteLength > MAX_HISTORY_BYTES) return Promise.reject(new Error("History is too large"));
-    try { this.prepare?.(true); } catch (error) { return Promise.reject(error); }
-    return new Promise((resolve, reject) => {
+    return this.replaceAsync(bytes);
+  }
+
+  private async replaceAsync(bytes: Uint8Array): Promise<void> {
+      await this.prepare(true);
+      await new Promise<void>((resolve, reject) => {
       this.file.replace_contents_bytes_async(
         new GLib.Bytes(bytes), null, false,
         Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION,
@@ -86,12 +113,18 @@ export class GioHistoryFile implements HistoryFile {
             resolve();
           } catch (error) { reject(error); }
         });
-    });
+      });
   }
 
   remove(): Promise<void> {
-    try { if (this.prepare?.(false) === false) return Promise.resolve(); } catch (error) { return Promise.reject(error); }
-    return new Promise((resolve, reject) => {
+    return this.removeAsync();
+  }
+
+  private async removeAsync(): Promise<void> {
+    await this.prepare(false);
+    const info = await metadata(this.file).catch(error => { if (missing(error)) return null; throw error; });
+    if (info !== null && (info.get_file_type() !== Gio.FileType.REGULAR || (info.get_attribute_uint32("unix::mode") & 0o077) !== 0)) throw new Error("History file is not a private regular file");
+    await new Promise<void>((resolve, reject) => {
       this.file.delete_async(PRIORITY, null, (_source, result) => {
         try {
           if (!this.file.delete_finish(result)) throw new Error("History deletion failed");

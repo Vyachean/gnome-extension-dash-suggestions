@@ -75,6 +75,10 @@ function is_state_history(value: unknown): value is Pick<typeof import('../../bu
     return typeof value === 'object' && value !== null && 'notificationTitleDigest' in value && typeof value.notificationTitleDigest === 'function';
 }
 
+function is_title_key_store(value: unknown): value is Pick<typeof import('../../build/state-history.js'), 'NotificationTitleKeyStore' | 'purgeNotificationTitleKey'> {
+    return typeof value === 'object' && value !== null && 'NotificationTitleKeyStore' in value && typeof value.NotificationTitleKeyStore === 'function' && 'purgeNotificationTitleKey' in value && typeof value.purgeNotificationTitleKey === 'function';
+}
+
 function is_history_format(value: unknown): value is Pick<typeof import('../../build/history-format.js'), 'encodeHistory' | 'decodeHistory' | 'HISTORY_TIMELINE_UNAVAILABLE' | 'MAX_HISTORY_BYTES'> {
     return typeof value === 'object' && value !== null && 'encodeHistory' in value && typeof value.encodeHistory === 'function' && 'decodeHistory' in value && typeof value.decodeHistory === 'function' && 'HISTORY_TIMELINE_UNAVAILABLE' in value && typeof value.HISTORY_TIMELINE_UNAVAILABLE === 'symbol' && 'MAX_HISTORY_BYTES' in value && typeof value.MAX_HISTORY_BYTES === 'number';
 }
@@ -112,9 +116,22 @@ async function checkStorage() {
     const ext = extension();
     const stateHistoryModule: unknown = await import(ext.dir.get_child('state-history.js').get_uri());
     if (!is_state_history(stateHistoryModule)) throw new Error('missing title digest export');
+    if (!is_title_key_store(stateHistoryModule)) throw new Error('missing title key store exports');
     const firstDigest = stateHistoryModule.notificationTitleDigest('test-secret', 'exact title');
     assert(firstDigest === stateHistoryModule.notificationTitleDigest('test-secret', 'exact title'), 'title digest stability');
     assert(firstDigest !== stateHistoryModule.notificationTitleDigest('test-secret', 'different title'), 'title digest separation');
+    const keyStore = new stateHistoryModule.NotificationTitleKeyStore();
+    const firstKeyDigest = await keyStore.digest(() => 'lifecycle title', () => true, () => {});
+    assert(firstKeyDigest !== null, 'title key was not created');
+    const keyPath = Gio.File.new_for_path(GLib.build_filenamev([GLib.get_user_state_dir(), 'dash-suggestions', 'notification-title.key']));
+    keyStore.revoke();
+    assert(keyPath.query_exists(null), 'ordinary observer revocation deleted established key');
+    const reenabledStore = new stateHistoryModule.NotificationTitleKeyStore();
+    assert(await reenabledStore.digest(() => 'lifecycle title', () => true, () => {}) === firstKeyDigest,
+        're-enabled observer did not restore usable title associations');
+    reenabledStore.revoke();
+    await stateHistoryModule.purgeNotificationTitleKey();
+    assert(!keyPath.query_exists(null), 'cold purge left title key on disk');
     const moduleUrl = (name: string) => ext.dir.get_child(name + '.js').get_uri();
     const historyModule: unknown = await import(moduleUrl('history'));
     if (!is_history(historyModule)) throw new Error('missing history exports');
@@ -133,7 +150,7 @@ async function checkStorage() {
     const {GioHistoryFile} = gio_history_fileModule;
     const directory = GLib.dir_make_tmp('dash-suggestions-history-XXXXXX');
     const file = Gio.File.new_for_path(directory).get_child('history.json');
-    const storage = new HistoryStorage(new GioHistoryFile(file));
+    const storage = new HistoryStorage(new GioHistoryFile(file, directory));
     const now = Date.now();
     const context = {weekday: 1, hour: 9};
     const model = new UsageModel();

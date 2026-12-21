@@ -4,6 +4,10 @@ import Adw from "gi://Adw";
 import Gio from "gi://Gio";
 import Gtk from "gi://Gtk";
 import { exclusionsPage } from "./prefs-exclusions.js";
+import { purgeNotificationTitleKey } from "./state-history.js";
+
+declare function logError(error: unknown, message: string): void;
+const purgeTitleKey = (): void => { purgeNotificationTitleKey().catch(error => logError(error, "Dash Suggestions notification title key purge failed")); };
 
 export interface PreferencesSettingsOperations {
   setBoolean?: (key: string, value: boolean, write: () => boolean) => boolean;
@@ -120,6 +124,7 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
     // apply() has no result: success here means the request was staged and
     // submitted, not that the backend durably stored it.
     privacySettings.apply();
+    purgeTitleKey();
   });
   privacy.add(learn);
   const time = new Adw.SwitchRow({
@@ -158,6 +163,7 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
       reset.subtitle = _("Could not clear learned history. Check that the settings are writable and try again.");
       return;
     }
+    purgeTitleKey();
     reset.subtitle = resetSubtitle;
   });
   reset.add_suffix(button);

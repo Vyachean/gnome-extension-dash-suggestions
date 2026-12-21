@@ -10,7 +10,7 @@ import type { FavoriteReaders } from "./projection.js";
 import { type UsageHistory, rankRecommendations } from "./recommendations.js";
 import { isMarkerCorner } from "./marker-sizing.js";
 import { HistorySession } from "./history-session.js";
-import { stateHistory, NotificationTitleKeyStore } from "./state-history.js";
+import { stateHistory, NotificationTitleKeyStore, purgeNotificationTitleKey } from "./state-history.js";
 import { localTime, observeFocus } from "./focus-collector.js";
 import { observeNotifications, observeNotificationArrivals } from "./notification-context.js";
 import { NotificationAffinityModel } from "./notification-affinity.js";
@@ -65,6 +65,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
   let titleObserver: ReturnType<typeof observeNotificationArrivals> | null = null;
   let titleKeyStore: NotificationTitleKeyStore | null = null;
   let titleContexts: { senderAppId: string; titleKey: string }[] = [];
+  let titleLifetime = 0;
   const notificationAllowed = (): boolean => privacy.get_boolean("remember-app-usage") &&
     settings.get_boolean("use-notifications") && settings.get_uint("recommendation-count") > 0;
   const generation = (): number => settings.get_uint("history-reset-generation");
@@ -158,12 +159,13 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
       };
       const disconnect = (): void => {
         alive = false;
+        titleLifetime += 1;
         cancelSave();
         notifications?.dispose();
         notifications = null;
         titleObserver?.dispose();
         titleObserver = null;
-        titleKeyStore?.reset().catch(report);
+        titleKeyStore?.revoke();
         titleKeyStore = null;
         titleContexts = [];
         for (const remove of disconnects.splice(0)) remove();
@@ -218,18 +220,21 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
                 const store = new NotificationTitleKeyStore();
                 titleKeyStore = store;
                 titleObserver = observeNotificationArrivals(titleAffinityAllowed, (contexts) => {
+                  const epoch = titleLifetime;
+                  const authorized = (): boolean => alive && epoch === titleLifetime && titleAffinityAllowed() && titleKeyStore === store;
                   void (async () => {
+                    if (!authorized()) return;
                     const next: { senderAppId: string; titleKey: string }[] = [];
                     const keyed = await Promise.all(contexts.map(async (context) => {
-                      if (!titleAffinityAllowed()) return undefined;
-                      const titleKey = await store.digest(context.getTitle, titleAffinityAllowed,
+                      if (!authorized()) return undefined;
+                      const titleKey = await store.digest(context.getTitle, authorized,
                         () => notificationAffinity.clear());
-                      if (titleKey === null || !titleAffinityAllowed()) return undefined;
-                      if (context.arrival && titleAffinityAllowed()) notificationAffinity.arrive({ senderAppId: context.senderAppId, titleKey, time: context.time });
+                      if (!authorized() || titleKey === null) return undefined;
+                      if (context.arrival) notificationAffinity.arrive({ senderAppId: context.senderAppId, titleKey, time: context.time });
                       return { senderAppId: context.senderAppId, titleKey };
                     }));
                     for (const entry of keyed) if (entry !== undefined) next.push(entry);
-                    if (!titleAffinityAllowed() || titleKeyStore !== store) return;
+                    if (!authorized()) return;
                     titleContexts = next;
                     refresh();
                   })().catch((error: unknown) => logError(error, "Dash Suggestions notification title affinity unavailable"));
@@ -241,9 +246,11 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
             titleObserver = null;
             const store = titleKeyStore;
             titleKeyStore = null;
+            titleLifetime += 1;
             titleContexts = [];
             notificationAffinity.clear();
-            store?.reset().catch(report);
+            store?.revoke();
+            purgeNotificationTitleKey().catch(report);
             session.markDirty();
             if (learningAllowed()) session.flush().catch(report);
           }
@@ -260,12 +267,14 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
           });
         };
         const clear = (): void => {
+          titleLifetime += 1;
           cancelSave();
           collector.reset();
           session.reset(generation(), learningAllowed()).catch(report);
           titleContexts = [];
           notificationAffinity.clear();
-          titleKeyStore?.reset().catch(report);
+          titleKeyStore?.revoke();
+          purgeNotificationTitleKey().catch(report);
           refresh();
         };
         const invalidate = (): void => {
