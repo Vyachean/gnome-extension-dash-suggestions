@@ -89,6 +89,41 @@ void test("clear resets associations and backwards timestamps are rejected", () 
   assert.equal(model.scores("mail", context.titleKey, now).size, 0);
 });
 
+void test("only live samples initiate rollback; obsolete and pending arrivals cannot cross a discontinuity", () => {
+  const model = new NotificationAffinityModel();
+  const base = now;
+  model.arrive({ ...context, time: base });
+  const identity = model.timelineIdentity();
+  // The delayed event carries its old event time, but that is not a clock sample.
+  assert.equal(model.activate({ appId: "target", time: base + 1000 }), true);
+  assert.equal(model.arrive({ ...context, time: base + 500 }, identity), false);
+  assert.equal(model.activate({ appId: "target", time: base + 2000 }), false);
+
+  model.arrive({ ...context, time: base + 5000 });
+  const obsolete = model.timelineIdentity();
+  assert.equal(model.scores("mail", context.titleKey, base - 60_000).size, 0);
+  assert.equal(model.arrive({ ...context, time: base - 1000 }, obsolete), false);
+  assert.equal(model.activate({ appId: "target", time: base - 50_000 }), false);
+  assert.equal(model.arrive({ ...context, time: base - 49_000 }), true);
+  assert.equal(model.activate({ appId: "target", time: base - 48_000 }), true);
+  assert.equal(model.arrive({ ...context, time: base - 47_000 }), true);
+  assert.equal(model.activate({ appId: "target", time: base - 46_000 }), true);
+  assert.ok((model.scores("mail", context.titleKey, base - 45_000).get("target") ?? 0) > 0);
+});
+
+void test("bounded rollback shifts title rows together and preserves score age", () => {
+  const model = new NotificationAffinityModel();
+  record(model, "target", now - 10_000);
+  record(model, "target", now - 5_000);
+  const before = model.scores("mail", context.titleKey, now).get("target");
+  const correction = 60_000;
+  const after = model.scores("mail", context.titleKey, now - correction).get("target");
+  assert.equal(after, before);
+  const restored = new NotificationAffinityModel();
+  restored.restore(model.export(now - correction), now - correction);
+  assert.equal(restored.scores("mail", context.titleKey, now - correction).get("target"), after);
+});
+
 void test("title getter is never evaluated while title affinity is off", () => {
   let reads = 0;
   assert.equal(readTitleKey(false, () => { reads++; return "sensitive"; }, (title) => title), null);
