@@ -295,8 +295,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
           const purge = pending || resetPending ? purgeTitleKey() : Promise.resolve();
           purge.then(() => {
             if (!alive || lifecycle !== titleLifetime || resetGeneration !== generation() ||
-                requested !== settings.get_uint("title-key-revoke-generation") ||
-                requested !== settings.get_uint("title-key-revoke-acknowledged") && pending) return;
+                requested !== settings.get_uint("title-key-revoke-generation")) return;
             if (pending) settings.set_uint("title-key-revoke-acknowledged", requested);
             if (resetPending) settings.set_uint("history-reset-ack-generation", resetGeneration);
             reconcileNotifications();

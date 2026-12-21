@@ -102,13 +102,14 @@ export class GioHistoryFile implements HistoryFile {
 
   private async replaceAsync(bytes: Uint8Array): Promise<void> {
       await this.prepare(true);
+      const file = this.file;
       await new Promise<void>((resolve, reject) => {
-      this.file.replace_contents_bytes_async(
+      file.replace_contents_bytes_async(
         new GLib.Bytes(bytes), null, false,
         Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION,
         null, (_source, result) => {
           try {
-            const [ok] = this.file.replace_contents_finish(result);
+            const [ok] = file.replace_contents_finish(result);
             if (!ok) throw new Error("History replacement failed");
             resolve();
           } catch (error) { reject(error); }
@@ -122,12 +123,13 @@ export class GioHistoryFile implements HistoryFile {
 
   private async removeAsync(): Promise<void> {
     await this.prepare(false);
-    const info = await metadata(this.file).catch(error => { if (missing(error)) return null; throw error; });
+    const file = this.file;
+    const info = await metadata(file).catch(error => { if (missing(error)) return null; throw error; });
     if (info !== null && (info.get_file_type() !== Gio.FileType.REGULAR || (info.get_attribute_uint32("unix::mode") & 0o077) !== 0)) throw new Error("History file is not a private regular file");
     await new Promise<void>((resolve, reject) => {
-      this.file.delete_async(PRIORITY, null, (_source, result) => {
+      file.delete_async(PRIORITY, null, (_source, result) => {
         try {
-          if (!this.file.delete_finish(result)) throw new Error("History deletion failed");
+          if (!file.delete_finish(result)) throw new Error("History deletion failed");
           resolve();
         } catch (error) {
           if (missing(error)) resolve();
