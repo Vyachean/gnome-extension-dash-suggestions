@@ -223,6 +223,20 @@ settle();
 const setupWindow = new Adw.PreferencesWindow();
 const setupError = new Error('injected preferences setup failure');
 let caughtSetupError: unknown;
+const sentinelPage = new Adw.PreferencesPage({title: 'Existing page'});
+setupWindow.add(sentinelPage);
+const nativeAdd = setupWindow.add.bind(setupWindow);
+const nativeRemove = setupWindow.remove.bind(setupWindow);
+let failedPage: Adw.PreferencesPage | null = null;
+const removedPages: Adw.PreferencesPage[] = [];
+setupWindow.add = (page: Adw.PreferencesPage) => {
+    nativeAdd(page);
+    failedPage = page;
+};
+setupWindow.remove = (page: Adw.PreferencesPage) => {
+    removedPages.push(page);
+    nativeRemove(page);
+};
 try {
     try {
         fillPreferences(setupWindow, settings, t, {
@@ -232,8 +246,15 @@ try {
         caughtSetupError = error;
     }
     assert(caughtSetupError === setupError, 'partial setup preserves the original exception');
-    assert([...walk(setupWindow)].every(widget => !(widget instanceof Adw.PreferencesPage)), 'partial setup removes its half-added page');
+    setupWindow.present();
+    settle();
+    assert(failedPage !== null && removedPages.length === 1 && removedPages[0] === failedPage,
+        'partial setup removes its exact half-added page once');
+    assert(setupWindow.visible_page === sentinelPage && setupWindow.visible_page !== failedPage,
+        'partial setup leaves the pre-existing page visible');
 } finally {
+    setupWindow.add = nativeAdd;
+    setupWindow.remove = nativeRemove;
     setupWindow.close();
 }
 
