@@ -218,4 +218,57 @@ assert(settings.get_uint('history-reset-generation') === failureGeneration, 'fai
 assert(failedReset.subtitle === t('Could not clear learned history. Check that the settings are writable and try again.'), 'clear write failure reports localized error');
 failureWindow.close();
 settle();
+// A failure after the marker settings observer has been acquired must remove
+// its page and preserve the exact setup exception.
+const setupWindow = new Adw.PreferencesWindow();
+const setupError = new Error('injected preferences setup failure');
+let caughtSetupError: unknown;
+try {
+    try {
+        fillPreferences(setupWindow, settings, t, {
+            onSettingsSignal: signal => { if (signal === 'writable-changed::learn-usage') throw setupError; },
+        });
+    } catch (error) {
+        caughtSetupError = error;
+    }
+    assert(caughtSetupError === setupError, 'partial setup preserves the original exception');
+    assert([...walk(setupWindow)].every(widget => !(widget instanceof Adw.PreferencesPage)), 'partial setup removes its half-added page');
+} finally {
+    setupWindow.close();
+}
+
+// A disconnect failure must not skip delayed revert or other observers.
+const closeWindow = new Adw.PreferencesWindow();
+let markerDisconnectFailed = false;
+let revertReached = false;
+let settingsDisconnectReached = false;
+let closeFilled = false;
+let retainedReset: Gtk.Button | null = null;
+try {
+fillPreferences(closeWindow, settings, t, {
+    disconnectSettings: (_signal, disconnect) => {
+        if (!markerDisconnectFailed) {
+            markerDisconnectFailed = true;
+            throw new Error('injected disconnect failure');
+        }
+        settingsDisconnectReached = true;
+        disconnect();
+    },
+    createDelayedSettings: source => {
+        const delayed = new Gio.Settings({settings_schema: source.settings_schema, path: source.path});
+        delayed.delay();
+        return {set_boolean: (key, value) => delayed.set_boolean(key, value), set_uint: (key, value) => delayed.set_uint(key, value), apply: () => delayed.apply(), revert: () => { revertReached = true; delayed.revert(); }};
+    },
+});
+retainedReset = required([...walk(closeWindow)].find((widget): widget is Gtk.Button => widget instanceof Gtk.Button && widget.label === t('Clear')), 'retained closed reset button');
+closeFilled = true;
+} finally {
+    closeWindow.close();
+}
+settle();
+assert(closeFilled && markerDisconnectFailed && settingsDisconnectReached && revertReached, 'close continues through disconnect failure to later cleanup');
+const retainedGeneration = settings.get_uint('history-reset-generation');
+required(retainedReset, 'retained closed reset button').emit('clicked');
+assert(settings.get_uint('history-reset-generation') === retainedGeneration, 'retained callback cannot write after close');
+print('DASH_SUGGESTIONS_PREFS_LIFECYCLE_OK');
 print(translated ? 'DASH_SUGGESTIONS_TRANSLATION_OK' : 'DASH_SUGGESTIONS_PREFS_OK');

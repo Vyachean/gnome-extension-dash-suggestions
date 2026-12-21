@@ -155,6 +155,7 @@ jobs:
             -v "$PWD/build-tests/shell:/test-build:ro" \
             dash-suggestions-shell-test 2>&1 | tee test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_PREFS_OK" test-results/shell.log
+          grep -Fx "DASH_SUGGESTIONS_PREFS_LIFECYCLE_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_TRANSLATION_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_GEOMETRY_OK" test-results/shell.log
           grep -F "DASH_SUGGESTIONS_MEMBERSHIP {" test-results/shell.log
