@@ -16,6 +16,11 @@ const id = (name: string) => 'dash-test-' + name + '.desktop';
 const pinned = id('pinned');
 const expected = [pinned, id('alpha'), id('beta'), id('gamma')];
 export const METRICS = {};
+const replacementRedisplay = function replacementRedisplay() {};
+
+function is_controller(value: unknown): value is new (source: object) => {enable(): void; disable(): void} {
+    return typeof value === 'function';
+}
 
 
 async function until(predicate: () => boolean, description: string) {
@@ -65,6 +70,70 @@ async function toggle(enabled: boolean) {
     assert(ok, 'Extension manager rejected toggle');
     await until(() => state() === (enabled ? ACTIVE : INACTIVE),
         'extension state: ' + enabled);
+}
+
+async function checkNativeControllerTeardown(): Promise<void> {
+    assert(state() === INACTIVE, 'controller teardown fixture requires disabled extension');
+    const ext = extension();
+    const module: unknown = await import(ext.dir.get_child('native-dash.js').get_uri());
+    const exportedController: unknown = typeof module === 'object' && module !== null
+        ? Reflect.get(module, 'NativeDashController') : undefined;
+    if (!is_controller(exportedController)) throw new Error('missing native Dash controller export');
+    const Controller = exportedController;
+    const dash = nativeDash();
+    const names = ['_queueRedisplay', '_redisplay'] as const;
+    const originals = names.map(name => Object.getOwnPropertyDescriptor(dash, name));
+    const originalQueue = queueRedisplay();
+    let queueCalls = 0;
+    let markerUnsubscribed = false;
+    let redisplayWasRestoredBeforeQueue = false;
+    const source = {
+        favorites: nativeFavorites(),
+        getDisplayed: () => new Set<string>(),
+        getRequestedCount: () => 0,
+        filterAllowed: (apps: readonly Shell.App[]) => apps,
+        select: () => [],
+        subscribe: () => () => { throw new Error('expected unsubscribe failure'); },
+        exclude: () => false,
+        showMarker: () => false,
+        markerSize: () => 0,
+        markerPosition: () => 'top-right' as const,
+        markerAssetUri: '',
+        subscribeMarker: () => () => { markerUnsubscribed = true; },
+    };
+    try {
+        Reflect.set(dash, '_queueRedisplay', function() {
+            queueCalls++;
+            const restored = Object.getOwnPropertyDescriptor(dash, '_redisplay');
+            const original = originals[1];
+            redisplayWasRestoredBeforeQueue = original === undefined ? restored === undefined :
+                restored !== undefined && restored.value === original.value && restored.get === original.get &&
+                restored.set === original.set && restored.writable === original.writable &&
+                restored.configurable === original.configurable;
+            originalQueue.call(dash);
+        });
+        const controller = new Controller(source);
+        controller.enable();
+        controller.disable();
+        assert(markerUnsubscribed, 'marker subscription was not retired after unsubscribe failure');
+        assert(queueCalls === 1 && redisplayWasRestoredBeforeQueue,
+            'native queue did not run once after redisplay restoration');
+
+        // Repeat against a fresh installation to verify teardown leaves a slot
+        // replacement made by another owner untouched.
+        const preserving = new Controller(source);
+        preserving.enable();
+        Reflect.set(dash, '_redisplay', replacementRedisplay);
+        preserving.disable();
+        assert(Reflect.get(dash, '_redisplay') === replacementRedisplay, 'teardown replaced a foreign redisplay slot');
+        print('DASH_TEST_NATIVE_CONTROLLER_TEARDOWN_OK');
+    } finally {
+        names.forEach((name, index) => {
+            const descriptor = originals[index];
+            if (descriptor === undefined) Reflect.deleteProperty(dash, name);
+            else Object.defineProperty(dash, name, descriptor);
+        });
+    }
 }
 
 function is_history(value: unknown): value is Pick<typeof import('../../build/history.js'), 'UsageModel'> {
@@ -1094,6 +1163,7 @@ export async function run() {
         // Both cycles operate on the same native session and must run in sequence.
         print('DASH_TEST_STAGE lifecycle-first');
         await runCycle(0);
+        await checkNativeControllerTeardown();
         print('DASH_TEST_STAGE lifecycle-second');
         await runCycle(1);
         // GNOME 51's PerfHelper exits after 30 seconds without a D-Bus call.
