@@ -10,12 +10,12 @@ import type { FavoriteReaders } from "./projection.js";
 import { type UsageHistory, rankRecommendations } from "./recommendations.js";
 import { isMarkerCorner } from "./marker-sizing.js";
 import { HistorySession } from "./history-session.js";
-import { stateHistory, notificationTitleKey, clearNotificationTitleKey } from "./state-history.js";
+import { stateHistory, NotificationTitleKeyStore, purgeNotificationTitleKey } from "./state-history.js";
 import { localTime, observeFocus } from "./focus-collector.js";
 import { observeNotifications, observeNotificationArrivals } from "./notification-context.js";
 import { NotificationAffinityModel } from "./notification-affinity.js";
-import { readTitleKey } from "./notification-title.js";
 import { workspaceRunningApps } from "./workspace-context.js";
+import type { NotificationTitleContext } from "./notification-context.js";
 
 declare function logError(error: unknown, message: string): void;
 
@@ -29,7 +29,16 @@ interface ParentalFilterSignals {
 }
 
 // Collects Shell inputs; the ranker does not depend on this module.
-export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): DashSource<Shell.App> {
+export interface ShellSourceDependencies {
+  purgeTitleKey: () => Promise<void>;
+  observeNotifications: typeof observeNotifications;
+  observeNotificationArrivals: typeof observeNotificationArrivals;
+}
+
+export function createShellSource(settings: Gio.Settings, markerAssetUri = "", dependencies: Partial<ShellSourceDependencies> = {}): DashSource<Shell.App> {
+  const purgeTitleKey = dependencies.purgeTitleKey ?? purgeNotificationTitleKey;
+  const startNotifications = dependencies.observeNotifications ?? observeNotifications;
+  const startTitleObserver = dependencies.observeNotificationArrivals ?? observeNotificationArrivals;
   // Generated declarations do not represent these verified GNOME 51 methods.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const favorites = AppFavorites.getAppFavorites() as unknown as FavoriteReaders<Shell.App>;
@@ -45,13 +54,16 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
   };
   const learningAllowed = (): boolean => settings.get_boolean("learn-usage") &&
     privacy.get_boolean("remember-app-usage");
+  let titleLifetime = 0;
+  let historyRestore: Promise<void> | null = null;
   const titleAffinityAllowed = (): boolean => settings.get_boolean("use-notification-affinity") &&
-    learningAllowed();
+    learningAllowed() && settings.get_uint("title-key-revoke-generation") === settings.get_uint("title-key-revoke-acknowledged") &&
+    settings.get_uint("history-reset-generation") === settings.get_uint("history-reset-ack-generation");
   const notificationAffinity = new NotificationAffinityModel();
   const session = new HistorySession(stateHistory, Date.now, (id) => {
     const app = appSystem.lookup_app(id);
     return app !== null && permitted(app);
-  }, notificationAffinity, titleAffinityAllowed);
+  }, notificationAffinity, () => titleAffinityAllowed() ? titleLifetime : null);
   const canLearn = (): boolean => learningAllowed() && session.ready && settings.get_uint("recommendation-count") > 0;
 
   const runningApps = (): string[] => {
@@ -64,7 +76,9 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
   };
   let notifications: ReturnType<typeof observeNotifications> | null = null;
   let titleObserver: ReturnType<typeof observeNotificationArrivals> | null = null;
+  let titleKeyStore: NotificationTitleKeyStore | null = null;
   let titleContexts: { senderAppId: string; titleKey: string }[] = [];
+  let titleObservation = 0;
   const notificationAllowed = (): boolean => privacy.get_boolean("remember-app-usage") &&
     settings.get_boolean("use-notifications") && settings.get_uint("recommendation-count") > 0;
   const generation = (): number => settings.get_uint("history-reset-generation");
@@ -158,11 +172,15 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
       };
       const disconnect = (): void => {
         alive = false;
+        titleLifetime += 1;
         cancelSave();
         notifications?.dispose();
         notifications = null;
         titleObserver?.dispose();
         titleObserver = null;
+        titleObservation += 1;
+        titleKeyStore?.revoke();
+        titleKeyStore = null;
         titleContexts = [];
         for (const remove of disconnects.splice(0)) remove();
         if (learningAllowed()) session.close().catch(report);
@@ -203,7 +221,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
         const reconcileNotifications = (): void => {
           if (notificationAllowed()) {
             if (notifications === null) {
-              try { notifications = observeNotifications(refresh); }
+              try { notifications = startNotifications(refresh); }
               catch (error) { logError(error, "Dash Suggestions notification context unavailable"); }
             }
           } else {
@@ -213,32 +231,57 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
           if (titleAffinityAllowed()) {
             if (titleObserver === null) {
               try {
-                titleObserver = observeNotificationArrivals((contexts) => {
-                  const next: { senderAppId: string; titleKey: string }[] = [];
-                  try {
-                    for (const context of contexts) {
-                      const titleKey = readTitleKey(titleAffinityAllowed(), () => context.title,
-                        (title) => notificationTitleKey(title, () => notificationAffinity.clear()));
-                      if (titleKey === null) continue;
-                      next.push({ senderAppId: context.senderAppId, titleKey });
-                      if (context.arrival) notificationAffinity.arrive({ senderAppId: context.senderAppId, titleKey, time: context.time });
-                    }
-                  } catch (error) {
-                    logError(error, "Dash Suggestions notification title affinity unavailable");
-                  }
-                  titleContexts = next;
-                  refresh();
+                const store = new NotificationTitleKeyStore();
+                titleKeyStore = store;
+                let pending: readonly import("./notification-context.js").NotificationTitleContext[] | null = null;
+                let running = false;
+                const epoch = titleLifetime;
+                titleObserver = startTitleObserver(titleAffinityAllowed, (contexts: readonly NotificationTitleContext[]) => {
+                  pending = contexts;
+                  titleObservation += 1;
+                  if (running) return;
+                  running = true;
+                  const authorized = (revision: number): boolean => alive && epoch === titleLifetime && revision === titleObservation && titleAffinityAllowed() && titleKeyStore === store;
+                  void (async () => {
+                    try {
+                      while (pending !== null) {
+                        const revision = titleObservation;
+                        const current = pending;
+                        pending = null;
+                        const next: { senderAppId: string; titleKey: string }[] = [];
+                        for (const context of current) {
+                          if (!authorized(revision)) break;
+                          // Keep title reads bounded to one authorized current observation.
+                          // oxlint-disable-next-line no-await-in-loop
+                          const titleKey = await store.digest(context.getTitle, () => authorized(revision), () => notificationAffinity.clear());
+                          if (!authorized(revision)) break;
+                          if (titleKey === null) continue;
+                          if (context.arrival) notificationAffinity.arrive({ senderAppId: context.senderAppId, titleKey, time: context.time });
+                          next.push({ senderAppId: context.senderAppId, titleKey });
+                        }
+                        if (authorized(revision)) { titleContexts = next; refresh(); }
+                      }
+                    } finally { running = false; }
+                  })().catch((error: unknown) => logError(error, "Dash Suggestions notification title affinity unavailable"));
                 });
               } catch (error) { logError(error, "Dash Suggestions notification title affinity unavailable"); }
             }
           } else {
+            const titleWasActive = titleObserver !== null || titleKeyStore !== null || titleContexts.length > 0;
             titleObserver?.dispose();
             titleObserver = null;
+            const store = titleKeyStore;
+            titleKeyStore = null;
+            titleLifetime += 1;
             titleContexts = [];
             notificationAffinity.clear();
-            clearNotificationTitleKey();
-            session.markDirty();
-            if (learningAllowed()) session.flush().catch(report);
+            store?.revoke();
+            if (titleWasActive) {
+              const requested = settings.get_uint("title-key-revoke-generation");
+              if (requested === settings.get_uint("title-key-revoke-acknowledged")) settings.set_uint("title-key-revoke-generation", (requested + 1) % 4294967296);
+              session.markDirty();
+              if (learningAllowed()) session.flush().catch(report);
+            }
           }
         };
         const reconcile = (): void => {
@@ -247,16 +290,44 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
           refresh();
         };
         const restore = (): void => {
-          session.open(generation()).then(reconcile, (error: unknown) => {
+          const resetGeneration = generation();
+          const requested = settings.get_uint("title-key-revoke-generation");
+          const resetPending = resetGeneration !== settings.get_uint("history-reset-ack-generation");
+          const pending = requested !== settings.get_uint("title-key-revoke-acknowledged");
+          const lifecycle = titleLifetime;
+          const sessionOpen = learningAllowed() ? session.open(resetGeneration) : Promise.resolve();
+          historyRestore = sessionOpen;
+          const purge = pending || resetPending ? purgeTitleKey() : Promise.resolve();
+          purge.then(async () => {
+            if (!alive || lifecycle !== titleLifetime || resetGeneration !== generation() ||
+                requested !== settings.get_uint("title-key-revoke-generation")) return;
+            // A title revoke is durable only after the history read has also
+            // completed its sanitized write. Keep the generation pending on
+            // read or write failure so a later enable retries cleanup.
+            await sessionOpen;
+            if (!alive || lifecycle !== titleLifetime || resetGeneration !== generation() ||
+                requested !== settings.get_uint("title-key-revoke-generation")) return;
+            if (pending) settings.set_uint("title-key-revoke-acknowledged", requested);
+            if (resetPending) settings.set_uint("history-reset-ack-generation", resetGeneration);
+            reconcileNotifications();
+          }).catch((error: unknown) => {
             report(error);
-            reconcile();
           });
+          void sessionOpen.then(reconcile, (error: unknown) => { report(error); reconcile(); });
         };
         const clear = (): void => {
+          titleLifetime += 1;
           cancelSave();
           collector.reset();
           session.reset(generation(), learningAllowed()).catch(report);
-          clearNotificationTitleKey();
+          titleContexts = [];
+          notificationAffinity.clear();
+          titleObserver?.dispose();
+          titleObserver = null;
+          titleKeyStore?.revoke();
+          titleKeyStore = null;
+          const requested = settings.get_uint("title-key-revoke-generation");
+          if (requested === settings.get_uint("title-key-revoke-acknowledged")) settings.set_uint("title-key-revoke-generation", (requested + 1) % 4294967296);
           refresh();
         };
         const invalidate = (): void => {
@@ -289,6 +360,23 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
           refresh();
         });
         disconnects.push(() => settings.disconnect(titleAffinity));
+        const titleRevoke = settings.connect("changed::title-key-revoke-generation", () => {
+          const requested = settings.get_uint("title-key-revoke-generation");
+          if (requested === settings.get_uint("title-key-revoke-acknowledged")) return;
+          titleKeyStore?.revoke();
+          titleContexts = [];
+          notificationAffinity.clear();
+          purgeTitleKey().then(async () => {
+            if (requested !== settings.get_uint("title-key-revoke-generation")) return;
+            if (historyRestore !== null) await historyRestore;
+            if (requested !== settings.get_uint("title-key-revoke-generation")) return;
+            session.markDirty();
+            await session.flush();
+            if (requested === settings.get_uint("title-key-revoke-generation")) settings.set_uint("title-key-revoke-acknowledged", requested);
+          }, report);
+          refresh();
+        });
+        disconnects.push(() => settings.disconnect(titleRevoke));
         const timeContext = settings.connect("changed::use-time-context", refresh);
         disconnects.push(() => settings.disconnect(timeContext));
         const appContext = settings.connect("changed::use-app-context", refresh);
@@ -300,7 +388,18 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
           changedPolicy();
         });
         disconnects.push(() => settings.disconnect(learning));
-        const reset = settings.connect("changed::history-reset-generation", clear);
+        const reset = settings.connect("changed::history-reset-generation", () => {
+          clear();
+          const requested = settings.get_uint("title-key-revoke-generation");
+          const resetGeneration = generation();
+          const lifecycle = titleLifetime;
+          purgeTitleKey().then(() => {
+            if (!alive || lifecycle !== titleLifetime || requested !== settings.get_uint("title-key-revoke-generation") || resetGeneration !== generation()) return;
+            if (requested !== settings.get_uint("title-key-revoke-acknowledged")) settings.set_uint("title-key-revoke-acknowledged", requested);
+            settings.set_uint("history-reset-ack-generation", resetGeneration);
+            if (learningAllowed()) reconcileNotifications();
+          }, report);
+        });
         disconnects.push(() => settings.disconnect(reset));
         const filter = parentalSignals.connect("app-filter-changed", invalidate);
         disconnects.push(() => parentalSignals.disconnect(filter));

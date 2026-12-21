@@ -75,6 +75,10 @@ function is_state_history(value: unknown): value is Pick<typeof import('../../bu
     return typeof value === 'object' && value !== null && 'notificationTitleDigest' in value && typeof value.notificationTitleDigest === 'function';
 }
 
+function is_title_key_store(value: unknown): value is Pick<typeof import('../../build/state-history.js'), 'NotificationTitleKeyStore' | 'purgeNotificationTitleKey'> {
+    return typeof value === 'object' && value !== null && 'NotificationTitleKeyStore' in value && typeof value.NotificationTitleKeyStore === 'function' && 'purgeNotificationTitleKey' in value && typeof value.purgeNotificationTitleKey === 'function';
+}
+
 function is_history_format(value: unknown): value is Pick<typeof import('../../build/history-format.js'), 'encodeHistory' | 'decodeHistory' | 'HISTORY_TIMELINE_UNAVAILABLE' | 'MAX_HISTORY_BYTES'> {
     return typeof value === 'object' && value !== null && 'encodeHistory' in value && typeof value.encodeHistory === 'function' && 'decodeHistory' in value && typeof value.decodeHistory === 'function' && 'HISTORY_TIMELINE_UNAVAILABLE' in value && typeof value.HISTORY_TIMELINE_UNAVAILABLE === 'symbol' && 'MAX_HISTORY_BYTES' in value && typeof value.MAX_HISTORY_BYTES === 'number';
 }
@@ -112,9 +116,62 @@ async function checkStorage() {
     const ext = extension();
     const stateHistoryModule: unknown = await import(ext.dir.get_child('state-history.js').get_uri());
     if (!is_state_history(stateHistoryModule)) throw new Error('missing title digest export');
+    if (!is_title_key_store(stateHistoryModule)) throw new Error('missing title key store exports');
     const firstDigest = stateHistoryModule.notificationTitleDigest('test-secret', 'exact title');
     assert(firstDigest === stateHistoryModule.notificationTitleDigest('test-secret', 'exact title'), 'title digest stability');
     assert(firstDigest !== stateHistoryModule.notificationTitleDigest('test-secret', 'different title'), 'title digest separation');
+    const keyStore = new stateHistoryModule.NotificationTitleKeyStore();
+    const firstKeyDigest = await keyStore.digest(() => 'lifecycle title', () => true, () => {});
+    assert(firstKeyDigest !== null, 'title key was not created');
+    const keyPath = Gio.File.new_for_path(GLib.build_filenamev([GLib.get_user_state_dir(), 'dash-suggestions', 'notification-title.key']));
+    keyStore.revoke();
+    assert(keyPath.query_exists(null), 'ordinary observer revocation deleted established key');
+    const reenabledStore = new stateHistoryModule.NotificationTitleKeyStore();
+    assert(await reenabledStore.digest(() => 'lifecycle title', () => true, () => {}) === firstKeyDigest,
+        're-enabled observer did not restore usable title associations');
+    reenabledStore.revoke();
+    let releaseRead!: () => void;
+    let readStarted!: () => void;
+    const held = new Promise<void>(resolve => { releaseRead = resolve; });
+    const started = new Promise<void>(resolve => { readStarted = resolve; });
+    const order: string[] = [];
+    let reads = 0;
+    const files = {
+        read: async (target: Gio.File) => {
+            reads += 1;
+            order.push('read');
+            readStarted();
+            await held;
+            try { const [ok, bytes] = target.load_contents(null); return ok ? bytes : null; }
+            catch { return null; }
+        },
+        replace: async (target: Gio.File, bytes: Uint8Array) => {
+            order.push('create');
+            target.replace_contents(bytes, null, false,
+                Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, null);
+        },
+        delete: async (target: Gio.File) => { order.push('purge'); if (target.query_exists(null)) target.delete(null); },
+    };
+    const heldStore = new stateHistoryModule.NotificationTitleKeyStore(files);
+    let revokedGetterCalls = 0;
+    const stale = heldStore.digest(() => { revokedGetterCalls += 1; return 'revoked'; }, () => true, () => {});
+    await started;
+    heldStore.revoke();
+    const purge = heldStore.reset();
+    const currentStore = new stateHistoryModule.NotificationTitleKeyStore(files);
+    let currentGetterCalls = 0;
+    const currentOne = currentStore.digest(() => { currentGetterCalls += 1; return 'current one'; }, () => true, () => {});
+    releaseRead();
+    assert(await stale === null, 'revoked in-flight key read returned a title digest');
+    await purge;
+    assert(await currentOne !== null, 'new observer failed after ordered purge');
+    const currentTwo = await currentStore.digest(() => { currentGetterCalls += 1; return 'current two'; }, () => true, () => {});
+    assert(currentTwo !== null && revokedGetterCalls === 0, 'revoked title getter ran or current digest missing');
+    assert(reads === 1, 'new observer reread key for each title');
+    assert(order.join(',') === 'read,purge,create', 'purge/create ordering changed: ' + order.join(','));
+    currentStore.revoke();
+    await stateHistoryModule.purgeNotificationTitleKey();
+    assert(!keyPath.query_exists(null), 'cold purge left title key on disk');
     const moduleUrl = (name: string) => ext.dir.get_child(name + '.js').get_uri();
     const historyModule: unknown = await import(moduleUrl('history'));
     if (!is_history(historyModule)) throw new Error('missing history exports');
@@ -133,7 +190,7 @@ async function checkStorage() {
     const {GioHistoryFile} = gio_history_fileModule;
     const directory = GLib.dir_make_tmp('dash-suggestions-history-XXXXXX');
     const file = Gio.File.new_for_path(directory).get_child('history.json');
-    const storage = new HistoryStorage(new GioHistoryFile(file));
+    const storage = new HistoryStorage(new GioHistoryFile(file, directory));
     const now = Date.now();
     const context = {weekday: 1, hour: 9};
     const model = new UsageModel();
@@ -564,6 +621,10 @@ export async function run() {
     const originalCount = settings.get_uint('recommendation-count');
     const originalLearn = settings.get_boolean('learn-usage');
     const originalReset = settings.get_uint('history-reset-generation');
+    const originalResetAck = settings.get_uint('history-reset-ack-generation');
+    const originalTitleRevoke = settings.get_uint('title-key-revoke-generation');
+    const originalTitleRevokeAck = settings.get_uint('title-key-revoke-acknowledged');
+    const originalTitleAffinity = settings.get_boolean('use-notification-affinity');
     const originalNotifications = settings.get_boolean('use-notifications');
     const originalShowMarker = settings.get_boolean('show-marker');
     const originalMarkerSize = settings.get_uint('marker-size');
@@ -572,6 +633,69 @@ export async function run() {
 
     const shellContextModule: unknown = await import(extension().dir.get_child('context.js').get_uri());
     if (!is_shell_context(shellContextModule)) throw new Error('missing shell context source factory');
+
+    // Exercise the production source subscription with real GSettings while
+    // controlling only the asynchronous purge and observer entry points.
+    const titleGateFixture = async (rejectPurge: boolean): Promise<void> => {
+        const purgeControl: { resolve?: () => void; reject?: (error: Error) => void } = {};
+        let ordinaryStarts = 0;
+        let titleStarts = 0;
+        const revoke = (settings.get_uint('title-key-revoke-acknowledged') + 1) % 4294967296;
+        settings.set_boolean('learn-usage', true);
+        privacy.set_boolean('remember-app-usage', true);
+        settings.set_boolean('use-notifications', true);
+        settings.set_boolean('use-notification-affinity', true);
+        settings.set_uint('history-reset-ack-generation', settings.get_uint('history-reset-generation'));
+        settings.set_uint('title-key-revoke-generation', revoke);
+        const source = shellContextModule.createShellSource(settings, '', {
+            purgeTitleKey: () => new Promise<void>((resolve, reject) => {
+                purgeControl.resolve = resolve;
+                purgeControl.reject = reject;
+            }),
+            observeNotifications: () => {
+                ordinaryStarts++;
+                return {snapshot: () => new Map<string, number>(), dispose: () => {}};
+            },
+            observeNotificationArrivals: () => {
+                titleStarts++;
+                return {dispose: () => {}};
+            },
+        });
+        const stop = source.subscribe(() => {});
+        try {
+            await until(() => ordinaryStarts === 1, 'ordinary observer starts during title purge');
+            assert(titleStarts === 0, 'title observer started before purge acknowledgement');
+            if (rejectPurge) {
+                const reject = purgeControl.reject;
+                if (reject === undefined) throw new Error('purge rejection callback unavailable');
+                reject(new Error('fixture purge rejected'));
+                await Scripting.sleep(50);
+                assert(ordinaryStarts === 1, 'failed title purge removed metadata observer');
+                assert(titleStarts === 0, 'failed title purge started title observer');
+            } else {
+                const resolve = purgeControl.resolve;
+                if (resolve === undefined) throw new Error('purge completion callback unavailable');
+                resolve();
+                await until(() => titleStarts === 1, 'title observer starts after purge acknowledgement');
+                await Scripting.sleep(50);
+                assert(titleStarts === 1, 'title observer started more than once');
+                assert(settings.get_uint('title-key-revoke-acknowledged') === revoke,
+                    'successful purge was not acknowledged');
+            }
+        } finally {
+            stop();
+            settings.set_boolean('use-notification-affinity', originalTitleAffinity);
+            settings.set_boolean('use-notifications', originalNotifications);
+            settings.set_boolean('learn-usage', originalLearn);
+            privacy.set_boolean('remember-app-usage', originalPrivacy);
+            settings.set_uint('title-key-revoke-generation', originalTitleRevoke);
+            settings.set_uint('title-key-revoke-acknowledged', originalTitleRevokeAck);
+            settings.set_uint('history-reset-ack-generation', originalResetAck);
+        }
+    };
+    await titleGateFixture(false);
+    await titleGateFixture(true);
+
     const exclusionSource = shellContextModule.createShellSource(settings);
     const originalSetStrv = settings.set_strv.bind(settings);
     try {

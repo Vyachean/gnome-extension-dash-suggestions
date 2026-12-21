@@ -118,6 +118,17 @@ for (const [title, key] of [['Time and weekday', 'use-time-context'], ['Applicat
     settle();
     assert(settings.get_boolean(key) !== before, 'toggle writes settings: ' + key);
 }
+const affinity = row('Learn notification title associations', Adw.SwitchRow);
+settings.set_boolean('use-notification-affinity', true);
+settle();
+const titleRevocation = settings.get_uint('title-key-revoke-generation');
+const titleOnlyReset = settings.get_uint('history-reset-generation');
+affinity.active = false;
+settle();
+affinity.active = true;
+settle();
+assert(settings.get_uint('title-key-revoke-generation') !== titleRevocation, 'affinity disable records deferred title-key revocation');
+assert(settings.get_uint('history-reset-generation') === titleOnlyReset, 'affinity revocation preserves unrelated history');
 const reset = row('Clear learned history', Adw.ActionRow);
 const button = required([...walk(reset)].find((widget): widget is Gtk.Button => widget instanceof Gtk.Button && widget.label === t('Clear')), 'reset button');
 const beforeReset = settings.get_uint('history-reset-generation');

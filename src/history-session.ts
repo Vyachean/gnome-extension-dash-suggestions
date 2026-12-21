@@ -27,7 +27,7 @@ export class HistorySession {
     private readonly clock: () => number,
     private readonly eligible: (id: string) => boolean,
     private readonly notificationAffinity?: NotificationAffinityPersistence,
-    private readonly restoreNotificationAffinity: () => boolean = () => true,
+    private readonly restoreNotificationAffinity: () => unknown = () => true,
   ) {}
 
   get ready(): boolean { return this.available; }
@@ -47,12 +47,21 @@ export class HistorySession {
   async open(generation: number): Promise<void> {
     this.invalidate(generation, false);
     const epoch = this.epoch;
+    // A pending title revoke must govern this whole read, even if its purge is
+    // acknowledged while storage.restore() is in flight.
+    const restoreLifetime = this.restoreNotificationAffinity();
+    const restoreAffinity = restoreLifetime !== null && restoreLifetime !== false;
     try {
       const bytes = await this.storage.restore();
       if (epoch !== this.epoch) return;
+      const affinityStillAuthorized = restoreAffinity && restoreLifetime === this.restoreNotificationAffinity();
+      let hasPersistedNotificationAffinity = false;
       if (bytes !== null) {
         const restored = decodeHistory(bytes, generation, this.clock(), this.eligible,
-          (raw) => { if (this.restoreNotificationAffinity()) this.notificationAffinity?.restore(raw, this.clock()); });
+          (raw) => {
+            hasPersistedNotificationAffinity = Array.isArray(raw) && raw.length > 0;
+            if (affinityStillAuthorized) this.notificationAffinity?.restore(raw, this.clock());
+          });
         if (restored === HISTORY_TIMELINE_UNAVAILABLE) {
           // The timestamped document may become readable when wall time
           // recovers. Do not reinterpret it as empty or overwrite it.
@@ -61,10 +70,17 @@ export class HistorySession {
           await this.storage.reset();
         } else {
           this.model = restored;
+          // Persist the sanitized document after a title-only revoke. This
+          // keeps ordinary activity while ensuring the old title rows cannot
+          // return after restart, even without another activation.
+          if (!affinityStillAuthorized && hasPersistedNotificationAffinity && this.notificationAffinity !== undefined) this.dirty = true;
         }
       }
     } finally {
-      if (epoch === this.epoch) this.available = true;
+      if (epoch === this.epoch) {
+        this.available = true;
+        if (this.dirty) await this.flush();
+      }
     }
   }
 

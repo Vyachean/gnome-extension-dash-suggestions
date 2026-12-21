@@ -5,6 +5,7 @@ import Gio from "gi://Gio";
 import Gtk from "gi://Gtk";
 import { exclusionsPage } from "./prefs-exclusions.js";
 
+
 export interface PreferencesSettingsOperations {
   setBoolean?: (key: string, value: boolean, write: () => boolean) => boolean;
   setUint?: (key: string, value: number, write: () => boolean) => boolean;
@@ -145,6 +146,12 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
     subtitle: _("Use keyed title digests to learn which apps you open after notifications. No raw titles or message bodies are stored."),
   });
   settings.bind("use-notification-affinity", notificationAffinity, "active", Gio.SettingsBindFlags.DEFAULT);
+  let syncingAffinity = false;
+  notificationAffinity.connect("notify::active", () => {
+    if (syncingAffinity || notificationAffinity.active || !settings.is_writable("title-key-revoke-generation")) return;
+    const next = (settings.get_uint("title-key-revoke-generation") + 1) % 4294967296;
+    settings.set_uint("title-key-revoke-generation", next);
+  });
   privacy.add(notificationAffinity);
   const reset = new Adw.ActionRow({
     title: _("Clear learned history"),

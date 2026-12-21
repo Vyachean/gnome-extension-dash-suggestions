@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { HistorySession } from "../build/history-session.js";
 import { HistoryStorage } from "../build/history-storage.js";
-import { encodeHistory } from "../build/history-format.js";
+import { decodeHistory, encodeHistory } from "../build/history-format.js";
 import { UsageModel } from "../build/history.js";
 const now = 100 * 86400000;
 const context = { weekday: 1, hour: 9 };
@@ -52,6 +52,120 @@ void test("opt-out skips restoring persisted notification affinity", async () =>
     { export: () => [], restore: () => { restores += 1; }, clear: () => {} }, () => false);
   await session.open(1);
   assert.equal(restores, 0);
+});
+void test("ordinary-only history stays untouched while title restore is disallowed", async () => {
+  const model = new UsageModel();
+  model.record("ordinary", now, context);
+  const seeded = encodeHistory(model, 1, now);
+  assert.ok(seeded);
+  let bytes: Uint8Array | null = seeded;
+  let saves = 0;
+  const storage = new HistoryStorage({
+    async read() { return bytes; },
+    async replace(next) { saves += 1; bytes = next; },
+    async remove() { bytes = null; },
+  });
+  const session = new HistorySession(storage, () => now, () => true, {
+    export: () => [], restore: () => {}, clear: () => {},
+  }, () => false);
+  await session.open(1);
+  assert.equal(saves, 0);
+  assert.equal(bytes, seeded);
+  assert.equal(session.snapshot(now, context).get("ordinary")?.frequency, 1);
+});
+void test("restore started during title revoke drops old rows and persists sanitized activity", async () => {
+  const model = new UsageModel();
+  model.record("ordinary", now, context);
+  const seeded = encodeHistory(model, 1, now, [["sender", "digest", "target", 1, now]]);
+  assert.ok(seeded);
+  let bytes: Uint8Array | null = seeded;
+  let finishRead!: () => void;
+  let startedRead!: () => void;
+  const readGate = new Promise<void>((resolve) => { finishRead = resolve; });
+  const started = new Promise<void>((resolve) => { startedRead = resolve; });
+  const storage = new HistoryStorage({
+    async read() { startedRead(); await readGate; return bytes; },
+    async replace(next) { bytes = next; },
+    async remove() { bytes = null; },
+  });
+  let allowed = false;
+  let restores = 0;
+  const session = new HistorySession(storage, () => now, () => true, {
+    export: () => [],
+    restore: () => { restores += 1; },
+    clear: () => {},
+  }, () => allowed);
+  const opening = session.open(1);
+  await started;
+  allowed = true; // purge acknowledgement arrives before the history read
+  finishRead();
+  await opening;
+
+  assert.equal(restores, 0);
+  assert.equal(session.snapshot(now, context).get("ordinary")?.frequency, 1);
+  assert.ok(bytes);
+  const persisted = decodeHistory(bytes, 1, now, () => true);
+  assert.ok(persisted instanceof UsageModel);
+  assert.equal(persisted.snapshot(now, context).get("ordinary")?.frequency, 1);
+  assert.equal(new TextDecoder().decode(bytes).includes("notificationAffinity"), false);
+});
+void test("authorized restore drops title rows when its authorization lifetime changes", async () => {
+  const model = new UsageModel();
+  model.record("ordinary", now, context);
+  const seeded = encodeHistory(model, 1, now, [["sender", "digest", "target", 1, now]]);
+  assert.ok(seeded);
+  let bytes: Uint8Array | null = seeded;
+  let finishRead!: () => void;
+  let startedRead!: () => void;
+  const readGate = new Promise<void>((resolve) => { finishRead = resolve; });
+  const started = new Promise<void>((resolve) => { startedRead = resolve; });
+  const storage = new HistoryStorage({
+    async read() { startedRead(); await readGate; return bytes; },
+    async replace(next) { bytes = next; },
+    async remove() { bytes = null; },
+  });
+  let lifetime: number | null = 1;
+  let restores = 0;
+  const session = new HistorySession(storage, () => now, () => true, {
+    export: () => [], restore: () => { restores += 1; }, clear: () => {},
+  }, () => lifetime);
+  const opening = session.open(1);
+  await started;
+  lifetime = null;
+  lifetime = 2; // off/on has restored the Boolean but not the authorization lifetime
+  finishRead();
+  await opening;
+
+  assert.equal(restores, 0);
+  assert.equal(session.snapshot(now, context).get("ordinary")?.frequency, 1);
+  assert.ok(bytes);
+  assert.equal(new TextDecoder().decode(bytes).includes("notificationAffinity"), false);
+});
+void test("failed title sanitization rejects open and a retry preserves ordinary history", async () => {
+  const model = new UsageModel();
+  model.record("ordinary", now, context);
+  const seeded = encodeHistory(model, 1, now, [["sender", "digest", "target", 1, now]]);
+  assert.ok(seeded);
+  let bytes: Uint8Array | null = seeded;
+  let failReplace = true;
+  const storage = new HistoryStorage({
+    async read() { return bytes; },
+    async replace(next) { if (failReplace) throw new Error("sanitized write failed"); bytes = next; },
+    async remove() { bytes = null; },
+  });
+  const session = new HistorySession(storage, () => now, () => true, {
+    export: () => [], restore: () => {}, clear: () => {},
+  }, () => null);
+  await assert.rejects(session.open(1), /sanitized write failed/);
+  assert.ok(bytes && new TextDecoder().decode(bytes).includes("notificationAffinity"));
+  failReplace = false;
+  await session.open(1);
+  assert.equal(session.snapshot(now, context).get("ordinary")?.frequency, 1);
+  assert.ok(bytes);
+  const persisted = decodeHistory(bytes, 1, now, () => true);
+  assert.ok(persisted instanceof UsageModel);
+  assert.equal(persisted.snapshot(now, context).get("ordinary")?.frequency, 1);
+  assert.equal(new TextDecoder().decode(bytes).includes("notificationAffinity"), false);
 });
 void test("dirty close persists before next session restores; no collection before ready", async () => {
   const { create } = fixture();
