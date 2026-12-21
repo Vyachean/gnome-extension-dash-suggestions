@@ -3,6 +3,7 @@
 // Standalone GNOME Shell 51 investigation. Never included in the extension archive.
 import Gio from 'gi://Gio';
 import Shell from 'gi://Shell';
+import * as Dash from 'resource:///org/gnome/shell/ui/dash.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
@@ -53,6 +54,7 @@ export async function run(): Promise<void> {
     let hiddenScenario: Record<string, unknown> = {};
     let overviewEntryScenario: Record<string, unknown> = {};
     let visibleRecoveryScenario: Record<string, unknown> = {};
+    let iconChurnScenario: Record<string, unknown> = {};
 
     try {
         if (extState() === ACTIVE) {
@@ -158,6 +160,35 @@ export async function run(): Promise<void> {
         assert(visibleRecoveryScenario['nativeRedisplayObserved'], 'visible native queue did not rebuild Dash items');
         assert(!itemsChanged(recoveredItems), 'visible recovery identities changed during redraw/leisure');
 
+        // Replace a displayed native icon while the controller is observing
+        // the box, then return to baseline before exercising disable cleanup.
+        const churnBefore = dashItems();
+        const churnFavorites = [PINNED, 'dash-test-gamma.desktop'];
+        global.settings.set_strv('favorite-apps', churnFavorites);
+        favorites().reload();
+        await until(() => equal(ids(), [...churnFavorites, 'dash-test-alpha.desktop', 'dash-test-beta.desktop']) &&
+            equal(markers(), ['dash-test-alpha.desktop', 'dash-test-beta.desktop']),
+        'native icon churn did not reconcile replacement projection');
+        assert(itemsChanged(churnBefore), 'native icon churn did not replace Dash item identities');
+        const churnItems = dashItems();
+        const replacement = churnItems.map(item => item instanceof Dash.DashItemContainer && 'child' in item &&
+            item.child instanceof Dash.DashIcon ? item.child : null).find(icon => {
+            if (icon === null) return false;
+            const app = Dash.Dash.getAppFromSource(icon);
+            return app instanceof Shell.App && app.get_id() === 'dash-test-alpha.desktop';
+        });
+        assert(replacement !== undefined && replacement !== null, 'fresh replacement icon missing after churn');
+        replacement.set_hover(true);
+        await Scripting.sleep(50);
+        replacement.set_hover(false);
+        global.settings.set_strv('favorite-apps', expectedNative);
+        favorites().reload();
+        await until(() => equal(ids(), [...expectedNative, ...projected]) && equal(markers(), projected),
+            'native icon churn baseline did not restore');
+        iconChurnScenario = {nativeIconReplacementObserved: true, replacementHovered: true,
+            restoredProjection: equal(ids(), [...expectedNative, ...projected])};
+        print('DASH_SUGGESTIONS_ICON_CHURN ' + JSON.stringify(iconChurnScenario));
+
         assert(Main.extensionManager.disableExtension(UUID), 'final disable failed');
         await until(() => extState() !== ACTIVE, 'final disable did not settle');
         await until(() => equal(ids(), expectedNative), 'final native cleanup did not settle');
@@ -167,6 +198,7 @@ export async function run(): Promise<void> {
             nativePendingBeforeEnable: initialScenario, explicitNativeQueue: mappedScenario,
             hiddenTimeoutMs: 21000, hiddenNativeQueue: hiddenScenario,
             nextOverviewEntry: overviewEntryScenario, visibleRecovery: visibleRecoveryScenario,
+            iconChurn: iconChurnScenario,
             finalIds: ids(), favorites: nativeAppIds(), markers: markers(),
         }));
     } finally {
