@@ -28,12 +28,21 @@ export function exclusionsPage(settings: Gio.Settings, _: (message: string) => s
   });
   const rows = new Map<string, Adw.SwitchRow>();
   let updating = false;
+  let alive = true;
+  const signals: number[] = [];
+  const dispose = (): void => {
+    if (!alive) return;
+    alive = false;
+    for (const signal of signals.splice(0)) {
+      try { settings.disconnect(signal); } catch (error) { logError(error instanceof Error ? error : new Error(String(error)), "Exclusions cleanup failed"); }
+    }
+  };
   const addRow = (app: AppChoice): void => {
     if (rows.has(app.id)) return;
     const row = new Adw.SwitchRow({ title: app.name, subtitle: app.id, use_markup: false });
     rows.set(app.id, row);
     row.connect("notify::active", () => {
-      if (updating) return;
+      if (!alive || updating) return;
       const excluded = new Set(settings.get_strv("excluded-apps"));
       if (row.active) excluded.add(app.id);
       else excluded.delete(app.id);
@@ -42,6 +51,7 @@ export function exclusionsPage(settings: Gio.Settings, _: (message: string) => s
     group.add(row);
   };
   const sync = (): void => {
+    if (!alive) return;
     updating = true;
     try {
       const excluded = new Set(settings.get_strv("excluded-apps"));
@@ -59,10 +69,13 @@ export function exclusionsPage(settings: Gio.Settings, _: (message: string) => s
   };
   for (const app of choices(settings.get_strv("excluded-apps"))) addRow(app);
   sync();
-  const signals = [
-    settings.connect("changed::excluded-apps", sync),
-    settings.connect("writable-changed::excluded-apps", sync),
-  ];
-  page.add(group);
-  return { page, dispose: () => { for (const signal of signals.splice(0)) settings.disconnect(signal); } };
+  try {
+    signals.push(settings.connect("changed::excluded-apps", sync));
+    signals.push(settings.connect("writable-changed::excluded-apps", sync));
+    page.add(group);
+    return { page, dispose };
+  } catch (error) {
+    dispose();
+    throw error;
+  }
 }

@@ -218,4 +218,104 @@ assert(settings.get_uint('history-reset-generation') === failureGeneration, 'fai
 assert(failedReset.subtitle === t('Could not clear learned history. Check that the settings are writable and try again.'), 'clear write failure reports localized error');
 failureWindow.close();
 settle();
+// A failure after the marker settings observer has been acquired must remove
+// its page and preserve the exact setup exception.
+const setupWindow = new Adw.PreferencesWindow();
+const setupError = new Error('injected preferences setup failure');
+let caughtSetupError: unknown;
+const sentinelPage = new Adw.PreferencesPage({title: 'Existing page'});
+setupWindow.add(sentinelPage);
+const nativeAdd = setupWindow.add.bind(setupWindow);
+const nativeRemove = setupWindow.remove.bind(setupWindow);
+let failedPage: Adw.PreferencesPage | null = null;
+const removedPages: Adw.PreferencesPage[] = [];
+setupWindow.add = (page: Adw.PreferencesPage) => {
+    nativeAdd(page);
+    failedPage = page;
+};
+setupWindow.remove = (page: Adw.PreferencesPage) => {
+    removedPages.push(page);
+    nativeRemove(page);
+};
+try {
+    try {
+        fillPreferences(setupWindow, settings, t, {
+            onSettingsSignal: signal => { if (signal === 'writable-changed::learn-usage') throw setupError; },
+        });
+    } catch (error) {
+        caughtSetupError = error;
+    }
+    assert(caughtSetupError === setupError, 'partial setup preserves the original exception');
+    setupWindow.present();
+    settle();
+    assert(failedPage !== null && removedPages.length === 1 && removedPages[0] === failedPage,
+        'partial setup removes its exact half-added page once');
+    assert(setupWindow.visible_page === sentinelPage && setupWindow.visible_page !== failedPage,
+        'partial setup leaves the pre-existing page visible');
+} finally {
+    setupWindow.add = nativeAdd;
+    setupWindow.remove = nativeRemove;
+    setupWindow.close();
+}
+
+// A disconnect failure must not skip delayed revert or other observers.
+const closeWindow = new Adw.PreferencesWindow();
+let markerDisconnectFailed = false;
+let revertReached = false;
+let settingsDisconnectReached = false;
+let closeFilled = false;
+let closeRequestCount = 0;
+let markerDisconnectAttempts = 0;
+let revertCalls = 0;
+let settingsDisconnectAttempts = 0;
+const registeredSettingsSignals: string[] = [];
+const strandedMarker = { disconnect: null as (() => void) | null };
+let retainedMarkerPosition: Adw.ComboRow | null = null;
+const markerPositionBeforeClose = settings.get_string('marker-position');
+try {
+fillPreferences(closeWindow, settings, t, {
+    onSettingsSignal: signal => { registeredSettingsSignals.push(signal); },
+    disconnectSettings: (_signal, disconnect) => {
+        settingsDisconnectAttempts++;
+        if (!markerDisconnectFailed) {
+            markerDisconnectFailed = true;
+            markerDisconnectAttempts++;
+            strandedMarker.disconnect = disconnect;
+            throw new Error('injected disconnect failure');
+        }
+        settingsDisconnectReached = true;
+        disconnect();
+    },
+    createDelayedSettings: source => {
+        const delayed = new Gio.Settings({settings_schema: source.settings_schema, path: source.path});
+        delayed.delay();
+        return {set_boolean: (key, value) => delayed.set_boolean(key, value), set_uint: (key, value) => delayed.set_uint(key, value), apply: () => delayed.apply(), revert: () => { revertCalls++; revertReached = true; delayed.revert(); }};
+    },
+});
+retainedMarkerPosition = required([...walk(closeWindow)].find((widget): widget is Adw.ComboRow => widget instanceof Adw.ComboRow && widget.title === t('Marker position')), 'retained marker position row');
+closeWindow.connect('close-request', () => { closeRequestCount++; return false; });
+closeFilled = true;
+closeWindow.present();
+settle();
+assert(closeWindow.get_realized(), 'close fixture is realized before native close');
+closeWindow.close();
+} finally {
+    closeWindow.close();
+}
+settle();
+try {
+    assert(closeFilled && markerDisconnectFailed && settingsDisconnectReached && revertReached && closeRequestCount > 0,
+        `close continues through disconnect failure to later cleanup (marker disconnects: ${markerDisconnectAttempts}, settings disconnects: ${settingsDisconnectAttempts}, reverts: ${revertCalls}, close requests: ${closeRequestCount})`);
+    assert(registeredSettingsSignals[0] === 'changed::marker-position', 'injected failed disconnect belongs to marker position');
+    assert(markerDisconnectAttempts === 1 && settingsDisconnectAttempts > 1 && revertCalls === 1, 'close and destroy retire callbacks exactly once');
+    const retainedMarker = required(retainedMarkerPosition, 'retained marker position row');
+    const markerIndexAfterClose = retainedMarker.selected;
+    settings.set_string('marker-position', markerIndexAfterClose === 0 ? 'top-right' : 'top-left');
+    settle();
+    assert(retainedMarker.selected === markerIndexAfterClose, 'stranded marker settings callback cannot update the closed ComboRow');
+} finally {
+    settings.set_string('marker-position', markerPositionBeforeClose);
+    strandedMarker.disconnect?.();
+}
+print('DASH_SUGGESTIONS_PREFS_LIFECYCLE_OK');
 print(translated ? 'DASH_SUGGESTIONS_TRANSLATION_OK' : 'DASH_SUGGESTIONS_PREFS_OK');
