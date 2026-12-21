@@ -50,6 +50,13 @@ function deleteKey(target: Gio.File): Promise<void> {
   }));
 }
 
+export interface NotificationTitleKeyFiles {
+  read(target: Gio.File): Promise<Uint8Array | null>;
+  replace(target: Gio.File, bytes: Uint8Array): Promise<void>;
+  delete(target: Gio.File): Promise<void>;
+}
+const keyFiles: NotificationTitleKeyFiles = { read: readKey, replace: replaceKey, delete: deleteKey };
+
 // One instance belongs to one authorized title observer lifetime. Operations
 // are serialized so reset/delete always precedes a later create.
 export class NotificationTitleKeyStore {
@@ -58,6 +65,9 @@ export class NotificationTitleKeyStore {
   private secret: string | null = null;
   private revision = 0;
   private readonly target = Gio.File.new_for_path(directory).get_child("notification-title.key");
+  private readonly files: NotificationTitleKeyFiles;
+
+  constructor(files: NotificationTitleKeyFiles = keyFiles) { this.files = files; }
 
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
     const result = NotificationTitleKeyStore.tail.then(operation);
@@ -78,21 +88,21 @@ export class NotificationTitleKeyStore {
         try {
           const info = await metadata(this.target);
           if (info.get_file_type() !== Gio.FileType.REGULAR || (info.get_attribute_uint32("unix::mode") & 0o077) !== 0) throw new Error("Notification title key is not private");
-          const bytes = await readKey(this.target);
+          const bytes = await this.files.read(this.target);
           if (bytes === null || bytes.length > 145) throw new Error("Invalid notification title key size");
           const decoded = new TextDecoder().decode(bytes);
           if (/^[0-9a-f-]{144}$/.test(decoded)) value = decoded;
           else throw new Error("Invalid notification title key");
         } catch (error) {
           if (!missing(error)) {
-            try { await deleteKey(this.target); } catch (deleteError) { NotificationTitleKeyStore.deletionFailed = true; throw deleteError; }
+            try { await this.files.delete(this.target); } catch (deleteError) { NotificationTitleKeyStore.deletionFailed = true; throw deleteError; }
             clear();
           }
         }
         if (!allowed() || revision !== this.revision) return null;
         if (value === null) {
           value = `${GLib.uuid_string_random()}${GLib.uuid_string_random()}${GLib.uuid_string_random()}${GLib.uuid_string_random()}`;
-          await replaceKey(this.target, new TextEncoder().encode(value));
+          await this.files.replace(this.target, new TextEncoder().encode(value));
         }
         if (!allowed() || revision !== this.revision) return null;
         this.secret = value;
@@ -108,7 +118,7 @@ export class NotificationTitleKeyStore {
     this.revision += 1;
     this.secret = null;
     return this.enqueue(async () => {
-      try { await deleteKey(this.target); NotificationTitleKeyStore.deletionFailed = false; }
+      try { await this.files.delete(this.target); NotificationTitleKeyStore.deletionFailed = false; }
       catch (error) { NotificationTitleKeyStore.deletionFailed = true; throw error; }
     });
   }

@@ -130,6 +130,46 @@ async function checkStorage() {
     assert(await reenabledStore.digest(() => 'lifecycle title', () => true, () => {}) === firstKeyDigest,
         're-enabled observer did not restore usable title associations');
     reenabledStore.revoke();
+    let releaseRead!: () => void;
+    let readStarted!: () => void;
+    const held = new Promise<void>(resolve => { releaseRead = resolve; });
+    const started = new Promise<void>(resolve => { readStarted = resolve; });
+    const order: string[] = [];
+    let reads = 0;
+    const files = {
+        read: async (target: Gio.File) => {
+            reads += 1;
+            order.push('read');
+            readStarted();
+            await held;
+            try { const [ok, bytes] = target.load_contents(null); return ok ? bytes : null; }
+            catch { return null; }
+        },
+        replace: async (target: Gio.File, bytes: Uint8Array) => {
+            order.push('create');
+            target.replace_contents(bytes, null, false,
+                Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, null);
+        },
+        delete: async (target: Gio.File) => { order.push('purge'); if (target.query_exists(null)) target.delete(null); },
+    };
+    const heldStore = new stateHistoryModule.NotificationTitleKeyStore(files);
+    let revokedGetterCalls = 0;
+    const stale = heldStore.digest(() => { revokedGetterCalls += 1; return 'revoked'; }, () => true, () => {});
+    await started;
+    heldStore.revoke();
+    const purge = heldStore.reset();
+    const currentStore = new stateHistoryModule.NotificationTitleKeyStore(files);
+    let currentGetterCalls = 0;
+    const currentOne = currentStore.digest(() => { currentGetterCalls += 1; return 'current one'; }, () => true, () => {});
+    releaseRead();
+    assert(await stale === null, 'revoked in-flight key read returned a title digest');
+    await purge;
+    assert(await currentOne !== null, 'new observer failed after ordered purge');
+    const currentTwo = await currentStore.digest(() => { currentGetterCalls += 1; return 'current two'; }, () => true, () => {});
+    assert(currentTwo !== null && revokedGetterCalls === 0, 'revoked title getter ran or current digest missing');
+    assert(reads === 1, 'new observer reread key for each title');
+    assert(order.join(',') === 'read,purge,create', 'purge/create ordering changed: ' + order.join(','));
+    currentStore.revoke();
     await stateHistoryModule.purgeNotificationTitleKey();
     assert(!keyPath.query_exists(null), 'cold purge left title key on disk');
     const moduleUrl = (name: string) => ext.dir.get_child(name + '.js').get_uri();
