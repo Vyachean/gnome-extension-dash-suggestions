@@ -693,7 +693,6 @@ export async function run() {
             assert(originalItems.every(item => iconEntries().some(entry => entry.icon === item)), 'deferred rank update recreated a native launcher');
             const focusedIcon = iconFor(id('alpha'));
             global.stage.set_key_focus(focusedIcon);
-            usage.get_most_used = normalUsage;
             const focusedBefore = iconEntries().map(entry => entry.icon);
             const focusedReads = usageReads;
             queueRedisplay().call(nativeDash());
