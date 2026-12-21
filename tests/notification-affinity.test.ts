@@ -6,7 +6,7 @@ import { NotificationAffinityModel } from "../build/notification-affinity.js";
 import { rankRecommendations } from "../build/recommendations.js";
 import { readTitleKey } from "../build/notification-title.js";
 import { encodeHistory, decodeHistory } from "../build/history-format.js";
-import { UsageModel } from "../build/history.js";
+import { HISTORY_ROLLBACK_LIMIT_MS, UsageModel } from "../build/history.js";
 
 const now = 100 * 86400000;
 const context = { senderAppId: "mail", titleKey: "opaque-title-key" };
@@ -84,7 +84,7 @@ void test("clear resets associations and backwards timestamps are rejected", () 
   const model = new NotificationAffinityModel();
   record(model, "target", now - 10000);
   record(model, "target", now - 5000);
-  assert.equal(model.arrive({ ...context, time: now - 20000 }), false);
+  assert.equal(model.arrive({ ...context, time: now - 20000 }), true);
   model.clear();
   assert.equal(model.scores("mail", context.titleKey, now).size, 0);
 });
@@ -96,7 +96,7 @@ void test("only live samples initiate rollback; obsolete and pending arrivals ca
   const identity = model.timelineIdentity();
   // The delayed event carries its old event time, but that is not a clock sample.
   assert.equal(model.activate({ appId: "target", time: base + 1000 }), true);
-  assert.equal(model.arrive({ ...context, time: base + 500 }, identity), false);
+  assert.equal(model.arrive({ ...context, time: base + 500 }, identity), true);
   assert.equal(model.activate({ appId: "target", time: base + 2000 }), false);
 
   model.arrive({ ...context, time: base + 5000 });
@@ -109,6 +109,55 @@ void test("only live samples initiate rollback; obsolete and pending arrivals ca
   assert.equal(model.arrive({ ...context, time: base - 47_000 }), true);
   assert.equal(model.activate({ appId: "target", time: base - 46_000 }), true);
   assert.ok((model.scores("mail", context.titleKey, base - 45_000).get("target") ?? 0) > 0);
+});
+
+void test("receipt reconciles rollback before capturing the first post-jump arrival", () => {
+  const model = new NotificationAffinityModel();
+  const base = now;
+  model.reconcile(base);
+  const preJump = model.timelineIdentity();
+  assert.equal(model.arrive({ ...context, time: base - 60_000 }, preJump), true);
+  // The first post-correction activity is receipt itself; no score/export precedes it.
+  assert.equal(model.reconcile(base - 60_000), true);
+  const postJump = model.timelineIdentity();
+  assert.notEqual(postJump, preJump);
+  assert.equal(model.arrive({ ...context, time: base - 60_000 }, postJump), true);
+  assert.equal(model.activate({ appId: "target", time: base - 59_000 }), true);
+});
+
+void test("a later score does not invalidate a captured arrival still awaiting title work", () => {
+  const model = new NotificationAffinityModel();
+  model.reconcile(now);
+  const captured = model.timelineIdentity();
+  assert.equal(model.scores("mail", context.titleKey, now + 1000).size, 0);
+  assert.equal(model.arrive({ ...context, time: now }, captured), true);
+  assert.equal(model.activate({ appId: "target", time: now + 2000 }), true);
+});
+
+void test("a large rollback keeps only eligible non-future rows and exports the corrected timeline", () => {
+  const model = new NotificationAffinityModel();
+  const base = now;
+  model.restore([
+    ["mail", "eligible", "target", 2, base - 2 * HISTORY_ROLLBACK_LIMIT_MS - 1000],
+    ["mail", "future", "target", 2, base - HISTORY_ROLLBACK_LIMIT_MS],
+  ], base);
+  const corrected = base - 2 * HISTORY_ROLLBACK_LIMIT_MS;
+  model.reconcile(corrected);
+  assert.deepEqual(model.export(corrected), [["mail", "eligible", "target", 2, corrected - 1000]]);
+  assert.equal(model.scores("mail", "future", corrected).size, 0);
+});
+
+void test("title affinity TTL expires without revival and does not affect ordinary history", () => {
+  const model = new NotificationAffinityModel();
+  record(model, "target", now - 10_000);
+  record(model, "target", now - 5_000);
+  const usage = new UsageModel();
+  usage.record("ordinary", now, { weekday: 1, hour: 12 });
+  assert.equal(model.export(now + 366 * 86400000).length, 0);
+  assert.equal(model.scores("mail", context.titleKey, now + 366 * 86400000).size, 0);
+  assert.equal(usage.snapshot(now + 86400000, { weekday: 1, hour: 12 }).has("ordinary"), true);
+  assert.equal(model.reconcile(now), true);
+  assert.equal(model.scores("mail", context.titleKey, now + 366 * 86400000).size, 0);
 });
 
 void test("bounded rollback shifts title rows together and preserves score age", () => {

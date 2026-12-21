@@ -238,6 +238,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
                 let running = false;
                 const epoch = titleLifetime;
                 titleObserver = startTitleObserver(titleAffinityAllowed, (contexts: readonly NotificationTitleContext[]) => {
+                  notificationAffinity.reconcile(Date.now());
                   const timeline = notificationAffinity.timelineIdentity();
                   pending = contexts.map((context) => ({ ...context, timeline }));
                   titleObservation += 1;

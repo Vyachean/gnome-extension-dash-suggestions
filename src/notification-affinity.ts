@@ -56,18 +56,20 @@ export class NotificationAffinityModel {
   /** Identity to capture before asynchronous title processing. */
   timelineIdentity(): number { return this.timeline; }
 
+  /** Reconcile a trusted live clock sample before asynchronous work is queued. */
+  reconcile(now: number): boolean { return this.liveSample(now); }
+
   arrive(arrival: NotificationArrival, timeline = this.timeline): boolean {
     if (!validId(arrival.senderAppId) || !validId(arrival.titleKey) || !validTime(arrival.time) ||
-        timeline !== this.timeline || arrival.time < this.latestTime) return false;
-    this.prune(arrival.time);
+        timeline !== this.timeline) return false;
     const duplicate = this.pending.some((item) => item.senderAppId === arrival.senderAppId &&
       item.titleKey === arrival.titleKey && item.time === arrival.time);
     if (!duplicate) {
       this.pending.push({ ...arrival });
       this.recentArrivals.push({ ...arrival });
     }
-    this.pending = this.pending.filter((item) => Math.abs(arrival.time - item.time) <= ASSOCIATION_WINDOW_MS).slice(-PENDING_LIMIT);
-    this.recentArrivals = this.recentArrivals.filter((item) => Math.abs(arrival.time - item.time) <= BURST_WINDOW_MS).slice(-PENDING_LIMIT);
+    this.pending = this.pending.filter((item) => item.time > arrival.time || arrival.time - item.time <= ASSOCIATION_WINDOW_MS).slice(-PENDING_LIMIT);
+    this.recentArrivals = this.recentArrivals.filter((item) => item.time > arrival.time || arrival.time - item.time <= BURST_WINDOW_MS).slice(-PENDING_LIMIT);
     return !duplicate;
   }
 
