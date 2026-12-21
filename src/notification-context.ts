@@ -101,7 +101,7 @@ export function observeNotifications(refresh: () => void): {
 // Title access is isolated in this separately opted-in observer. Existing
 // notifications provide current ranking contexts, but only newly added
 // notification objects are marked as arrivals.
-export interface NotificationTitleContext { readonly senderAppId: string; readonly getTitle: () => string; readonly time: number; readonly arrival: boolean }
+export interface NotificationTitleContext { readonly senderAppId: string; readonly getTitle: () => string | null; readonly time: number; readonly arrival: boolean }
 export function observeNotificationArrivals(allowed: () => boolean, update: (contexts: readonly NotificationTitleContext[]) => void): { dispose: () => void } {
   const tray = Main.messageTray;
   const sources = new Map<Source, number>();
@@ -121,7 +121,7 @@ export function observeNotificationArrivals(allowed: () => boolean, update: (con
         if (!allowed()) break;
         if (!("title" in value)) continue;
         current.push({ senderAppId: app.get_id(), getTitle: () => {
-          if (!active || !allowed() || typeof value.title !== "string") return "";
+          if (!active || !allowed() || typeof value.title !== "string") return null;
           return value.title;
         }, time: Date.now(), arrival: isNew && source === newSource });
       }

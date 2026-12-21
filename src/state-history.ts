@@ -65,7 +65,7 @@ export class NotificationTitleKeyStore {
     return result;
   }
 
-  async digest(getTitle: () => string, allowed: () => boolean, clear: () => void): Promise<string | null> {
+  async digest(getTitle: () => string | null, allowed: () => boolean, clear: () => void): Promise<string | null> {
     const revision = this.revision;
     return this.enqueue(async () => {
       if (revision !== this.revision || !allowed() || NotificationTitleKeyStore.deletionFailed) return null;
@@ -99,7 +99,7 @@ export class NotificationTitleKeyStore {
       }
       if (!allowed() || revision !== this.revision) return null;
       const title = getTitle();
-      if (!allowed() || revision !== this.revision) return null;
+      if (!allowed() || revision !== this.revision || title === null) return null;
       return notificationTitleDigest(this.secret, title);
     });
   }

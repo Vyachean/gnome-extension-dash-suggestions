@@ -20,6 +20,9 @@
       <summary>History reset generation</summary>
       <description>Changing this value clears the extension's learned history.</description>
     </key>
+    <key name="history-reset-ack-generation" type="u"><default>0</default><summary>Acknowledged history reset generation</summary><description>Most recent history reset whose notification key purge completed in GNOME Shell.</description></key>
+    <key name="title-key-revoke-generation" type="u"><default>0</default><summary>Notification title key revocation generation</summary><description>Deferred request for GNOME Shell to remove the notification title key.</description></key>
+    <key name="title-key-revoke-acknowledged" type="u"><default>0</default><summary>Acknowledged title key revocation generation</summary><description>Most recent title key revocation successfully processed by GNOME Shell.</description></key>
     <key name="use-notifications" type="b">
       <default>false</default>
       <summary>Consider unacknowledged notifications</summary>

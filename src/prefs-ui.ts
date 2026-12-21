@@ -4,10 +4,7 @@ import Adw from "gi://Adw";
 import Gio from "gi://Gio";
 import Gtk from "gi://Gtk";
 import { exclusionsPage } from "./prefs-exclusions.js";
-import { purgeNotificationTitleKey } from "./state-history.js";
 
-declare function logError(error: unknown, message: string): void;
-const purgeTitleKey = (): void => { purgeNotificationTitleKey().catch(error => logError(error, "Dash Suggestions notification title key purge failed")); };
 
 export interface PreferencesSettingsOperations {
   setBoolean?: (key: string, value: boolean, write: () => boolean) => boolean;
@@ -124,7 +121,6 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
     // apply() has no result: success here means the request was staged and
     // submitted, not that the backend durably stored it.
     privacySettings.apply();
-    purgeTitleKey();
   });
   privacy.add(learn);
   const time = new Adw.SwitchRow({
@@ -150,6 +146,12 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
     subtitle: _("Use keyed title digests to learn which apps you open after notifications. No raw titles or message bodies are stored."),
   });
   settings.bind("use-notification-affinity", notificationAffinity, "active", Gio.SettingsBindFlags.DEFAULT);
+  let syncingAffinity = false;
+  notificationAffinity.connect("notify::active", () => {
+    if (syncingAffinity || notificationAffinity.active || !settings.is_writable("title-key-revoke-generation")) return;
+    const next = (settings.get_uint("title-key-revoke-generation") + 1) % 4294967296;
+    settings.set_uint("title-key-revoke-generation", next);
+  });
   privacy.add(notificationAffinity);
   const reset = new Adw.ActionRow({
     title: _("Clear learned history"),
@@ -163,7 +165,6 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
       reset.subtitle = _("Could not clear learned history. Check that the settings are writable and try again.");
       return;
     }
-    purgeTitleKey();
     reset.subtitle = resetSubtitle;
   });
   reset.add_suffix(button);
