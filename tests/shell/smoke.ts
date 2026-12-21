@@ -738,6 +738,7 @@ export async function run() {
                 await nextOverview(() => equalIds(ids(), expected), 'ranking after workspace restore');
             }
 
+            await nextOverview(() => equalIds(ids(), expected), 'restore ranking before exclusion');
             settings.set_strv('excluded-apps', [pinned, id('alpha'), id('alpha')]);
             await until(() => equalIds(ids(), [pinned, id('beta'), id('gamma')]),
                 'explicit exclusion removes suggestion without replacing it while visible');
