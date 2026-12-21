@@ -581,6 +581,10 @@ export async function run() {
     const originalCount = settings.get_uint('recommendation-count');
     const originalLearn = settings.get_boolean('learn-usage');
     const originalReset = settings.get_uint('history-reset-generation');
+    const originalResetAck = settings.get_uint('history-reset-ack-generation');
+    const originalTitleRevoke = settings.get_uint('title-key-revoke-generation');
+    const originalTitleRevokeAck = settings.get_uint('title-key-revoke-acknowledged');
+    const originalTitleAffinity = settings.get_boolean('use-notification-affinity');
     const originalNotifications = settings.get_boolean('use-notifications');
     const originalShowMarker = settings.get_boolean('show-marker');
     const originalMarkerSize = settings.get_uint('marker-size');
@@ -589,6 +593,69 @@ export async function run() {
 
     const shellContextModule: unknown = await import(extension().dir.get_child('context.js').get_uri());
     if (!is_shell_context(shellContextModule)) throw new Error('missing shell context source factory');
+
+    // Exercise the production source subscription with real GSettings while
+    // controlling only the asynchronous purge and observer entry points.
+    const titleGateFixture = async (rejectPurge: boolean): Promise<void> => {
+        const purgeControl: { resolve?: () => void; reject?: (error: Error) => void } = {};
+        let ordinaryStarts = 0;
+        let titleStarts = 0;
+        const revoke = (settings.get_uint('title-key-revoke-acknowledged') + 1) % 4294967296;
+        settings.set_boolean('learn-usage', true);
+        privacy.set_boolean('remember-app-usage', true);
+        settings.set_boolean('use-notifications', true);
+        settings.set_boolean('use-notification-affinity', true);
+        settings.set_uint('history-reset-ack-generation', settings.get_uint('history-reset-generation'));
+        settings.set_uint('title-key-revoke-generation', revoke);
+        const source = shellContextModule.createShellSource(settings, '', {
+            purgeTitleKey: () => new Promise<void>((resolve, reject) => {
+                purgeControl.resolve = resolve;
+                purgeControl.reject = reject;
+            }),
+            observeNotifications: () => {
+                ordinaryStarts++;
+                return {snapshot: () => new Map<string, number>(), dispose: () => {}};
+            },
+            observeNotificationArrivals: () => {
+                titleStarts++;
+                return {dispose: () => {}};
+            },
+        });
+        const stop = source.subscribe(() => {});
+        try {
+            await until(() => ordinaryStarts === 1, 'ordinary observer starts during title purge');
+            assert(titleStarts === 0, 'title observer started before purge acknowledgement');
+            if (rejectPurge) {
+                const reject = purgeControl.reject;
+                if (reject === undefined) throw new Error('purge rejection callback unavailable');
+                reject(new Error('fixture purge rejected'));
+                await Scripting.sleep(50);
+                assert(ordinaryStarts === 1, 'failed title purge removed metadata observer');
+                assert(titleStarts === 0, 'failed title purge started title observer');
+            } else {
+                const resolve = purgeControl.resolve;
+                if (resolve === undefined) throw new Error('purge completion callback unavailable');
+                resolve();
+                await until(() => titleStarts === 1, 'title observer starts after purge acknowledgement');
+                await Scripting.sleep(50);
+                assert(titleStarts === 1, 'title observer started more than once');
+                assert(settings.get_uint('title-key-revoke-acknowledged') === revoke,
+                    'successful purge was not acknowledged');
+            }
+        } finally {
+            stop();
+            settings.set_boolean('use-notification-affinity', originalTitleAffinity);
+            settings.set_boolean('use-notifications', originalNotifications);
+            settings.set_boolean('learn-usage', originalLearn);
+            privacy.set_boolean('remember-app-usage', originalPrivacy);
+            settings.set_uint('title-key-revoke-generation', originalTitleRevoke);
+            settings.set_uint('title-key-revoke-acknowledged', originalTitleRevokeAck);
+            settings.set_uint('history-reset-ack-generation', originalResetAck);
+        }
+    };
+    await titleGateFixture(false);
+    await titleGateFixture(true);
+
     const exclusionSource = shellContextModule.createShellSource(settings);
     const originalSetStrv = settings.set_strv.bind(settings);
     try {
