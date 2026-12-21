@@ -27,7 +27,7 @@ export class HistorySession {
     private readonly clock: () => number,
     private readonly eligible: (id: string) => boolean,
     private readonly notificationAffinity?: NotificationAffinityPersistence,
-    private readonly restoreNotificationAffinity: () => boolean = () => true,
+    private readonly restoreNotificationAffinity: () => unknown = () => true,
   ) {}
 
   get ready(): boolean { return this.available; }
@@ -49,13 +49,15 @@ export class HistorySession {
     const epoch = this.epoch;
     // A pending title revoke must govern this whole read, even if its purge is
     // acknowledged while storage.restore() is in flight.
-    const restoreAffinity = this.restoreNotificationAffinity();
+    const restoreLifetime = this.restoreNotificationAffinity();
+    const restoreAffinity = restoreLifetime !== null && restoreLifetime !== false;
     try {
       const bytes = await this.storage.restore();
       if (epoch !== this.epoch) return;
+      const affinityStillAuthorized = restoreAffinity && restoreLifetime === this.restoreNotificationAffinity();
       if (bytes !== null) {
         const restored = decodeHistory(bytes, generation, this.clock(), this.eligible,
-          (raw) => { if (restoreAffinity) this.notificationAffinity?.restore(raw, this.clock()); });
+          (raw) => { if (affinityStillAuthorized) this.notificationAffinity?.restore(raw, this.clock()); });
         if (restored === HISTORY_TIMELINE_UNAVAILABLE) {
           // The timestamped document may become readable when wall time
           // recovers. Do not reinterpret it as empty or overwrite it.
@@ -67,7 +69,7 @@ export class HistorySession {
           // Persist the sanitized document after a title-only revoke. This
           // keeps ordinary activity while ensuring the old title rows cannot
           // return after restart, even without another activation.
-          if (!restoreAffinity && this.notificationAffinity !== undefined) this.dirty = true;
+          if (!affinityStillAuthorized && this.notificationAffinity !== undefined) this.dirty = true;
         }
       }
     } finally {

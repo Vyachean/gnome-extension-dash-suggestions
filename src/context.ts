@@ -54,6 +54,8 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
   };
   const learningAllowed = (): boolean => settings.get_boolean("learn-usage") &&
     privacy.get_boolean("remember-app-usage");
+  let titleLifetime = 0;
+  let historyRestore: Promise<void> | null = null;
   const titleAffinityAllowed = (): boolean => settings.get_boolean("use-notification-affinity") &&
     learningAllowed() && settings.get_uint("title-key-revoke-generation") === settings.get_uint("title-key-revoke-acknowledged") &&
     settings.get_uint("history-reset-generation") === settings.get_uint("history-reset-ack-generation");
@@ -61,7 +63,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
   const session = new HistorySession(stateHistory, Date.now, (id) => {
     const app = appSystem.lookup_app(id);
     return app !== null && permitted(app);
-  }, notificationAffinity, titleAffinityAllowed);
+  }, notificationAffinity, () => titleAffinityAllowed() ? titleLifetime : null);
   const canLearn = (): boolean => learningAllowed() && session.ready && settings.get_uint("recommendation-count") > 0;
 
   const runningApps = (): string[] => {
@@ -76,7 +78,6 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
   let titleObserver: ReturnType<typeof observeNotificationArrivals> | null = null;
   let titleKeyStore: NotificationTitleKeyStore | null = null;
   let titleContexts: { senderAppId: string; titleKey: string }[] = [];
-  let titleLifetime = 0;
   let titleObservation = 0;
   const notificationAllowed = (): boolean => privacy.get_boolean("remember-app-usage") &&
     settings.get_boolean("use-notifications") && settings.get_uint("recommendation-count") > 0;
@@ -292,8 +293,15 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
           const pending = requested !== settings.get_uint("title-key-revoke-acknowledged");
           const lifecycle = titleLifetime;
           const sessionOpen = learningAllowed() ? session.open(resetGeneration) : Promise.resolve();
+          historyRestore = sessionOpen;
           const purge = pending || resetPending ? purgeTitleKey() : Promise.resolve();
-          purge.then(() => {
+          purge.then(async () => {
+            if (!alive || lifecycle !== titleLifetime || resetGeneration !== generation() ||
+                requested !== settings.get_uint("title-key-revoke-generation")) return;
+            // A title revoke is durable only after the history read has also
+            // completed its sanitized write. Keep the generation pending on
+            // read or write failure so a later enable retries cleanup.
+            await sessionOpen;
             if (!alive || lifecycle !== titleLifetime || resetGeneration !== generation() ||
                 requested !== settings.get_uint("title-key-revoke-generation")) return;
             if (pending) settings.set_uint("title-key-revoke-acknowledged", requested);
@@ -355,7 +363,12 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
           titleKeyStore?.revoke();
           titleContexts = [];
           notificationAffinity.clear();
-          purgeTitleKey().then(() => {
+          purgeTitleKey().then(async () => {
+            if (requested !== settings.get_uint("title-key-revoke-generation")) return;
+            if (historyRestore !== null) await historyRestore;
+            if (requested !== settings.get_uint("title-key-revoke-generation")) return;
+            session.markDirty();
+            await session.flush();
             if (requested === settings.get_uint("title-key-revoke-generation")) settings.set_uint("title-key-revoke-acknowledged", requested);
           }, report);
           refresh();
