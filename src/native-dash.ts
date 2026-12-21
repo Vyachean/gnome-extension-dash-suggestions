@@ -465,7 +465,7 @@ export class NativeDashController<App extends Application> {
       return false;
     };
 
-    const redisplay = (applyPendingRanking: boolean): void => {
+    const redisplay = (applyPendingRanking: boolean, shownPass = false): void => {
       if (!active || destroyed || Main.overview.dash !== actor) return;
       if (!committing && interactionActive()) { schedule(); return; }
       const hidden = !Main.overview.visible && !Main.overview.animationInProgress;
@@ -484,15 +484,13 @@ export class NativeDashController<App extends Application> {
         committed = [];
         previousIds = [];
         initialized = true;
-      } else if (!dragging && applyPendingRanking && (hidden || bootstrap ||
-          (Main.overview.visible && !Main.overview.animationInProgress &&
-           !reconciledThisOpening && !interactionActive()))) {
+      } else if (!dragging && applyPendingRanking && (hidden || bootstrap || shownPass)) {
         const count = availableCount(actor, displayed.size, requested);
         committed = count === 0 ? [] : this.source.select(count, displayed, previousIds);
         previousIds = committed.map((app) => app.get_id());
         // Unknown initial allocation may become usable once Overview is shown.
         if (count > 0 || bootstrap) initialized = true;
-        if (Main.overview.visible && !Main.overview.animationInProgress) reconciledThisOpening = true;
+        if (shownPass) reconciledThisOpening = true;
       } else {
         // Mandatory eligibility removals take precedence over visual stability.
         // Retain prior slot IDs for the next hidden ranking pass.
@@ -539,9 +537,9 @@ export class NativeDashController<App extends Application> {
       markers.sync(actor, recommendationIds);
     };
 
-    const reconcile = (applyPendingRanking: boolean): void => {
+    const reconcile = (applyPendingRanking: boolean, shownPass = false): void => {
       try {
-        redisplay(applyPendingRanking);
+        redisplay(applyPendingRanking, shownPass);
       } catch (error) {
         logError(error, "Dash Suggestions redisplay failed");
         this.disable();
@@ -605,6 +603,15 @@ export class NativeDashController<App extends Application> {
     const onHidden = (): void => {
       reconciledThisOpening = false;
       schedule(true);
+    };
+
+    const onShown = (): void => {
+      if (reconciledThisOpening) return;
+      const shouldRank = !interactionActive();
+      reconciledThisOpening = true;
+      if (!shouldRank) return;
+      committing = true;
+      try { reconcile(true, true); } finally { committing = false; }
     };
 
     // GNOME 51's normal show path makes the overview group visible before
@@ -690,7 +697,7 @@ export class NativeDashController<App extends Application> {
           }
         }
       }
-      overviewSignals.push(Main.overview.connect("shown", () => schedule(true)));
+      overviewSignals.push(Main.overview.connect("shown", onShown));
       overviewSignals.push(Main.overview.connect("hidden", onHidden));
       entrySignal = overviewGroup.connect("notify::visible", onEntry);
       if (swipeTracker !== null) {
