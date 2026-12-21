@@ -283,13 +283,13 @@ export async function run() {
             const box = actorProperty(dash, '_box');
             const queuedAt = Date.now();
             const childEvents: Array<{event: string; id: string | null; offsetMs: number}> = [];
-            const itemIds = new Map(iconEntries().map(({id, icon}) => [icon.get_parent(), id]));
+            const itemIds = new Map(iconEntries().map(({id, icon}) => [actorId(icon.get_parent()), id]));
             const childAdded = box.connect('child-added', (_box: unknown, child: unknown) => {
-                childEvents.push({event: 'child-added', id: child instanceof Clutter.Actor ? itemIds.get(child) ?? null : null,
+                childEvents.push({event: 'child-added', id: itemIds.get(actorId(child)) ?? null,
                     offsetMs: Date.now() - queuedAt});
             });
             const childRemoved = box.connect('child-removed', (_box: unknown, child: unknown) => {
-                childEvents.push({event: 'child-removed', id: child instanceof Clutter.Actor ? itemIds.get(child) ?? null : null,
+                childEvents.push({event: 'child-removed', id: itemIds.get(actorId(child)) ?? null,
                     offsetMs: Date.now() - queuedAt});
             });
             const snapshot = () => ({
