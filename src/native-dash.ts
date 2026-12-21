@@ -16,6 +16,10 @@ import { markerPosition, markerSize, type MarkerCorner } from "./marker-sizing.j
 const QUEUE_REDISPLAY = "_queueRedisplay";
 const REDISPLAY = "_redisplay";
 
+function cleanupStep(operation: () => void): void {
+  try { operation(); } catch (error) { logError(error, "Dash Suggestions cleanup failed"); }
+}
+
 interface NativeDash {
   [REDISPLAY]: () => void;
   [QUEUE_REDISPLAY]: () => void;
@@ -458,17 +462,6 @@ export class NativeDashController<App extends Application> {
     const markers = new SuggestionMarkers((id) => this.source.exclude(id), ownsRecommendation,
       this.source.showMarker, this.source.markerSize, this.source.markerPosition, this.source.markerAssetUri);
 
-    const cancel = (): void => {
-      if (idle !== 0) {
-        GLib.Source.remove(idle);
-        idle = 0;
-      }
-      if (shownIdle !== 0) {
-        GLib.Source.remove(shownIdle);
-        shownIdle = 0;
-      }
-    };
-
     const interactionActive = (): boolean => {
       if (dragging || isWithin(global.stage.get_key_focus(), actor)) return true;
       const box = boxOf(actor);
@@ -687,32 +680,53 @@ export class NativeDashController<App extends Application> {
 
     this.cleanup = () => {
       active = false;
-      cancel();
-      for (const signal of overviewSignals) Main.overview.disconnect(signal);
-      for (const { actor: signalActor, id } of interactionSignals)
+      const retireSource = (getId: () => number, clearId: () => void): void => {
+        const id = getId();
+        if (id === 0) return;
+        clearId();
+        cleanupStep(() => { GLib.Source.remove(id); });
+      };
+      retireSource(() => idle, () => { idle = 0; });
+      retireSource(() => shownIdle, () => { shownIdle = 0; });
+      for (const signal of overviewSignals) cleanupStep(() => Main.overview.disconnect(signal));
+      for (const { actor: signalActor, id } of interactionSignals) cleanupStep(() => {
         if (GObject.signal_handler_is_connected(signalActor, id)) signalActor.disconnect(id);
+      });
       if (observedBox !== null) for (const signal of boxSignals) {
-        if (GObject.signal_handler_is_connected(observedBox, signal)) observedBox.disconnect(signal);
+        cleanupStep(() => {
+          if (observedBox !== null && GObject.signal_handler_is_connected(observedBox, signal)) observedBox.disconnect(signal);
+        });
       }
       boxSignals = [];
       observedBox = null;
-      if (swipeSignal !== 0) swipeTracker?.disconnect(swipeSignal);
-      unsubscribe?.();
-      unsubscribeMarker?.();
+      if (swipeSignal !== 0) cleanupStep(() => swipeTracker?.disconnect(swipeSignal));
+      cleanupStep(() => unsubscribe?.());
+      cleanupStep(() => unsubscribeMarker?.());
       if (!destroyed) {
-        markers.clear();
-        if (destroySignal !== 0) actor.disconnect(destroySignal);
-        if (dash[QUEUE_REDISPLAY] === schedule) {
-          if (descriptor === undefined) {
-            Reflect.deleteProperty(dash, "_queueRedisplay");
-          } else {
-            Object.defineProperty(dash, "_queueRedisplay", descriptor);
-          }
-          originalQueue.call(dash);
+        cleanupStep(() => markers.clear());
+        if (destroySignal !== 0) cleanupStep(() => actor.disconnect(destroySignal));
+        const ownsQueue = dash[QUEUE_REDISPLAY] === schedule;
+        const ownsRedisplay = dash[REDISPLAY] === wrappedRedisplay;
+        let queueRestored = !ownsQueue;
+        let redisplayRestored = !ownsRedisplay;
+        if (ownsQueue) {
+          try {
+            if (descriptor === undefined) {
+              if (!Reflect.deleteProperty(dash, QUEUE_REDISPLAY)) throw new Error("Cannot delete owned Dash queue method");
+            } else Object.defineProperty(dash, QUEUE_REDISPLAY, descriptor);
+            queueRestored = true;
+          } catch (error) { logError(error, "Dash Suggestions cleanup failed"); }
         }
-        if (dash[REDISPLAY] === wrappedRedisplay) {
-          if (redisplayDescriptor === undefined) Reflect.deleteProperty(dash, REDISPLAY);
-          else Object.defineProperty(dash, REDISPLAY, redisplayDescriptor);
+        if (ownsRedisplay) {
+          try {
+            if (redisplayDescriptor === undefined) {
+              if (!Reflect.deleteProperty(dash, REDISPLAY)) throw new Error("Cannot delete owned Dash redisplay method");
+            } else Object.defineProperty(dash, REDISPLAY, redisplayDescriptor);
+            redisplayRestored = true;
+          } catch (error) { logError(error, "Dash Suggestions cleanup failed"); }
+        }
+        if (ownsQueue && queueRestored && redisplayRestored && !destroyed) {
+          cleanupStep(() => originalQueue.call(dash));
         }
       }
     };
