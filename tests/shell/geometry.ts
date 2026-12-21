@@ -276,9 +276,23 @@ export async function run() {
             horizontalPadding: theme.get_horizontal_padding(), resultingBudget: shrinkBudget,
         }));
         assert(shrinkWidth > 0 && shrinkBudget < 3, 'could not select a width below the current recommendation budget');
+        const originalSetMaxSize = dash.setMaxSize.bind(dash);
+        const originalSetMaxSizeDescriptor = Object.getOwnPropertyDescriptor(dash, 'setMaxSize');
+        let maxSizeRestored = false;
+        const restoreMaxSize = () => {
+            if (maxSizeRestored) return;
+            if (originalSetMaxSizeDescriptor === undefined)
+                Reflect.deleteProperty(dash, 'setMaxSize');
+            else
+                Object.defineProperty(dash, 'setMaxSize', originalSetMaxSizeDescriptor);
+            originalSetMaxSize(originalMaxWidth, Reflect.get(dash, '_maxHeight'));
+            maxSizeRestored = true;
+        };
         try {
-            assert(Reflect.set(dash, '_maxWidth', shrinkWidth),
-                'could not reduce native Dash allocation');
+            dash.setMaxSize = function (width, height) {
+                originalSetMaxSize(shrinkWidth, height);
+            };
+            dash.setMaxSize(shrinkWidth, Reflect.get(dash, '_maxHeight'));
             const nativeQueue = queueRedisplay();
             const box = actorProperty(dash, '_box');
             const queuedAt = Date.now();
@@ -354,7 +368,7 @@ export async function run() {
                 'capacity shrink displaced native favorites');
             assert(JSON.stringify(shrunkIds) === JSON.stringify(threeIds.filter(id => shrunkIds.includes(id))),
                 'capacity shrink changed the order of retained IDs');
-            assert(Reflect.set(dash, '_maxWidth', originalMaxWidth), 'could not restore native Dash allocation');
+            restoreMaxSize();
             queueRedisplay().call(dash);
             await until(() => ids().length >= threeIds.length, 'native capacity growth did not restore baseline capacity');
             const grownVisibleIds = ids();
@@ -364,7 +378,7 @@ export async function run() {
                 full: threeIds, shrunk: shrunkIds, grownVisible: grownVisibleIds,
             }));
         } finally {
-            Reflect.set(dash, '_maxWidth', originalMaxWidth);
+            restoreMaxSize();
             queueRedisplay().call(dash);
         }
         const markerTargets = markerEntries().filter(entry => entry.marker !== undefined && threeIds.includes(entry.id));
