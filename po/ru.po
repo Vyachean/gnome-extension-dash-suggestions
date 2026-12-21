@@ -58,6 +58,12 @@ msgstr "Учитывать уведомления"
 msgid "Use recent unacknowledged notifications, never their contents."
 msgstr "Использовать недавние неподтверждённые уведомления, но не их содержимое."
 
+msgid "Learn notification title associations"
+msgstr "Учитывать связь заголовков уведомлений с приложениями"
+
+msgid "Use keyed title digests to learn which apps you open after notifications. No raw titles or message bodies are stored."
+msgstr "Использовать ключевые дайджесты заголовков, чтобы узнавать, какие приложения открываются после уведомлений. Исходные заголовки и тексты сообщений не сохраняются."
+
 msgid "Clear learned history"
 msgstr "Очистить историю обучения"
 

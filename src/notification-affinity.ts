@@ -118,6 +118,33 @@ export class NotificationAffinityModel {
     this.latestTime = 0;
   }
 
+  export(now: number): readonly (readonly [string, string, string, number, number])[] {
+    if (!validTime(now) || !this.advance(now)) return [];
+    this.prune(now);
+    return [...this.associations.values()].flat().map((item) =>
+      [item.senderAppId, item.titleKey, item.targetAppId, item.count, item.lastUsedAt] as const);
+  }
+
+  restore(raw: unknown, now: number): void {
+    this.clear();
+    if (!Array.isArray(raw) || raw.length > CONTEXT_LIMIT * AFFINITY_LIMIT || !validTime(now)) return;
+    for (const entry of raw as unknown[]) {
+      if (!Array.isArray(entry) || entry.length !== 5) continue;
+      const [senderAppId, titleKey, targetAppId, count, lastUsedAt] = entry as unknown[];
+      if (typeof senderAppId !== "string" || !validId(senderAppId) || typeof titleKey !== "string" || !validId(titleKey) ||
+          typeof targetAppId !== "string" || !validId(targetAppId) || typeof count !== "number" || !Number.isFinite(count) ||
+          count <= 0 || count > 1_000_000_000 || typeof lastUsedAt !== "number" || !validTime(lastUsedAt) ||
+          now < lastUsedAt || now - lastUsedAt > HISTORY_TTL_MS) continue;
+      const key = contextKey(senderAppId, titleKey);
+      const values = this.associations.get(key) ?? [];
+      if (values.length >= AFFINITY_LIMIT || values.some((item) => item.targetAppId === targetAppId)) continue;
+      values.push({ senderAppId, titleKey, targetAppId, count, lastUsedAt });
+      this.associations.set(key, values);
+      if (this.associations.size > CONTEXT_LIMIT) this.associations.delete(this.associations.keys().next().value ?? key);
+    }
+    this.latestTime = now;
+  }
+
   private advance(now: number): boolean {
     if (now < this.latestTime) return false;
     this.latestTime = now;

@@ -10,9 +10,11 @@ import type { FavoriteReaders } from "./projection.js";
 import { type UsageHistory, rankRecommendations } from "./recommendations.js";
 import { isMarkerCorner } from "./marker-sizing.js";
 import { HistorySession } from "./history-session.js";
-import { stateHistory } from "./state-history.js";
+import { stateHistory, notificationTitleKey, clearNotificationTitleKey } from "./state-history.js";
 import { localTime, observeFocus } from "./focus-collector.js";
-import { observeNotifications } from "./notification-context.js";
+import { observeNotifications, observeNotificationArrivals } from "./notification-context.js";
+import { NotificationAffinityModel } from "./notification-affinity.js";
+import { readTitleKey } from "./notification-title.js";
 import { workspaceRunningApps } from "./workspace-context.js";
 
 declare function logError(error: unknown, message: string): void;
@@ -43,10 +45,13 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
   };
   const learningAllowed = (): boolean => settings.get_boolean("learn-usage") &&
     privacy.get_boolean("remember-app-usage");
+  const titleAffinityAllowed = (): boolean => settings.get_boolean("use-notification-affinity") &&
+    learningAllowed();
+  const notificationAffinity = new NotificationAffinityModel();
   const session = new HistorySession(stateHistory, Date.now, (id) => {
     const app = appSystem.lookup_app(id);
     return app !== null && permitted(app);
-  });
+  }, notificationAffinity, titleAffinityAllowed);
   const canLearn = (): boolean => learningAllowed() && session.ready && settings.get_uint("recommendation-count") > 0;
 
   const runningApps = (): string[] => {
@@ -58,6 +63,8 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
     }
   };
   let notifications: ReturnType<typeof observeNotifications> | null = null;
+  let titleObserver: ReturnType<typeof observeNotificationArrivals> | null = null;
+  let titleContexts: { senderAppId: string; titleKey: string }[] = [];
   const notificationAllowed = (): boolean => privacy.get_boolean("remember-app-usage") &&
     settings.get_boolean("use-notifications") && settings.get_uint("recommendation-count") > 0;
   const generation = (): number => settings.get_uint("history-reset-generation");
@@ -110,7 +117,13 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
       const now = Date.now();
       const history = learningAllowed() ? session.snapshot(now, { ...localTime(now), runningApps: runningApps() }) : new Map<string, UsageHistory>();
       const notificationScores = notificationAllowed() ? notifications?.snapshot(now) : undefined;
-      for (const id of [...history.keys(), ...(notificationScores?.keys() ?? [])]) {
+      const combinedNotifications = notificationScores === undefined && !titleAffinityAllowed()
+        ? undefined : new Map(notificationScores ?? []);
+      if (titleAffinityAllowed() && combinedNotifications !== undefined) {
+        for (const context of titleContexts) for (const [id, score] of notificationAffinity.scores(context.senderAppId, context.titleKey, now))
+          combinedNotifications.set(id, Math.max(combinedNotifications.get(id) ?? 0, score));
+      }
+      for (const id of [...history.keys(), ...(combinedNotifications?.keys() ?? [])]) {
         if (eligible.has(id)) continue;
         const app = appSystem.lookup_app(id);
         if (app !== null && permitted(app)) eligible.set(id, app);
@@ -125,7 +138,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
         usagePrior: usage.map((app) => app.get_id()),
         enabled: true,
         history,
-        ...(notificationScores === undefined ? {} : { notifications: notificationScores }),
+        ...(combinedNotifications === undefined ? {} : { notifications: combinedNotifications }),
         now,
         count,
       }).flatMap((id) => {
@@ -148,6 +161,9 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
         cancelSave();
         notifications?.dispose();
         notifications = null;
+        titleObserver?.dispose();
+        titleObserver = null;
+        titleContexts = [];
         for (const remove of disconnects.splice(0)) remove();
         if (learningAllowed()) session.close().catch(report);
         else session.reset(generation(), false).catch(report);
@@ -166,6 +182,24 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
           });
         }, canLearn, permitted, () => session.forgetPrevious());
         disconnects.push(collector.dispose);
+        const tracker = Shell.WindowTracker.get_default();
+        let previousFocus = tracker.focus_app?.get_id() ?? null;
+        const focusSignal = tracker.connect("notify::focus-app", () => {
+          const app = tracker.focus_app;
+          const id = app !== null && permitted(app) ? app.get_id() : null;
+          if (id !== null && previousFocus !== null && id !== previousFocus && titleAffinityAllowed() &&
+              notificationAffinity.activate({ appId: id, time: Date.now() })) {
+            session.markDirty();
+            refresh();
+            if (saveTimer === 0) saveTimer = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 30, () => {
+              saveTimer = 0;
+              if (learningAllowed()) session.flush().catch(report);
+              return GLib.SOURCE_REMOVE;
+            });
+          }
+          previousFocus = id;
+        });
+        disconnects.push(() => tracker.disconnect(focusSignal));
         const reconcileNotifications = (): void => {
           if (notificationAllowed()) {
             if (notifications === null) {
@@ -175,6 +209,36 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
           } else {
             notifications?.dispose();
             notifications = null;
+          }
+          if (titleAffinityAllowed()) {
+            if (titleObserver === null) {
+              try {
+                titleObserver = observeNotificationArrivals((contexts) => {
+                  const next: { senderAppId: string; titleKey: string }[] = [];
+                  try {
+                    for (const context of contexts) {
+                      const titleKey = readTitleKey(titleAffinityAllowed(), () => context.title,
+                        (title) => notificationTitleKey(title, () => notificationAffinity.clear()));
+                      if (titleKey === null) continue;
+                      next.push({ senderAppId: context.senderAppId, titleKey });
+                      if (context.arrival) notificationAffinity.arrive({ senderAppId: context.senderAppId, titleKey, time: context.time });
+                    }
+                  } catch (error) {
+                    logError(error, "Dash Suggestions notification title affinity unavailable");
+                  }
+                  titleContexts = next;
+                  refresh();
+                });
+              } catch (error) { logError(error, "Dash Suggestions notification title affinity unavailable"); }
+            }
+          } else {
+            titleObserver?.dispose();
+            titleObserver = null;
+            titleContexts = [];
+            notificationAffinity.clear();
+            clearNotificationTitleKey();
+            session.markDirty();
+            if (learningAllowed()) session.flush().catch(report);
           }
         };
         const reconcile = (): void => {
@@ -192,6 +256,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
           cancelSave();
           collector.reset();
           session.reset(generation(), learningAllowed()).catch(report);
+          clearNotificationTitleKey();
           refresh();
         };
         const invalidate = (): void => {
@@ -219,13 +284,21 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
           refresh();
         });
         disconnects.push(() => settings.disconnect(notification));
+        const titleAffinity = settings.connect("changed::use-notification-affinity", () => {
+          reconcileNotifications();
+          refresh();
+        });
+        disconnects.push(() => settings.disconnect(titleAffinity));
         const timeContext = settings.connect("changed::use-time-context", refresh);
         disconnects.push(() => settings.disconnect(timeContext));
         const appContext = settings.connect("changed::use-app-context", refresh);
         disconnects.push(() => settings.disconnect(appContext));
         const exclusions = settings.connect("changed::excluded-apps", refresh);
         disconnects.push(() => settings.disconnect(exclusions));
-        const learning = settings.connect("changed::learn-usage", changedPolicy);
+        const learning = settings.connect("changed::learn-usage", () => {
+          reconcileNotifications();
+          changedPolicy();
+        });
         disconnects.push(() => settings.disconnect(learning));
         const reset = settings.connect("changed::history-reset-generation", clear);
         disconnects.push(() => settings.disconnect(reset));
