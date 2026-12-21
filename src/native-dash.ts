@@ -474,6 +474,7 @@ export class NativeDashController<App extends Application> {
       if (!active || destroyed || Main.overview.dash !== actor) return;
       if (!committing && interactionActive()) { schedule(); return; }
       const hidden = !Main.overview.visible && !Main.overview.animationInProgress;
+      const trulyHidden = hidden && !overviewGroup.visible;
       const requested = this.source.getRequestedCount();
       const displayed = this.source.getDisplayed();
       const realIds = Object.keys(favorites.getFavoriteMap());
@@ -489,7 +490,7 @@ export class NativeDashController<App extends Application> {
         committed = [];
         previousIds = [];
         initialized = true;
-      } else if (!dragging && applyPendingRanking && (hidden || bootstrap || shownPass)) {
+      } else if (!dragging && (applyPendingRanking || trulyHidden) && (hidden || bootstrap || shownPass)) {
         const count = availableCount(actor, displayed.size, requested);
         committed = count === 0 ? [] : this.source.select(count, displayed, previousIds);
         previousIds = committed.map((app) => app.get_id());
