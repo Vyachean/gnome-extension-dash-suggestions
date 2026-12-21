@@ -176,6 +176,43 @@ function is_notification_context(value: unknown): value is Pick<typeof import('.
     return typeof value === 'object' && value !== null && 'observeNotifications' in value && typeof value.observeNotifications === 'function';
 }
 
+function is_observer_setup_module(value: unknown): value is Pick<typeof import('../../build/notification-context.js'), 'observeNotifications'> {
+    return is_notification_context(value);
+}
+
+function checkPartialObserverSetup(module: Pick<typeof import('../../build/notification-context.js'), 'observeNotifications'>) {
+    const tray = Main.messageTray;
+    const overview = Main.overview;
+    const trayConnect = Object.getOwnPropertyDescriptor(tray, 'connect');
+    const trayDisconnect = Object.getOwnPropertyDescriptor(tray, 'disconnect');
+    const overviewConnect = Object.getOwnPropertyDescriptor(overview, 'connect');
+    let registrations = 0;
+    let removals = 0;
+    const setupFailure = new Error('fixture later registration failed');
+    try {
+        Reflect.set(tray, 'connect', () => ++registrations);
+        Reflect.set(tray, 'disconnect', () => {
+            removals++;
+            if (removals === 1) throw new Error('fixture first cleanup failed');
+        });
+        Reflect.set(overview, 'connect', () => { throw setupFailure; });
+        let caught: unknown;
+        try { module.observeNotifications(() => {}); } catch (error) { caught = error; }
+        assert(caught === setupFailure, 'partial observer setup did not retain the original setup error');
+        assert(registrations === 2 && removals === 2,
+            'partial observer setup did not attempt later cleanup after the first cleanup failed');
+    } finally {
+        restoreMethod(tray, 'connect', trayConnect);
+        restoreMethod(tray, 'disconnect', trayDisconnect);
+        restoreMethod(overview, 'connect', overviewConnect);
+    }
+}
+
+function restoreMethod(target: object, name: string, descriptor: PropertyDescriptor | undefined) {
+    if (descriptor === undefined) Reflect.deleteProperty(target, name);
+    else Object.defineProperty(target, name, descriptor);
+}
+
 function is_shell_context(value: unknown): value is Pick<typeof import('../../build/context.js'), 'createShellSource'> {
     return typeof value === 'object' && value !== null && 'createShellSource' in value &&
         typeof value.createShellSource === 'function';
@@ -667,6 +704,10 @@ export async function run() {
     await toggle(false);
     print('DASH_TEST_STAGE storage');
     await checkStorage();
+    const notificationModule: unknown = await import(extension().dir.get_child('notification-context.js').get_uri());
+    if (!is_observer_setup_module(notificationModule)) throw new Error('missing notification observer exports');
+    checkPartialObserverSetup(notificationModule);
+    print('DASH_TEST_OBSERVER_PARTIAL_SETUP_OK');
     print('DASH_TEST_STAGE focus');
     await checkFocusCollector();
 
@@ -765,8 +806,8 @@ export async function run() {
     await titleGateFixture(false);
     await titleGateFixture(true);
 
-    // A failing earlier observer teardown must not skip title observer teardown,
-    // history settlement, or leave a retained callback authorized after stop.
+    // A failing earlier observer teardown must not skip title observer teardown
+    // or leave a retained callback authorized after stop.
     const retainedTitleUpdate: { callback?: (contexts: readonly import('../../build/notification-context.js').NotificationTitleContext[]) => void } = {};
     let ordinaryDisposals = 0;
     let titleDisposals = 0;
@@ -791,17 +832,26 @@ export async function run() {
     await until(() => retainedTitleUpdate.callback !== undefined, 'title observer starts for teardown fixture');
     stopTeardown();
     stopTeardown();
+    const baselineRefreshes = staleRefreshes;
+    let staleTitleReads = 0;
     const invokeRetained = retainedTitleUpdate.callback;
-    required(invokeRetained, 'retained title callback unavailable')([]);
+    required(invokeRetained, 'retained title callback unavailable')([{
+        senderAppId: id('alpha'), getTitle: () => { staleTitleReads++; return 'stale retained title'; },
+        time: Date.now(), arrival: true,
+    }]);
     assert(ordinaryDisposals === 1 && titleDisposals === 1, 'throwing cleanup skipped or repeated another observer cleanup');
-    assert(staleRefreshes === 0, 'inactive title callback published an observation');
-    settings.set_boolean('use-notification-affinity', originalTitleAffinity);
-    settings.set_boolean('use-notifications', originalNotifications);
-    settings.set_boolean('learn-usage', originalLearn);
-    privacy.set_boolean('remember-app-usage', originalPrivacy);
-    settings.set_uint('title-key-revoke-generation', originalTitleRevoke);
-    settings.set_uint('title-key-revoke-acknowledged', originalTitleRevokeAck);
-    settings.set_uint('history-reset-ack-generation', originalResetAck);
+    assert(staleRefreshes === baselineRefreshes && staleTitleReads === 0, 'inactive title callback read or published an observation');
+    try {
+        print('DASH_TEST_CONTEXT_TEARDOWN_FIXTURE_OK');
+    } finally {
+        settings.set_boolean('use-notification-affinity', originalTitleAffinity);
+        settings.set_boolean('use-notifications', originalNotifications);
+        settings.set_boolean('learn-usage', originalLearn);
+        privacy.set_boolean('remember-app-usage', originalPrivacy);
+        settings.set_uint('title-key-revoke-generation', originalTitleRevoke);
+        settings.set_uint('title-key-revoke-acknowledged', originalTitleRevokeAck);
+        settings.set_uint('history-reset-ack-generation', originalResetAck);
+    }
 
     const exclusionSource = shellContextModule.createShellSource(settings);
     const originalSetStrv = settings.set_strv.bind(settings);

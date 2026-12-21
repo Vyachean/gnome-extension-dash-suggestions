@@ -36,12 +36,12 @@ export function observeFocus(
   let active = true;
 
   const cancel = (): void => {
-    if (timer !== 0) {
-      GLib.Source.remove(timer);
-      timer = 0;
-    }
+    const ownedTimer = timer;
+    timer = 0;
+    if (ownedTimer !== 0) GLib.Source.remove(ownedTimer);
   };
   const pause = (): void => {
+    if (!active) return;
     cancel();
     gate.pause();
   };
@@ -51,12 +51,14 @@ export function observeFocus(
     return app !== null && eligible(app) ? app.get_id() : null;
   };
   const observe = (): void => {
+    if (!active) return;
     const id = current();
     // A focus notification starts a new qualification interval; interruptions never count.
     pause();
     if (!gate.observe(id, monotonic())) return;
     timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, MIN_DWELL_MS, () => {
       timer = 0;
+      if (!active) return GLib.SOURCE_REMOVE;
       const accepted = gate.confirm(current(), monotonic());
       gate.pause();
       if (accepted !== null) {
@@ -67,8 +69,7 @@ export function observeFocus(
     });
   };
   const reset = (): void => {
-    cancel();
-    gate.reset();
+    try { cancel(); } finally { gate.reset(); }
   };
   const dispose = (): void => {
     if (!active) return;
@@ -87,6 +88,7 @@ export function observeFocus(
     const hidden = Main.overview.connect("hidden", observe);
     disconnects.push(() => Main.overview.disconnect(hidden));
     const session = Main.sessionMode.connect("updated", () => {
+      if (!active) return;
       if (!sessionAllowsFocus(Main.sessionMode)) {
         reset();
         onRestrictedSession?.();
