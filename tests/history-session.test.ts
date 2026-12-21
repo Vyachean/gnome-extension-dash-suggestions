@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { HistorySession } from "../build/history-session.js";
 import { HistoryStorage } from "../build/history-storage.js";
+import { encodeHistory } from "../build/history-format.js";
+import { UsageModel } from "../build/history.js";
 const now = 100 * 86400000;
 const context = { weekday: 1, hour: 9 };
 function deferred() {
@@ -18,9 +20,39 @@ function fixture() {
     async remove() { bytes = null; },
   };
   const storage = new HistoryStorage(file);
-  const create = () => new HistorySession(storage, () => currentTime, () => true);
+  const create = (affinity?: { export: () => readonly (readonly [string, string, string, number, number])[]; restore: () => void; clear: () => void }, allowed = true) =>
+    new HistorySession(storage, () => currentTime, () => true, affinity === undefined ? undefined : {
+      export: () => affinity.export(), restore: () => affinity.restore(), clear: () => affinity.clear(),
+    }, () => allowed);
   return { file, storage, create, setTime: (value: number) => { currentTime = value; } };
 }
+void test("dirty flush after clearing notification affinity removes the persisted field", async () => {
+  const { create, storage } = fixture();
+  let associations: readonly (readonly [string, string, string, number, number])[] = [["sender", "digest", "target", 1, now]];
+  const affinity = { export: () => associations, restore: () => {}, clear: () => { associations = []; } };
+  const session = create(affinity);
+  await session.open(1);
+  session.markDirty();
+  await session.flush();
+  affinity.clear();
+  session.markDirty();
+  await session.flush();
+  const bytes = await storage.restore();
+  assert.ok(bytes);
+  assert.equal(new TextDecoder().decode(bytes).includes("notificationAffinity"), false);
+});
+
+void test("opt-out skips restoring persisted notification affinity", async () => {
+  const bytes = encodeHistory(new UsageModel(), 1, now, [["sender", "digest", "target", 1, now]]);
+  assert.ok(bytes);
+  const file = { async read() { return bytes; }, async replace() {}, async remove() {} };
+  const optedOutStorage = new HistoryStorage(file);
+  let restores = 0;
+  const session = new HistorySession(optedOutStorage, () => now, () => true,
+    { export: () => [], restore: () => { restores += 1; }, clear: () => {} }, () => false);
+  await session.open(1);
+  assert.equal(restores, 0);
+});
 void test("dirty close persists before next session restores; no collection before ready", async () => {
   const { create } = fixture();
   const first = create();

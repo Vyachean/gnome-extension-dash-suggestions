@@ -45,11 +45,13 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
   };
   const learningAllowed = (): boolean => settings.get_boolean("learn-usage") &&
     privacy.get_boolean("remember-app-usage");
+  const titleAffinityAllowed = (): boolean => settings.get_boolean("use-notification-affinity") &&
+    learningAllowed();
   const notificationAffinity = new NotificationAffinityModel();
   const session = new HistorySession(stateHistory, Date.now, (id) => {
     const app = appSystem.lookup_app(id);
     return app !== null && permitted(app);
-  }, notificationAffinity);
+  }, notificationAffinity, titleAffinityAllowed);
   const canLearn = (): boolean => learningAllowed() && session.ready && settings.get_uint("recommendation-count") > 0;
 
   const runningApps = (): string[] => {
@@ -63,8 +65,6 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
   let notifications: ReturnType<typeof observeNotifications> | null = null;
   let titleObserver: ReturnType<typeof observeNotificationArrivals> | null = null;
   let titleContexts: { senderAppId: string; titleKey: string }[] = [];
-  const titleAffinityAllowed = (): boolean => settings.get_boolean("use-notification-affinity") &&
-    learningAllowed();
   const notificationAllowed = (): boolean => privacy.get_boolean("remember-app-usage") &&
     settings.get_boolean("use-notifications") && settings.get_uint("recommendation-count") > 0;
   const generation = (): number => settings.get_uint("history-reset-generation");
@@ -217,7 +217,8 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
                   const next: { senderAppId: string; titleKey: string }[] = [];
                   try {
                     for (const context of contexts) {
-                      const titleKey = readTitleKey(titleAffinityAllowed(), () => context.title, notificationTitleKey);
+                      const titleKey = readTitleKey(titleAffinityAllowed(), () => context.title,
+                        (title) => notificationTitleKey(title, () => notificationAffinity.clear()));
                       if (titleKey === null) continue;
                       next.push({ senderAppId: context.senderAppId, titleKey });
                       if (context.arrival) notificationAffinity.arrive({ senderAppId: context.senderAppId, titleKey, time: context.time });
@@ -236,6 +237,8 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = ""): 
             titleContexts = [];
             notificationAffinity.clear();
             clearNotificationTitleKey();
+            session.markDirty();
+            if (learningAllowed()) session.flush().catch(report);
           }
         };
         const reconcile = (): void => {

@@ -39,9 +39,10 @@ export function notificationTitleDigest(secret: string, title: string): string {
   return GLib.compute_hmac_for_string(GLib.ChecksumType.SHA256, secret, title, -1);
 }
 
-export function notificationTitleKey(title: string): string {
+export function notificationTitleKey(title: string, clearAssociations: () => void = () => {}): string {
   prepare(true);
   let secret: string;
+  let replaceInvalid = false;
   try {
     const info = secretFile.query_info("standard::type,unix::mode", Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
     if (info.get_file_type() !== Gio.FileType.REGULAR || (info.get_attribute_uint32("unix::mode") & 0o077) !== 0)
@@ -51,7 +52,17 @@ export function notificationTitleKey(title: string): string {
     secret = new TextDecoder().decode(bytes);
     if (!/^[0-9a-f-]{144}$/.test(secret)) throw new Error("Invalid notification title key");
   } catch (error) {
-    if (!(error instanceof GLib.Error) || !error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND)) throw error;
+    if (error instanceof GLib.Error && error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND)) {
+      replaceInvalid = false;
+    } else {
+      replaceInvalid = true;
+    }
+    if (replaceInvalid) {
+      try { secretFile.delete(null); } catch (deleteError) {
+        if (!(deleteError instanceof GLib.Error) || !deleteError.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND)) throw deleteError;
+      }
+      clearAssociations();
+    }
     secret = `${GLib.uuid_string_random()}${GLib.uuid_string_random()}${GLib.uuid_string_random()}${GLib.uuid_string_random()}`;
     const [ok] = secretFile.replace_contents(new TextEncoder().encode(secret), null, false,
       Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, null);

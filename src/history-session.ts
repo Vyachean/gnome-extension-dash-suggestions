@@ -27,6 +27,7 @@ export class HistorySession {
     private readonly clock: () => number,
     private readonly eligible: (id: string) => boolean,
     private readonly notificationAffinity?: NotificationAffinityPersistence,
+    private readonly restoreNotificationAffinity: () => boolean = () => true,
   ) {}
 
   get ready(): boolean { return this.available; }
@@ -51,7 +52,7 @@ export class HistorySession {
       if (epoch !== this.epoch) return;
       if (bytes !== null) {
         const restored = decodeHistory(bytes, generation, this.clock(), this.eligible,
-          (raw) => this.notificationAffinity?.restore(raw, this.clock()));
+          (raw) => { if (this.restoreNotificationAffinity()) this.notificationAffinity?.restore(raw, this.clock()); });
         if (restored === HISTORY_TIMELINE_UNAVAILABLE) {
           // The timestamped document may become readable when wall time
           // recovers. Do not reinterpret it as empty or overwrite it.
