@@ -140,6 +140,12 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
   });
   settings.bind("use-notifications", notifications, "active", Gio.SettingsBindFlags.DEFAULT);
   privacy.add(notifications);
+  const notificationAffinity = new Adw.SwitchRow({
+    title: _("Learn notification title associations"),
+    subtitle: _("Use keyed title digests to learn which apps you open after notifications. No raw titles or message bodies are stored."),
+  });
+  settings.bind("use-notification-affinity", notificationAffinity, "active", Gio.SettingsBindFlags.DEFAULT);
+  privacy.add(notificationAffinity);
   const reset = new Adw.ActionRow({
     title: _("Clear learned history"),
     subtitle: _("Invalidates this extension's history, not GNOME's own usage statistics."),

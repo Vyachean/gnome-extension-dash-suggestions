@@ -102,6 +102,7 @@ export function decodeHistory(
   generation: number,
   now: number,
   isEligible: (id: string) => boolean,
+  restoreNotificationAffinity?: (raw: unknown) => void,
 ): UsageModel | null | typeof HISTORY_TIMELINE_UNAVAILABLE {
   if (bytes.byteLength > MAX_HISTORY_BYTES || !validGeneration(generation) || !validClock(now)) return null;
   try {
@@ -123,7 +124,9 @@ export function decodeHistory(
       if (aggregate.lastUsedAt - now > HISTORY_ROLLBACK_LIMIT_MS) { unavailable = true; continue; }
       if (now - aggregate.lastUsedAt <= HISTORY_TTL_MS && isEligible(id)) entries.set(id, aggregate);
     }
-    return unavailable ? HISTORY_TIMELINE_UNAVAILABLE : UsageModel.fromAggregates(entries);
+    if (unavailable) return HISTORY_TIMELINE_UNAVAILABLE;
+    restoreNotificationAffinity?.(raw["notificationAffinity"]);
+    return UsageModel.fromAggregates(entries);
   } catch {
     return null;
   }
@@ -138,7 +141,8 @@ function encodeAffinity(values: readonly Affinity[] | undefined, frequency: numb
   return result;
 }
 
-export function encodeHistory(model: UsageModel, generation: number, now: number): Uint8Array | null {
+export function encodeHistory(model: UsageModel, generation: number, now: number,
+  notificationAffinity?: readonly (readonly [string, string, string, number, number])[]): Uint8Array | null {
   if (!validGeneration(generation) || !validClock(now)) return null;
   const entries: StoredEntry[] = [];
   const exported = model.exportForStorage(now);
@@ -154,7 +158,10 @@ export function encodeHistory(model: UsageModel, generation: number, now: number
       ...(running.length > 0 ? { running } : {}),
     });
   }
-  const doc: HistoryDocument = { version: HISTORY_FORMAT_VERSION, generation, entries };
+  const doc: HistoryDocument & { readonly notificationAffinity?: typeof notificationAffinity } = {
+    version: HISTORY_FORMAT_VERSION, generation, entries,
+    ...(notificationAffinity && notificationAffinity.length > 0 ? { notificationAffinity } : {}),
+  };
   const bytes = new TextEncoder().encode(JSON.stringify(doc));
   if (bytes.byteLength <= MAX_HISTORY_BYTES) return bytes;
   // Preserve base statistics even if unusual desktop IDs exceed the optional

@@ -106,3 +106,9 @@ msgstr "U dołu po lewej"
 
 msgid "Bottom right"
 msgstr "U dołu po prawej"
+
+msgid "Learn notification title associations"
+msgstr "Learn notification title associations"
+
+msgid "Use keyed title digests to learn which apps you open after notifications. No raw titles or message bodies are stored."
+msgstr "Use keyed title digests to learn which apps you open after notifications. No raw titles or message bodies are stored."

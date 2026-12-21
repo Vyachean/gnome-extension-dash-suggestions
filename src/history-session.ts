@@ -5,6 +5,12 @@ import { decodeHistory, encodeHistory, HISTORY_TIMELINE_UNAVAILABLE } from "./hi
 import type { UsageHistory } from "./recommendations.js";
 import type { HistoryStorage } from "./history-storage.js";
 
+export interface NotificationAffinityPersistence {
+  export(now: number): readonly (readonly [string, string, string, number, number])[];
+  restore(raw: unknown, now: number): void;
+  clear(): void;
+}
+
 // Owns one learning session; storage outlives this object across enable/disable.
 export class HistorySession {
   private model = new UsageModel();
@@ -20,6 +26,8 @@ export class HistorySession {
     private readonly storage: HistoryStorage,
     private readonly clock: () => number,
     private readonly eligible: (id: string) => boolean,
+    private readonly notificationAffinity?: NotificationAffinityPersistence,
+    private readonly restoreNotificationAffinity: () => boolean = () => true,
   ) {}
 
   get ready(): boolean { return this.available; }
@@ -30,6 +38,7 @@ export class HistorySession {
     this.available = ready;
     this.dirty = false;
     this.model.clear();
+    this.notificationAffinity?.clear();
     this.previous = null;
     this.lastObservedTime = null;
     this.preserveStoredHistory = false;
@@ -42,7 +51,8 @@ export class HistorySession {
       const bytes = await this.storage.restore();
       if (epoch !== this.epoch) return;
       if (bytes !== null) {
-        const restored = decodeHistory(bytes, generation, this.clock(), this.eligible);
+        const restored = decodeHistory(bytes, generation, this.clock(), this.eligible,
+          (raw) => { if (this.restoreNotificationAffinity()) this.notificationAffinity?.restore(raw, this.clock()); });
         if (restored === HISTORY_TIMELINE_UNAVAILABLE) {
           // The timestamped document may become readable when wall time
           // recovers. Do not reinterpret it as empty or overwrite it.
@@ -76,6 +86,7 @@ export class HistorySession {
   }
 
   forgetPrevious(): void { this.previous = null; }
+  markDirty(): void { if (this.available && !this.preserveStoredHistory) this.dirty = true; }
 
   record(id: string, now: number, context: UsageContext): boolean {
     this.observe(now);
@@ -95,7 +106,7 @@ export class HistorySession {
     const now = this.clock();
     this.observe(now);
     if (this.preserveStoredHistory || !this.dirty) return;
-    const bytes = encodeHistory(this.model, this.generation, now);
+    const bytes = encodeHistory(this.model, this.generation, now, this.notificationAffinity?.export(now));
     if (bytes === null) return;
     const epoch = this.epoch;
     this.dirty = false;
