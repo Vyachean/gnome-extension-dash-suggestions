@@ -695,13 +695,14 @@ export async function run() {
             global.stage.set_key_focus(focusedIcon);
             usage.get_most_used = normalUsage;
             const focusedBefore = iconEntries().map(entry => entry.icon);
+            const focusedReads = usageReads;
             queueRedisplay().call(nativeDash());
             await Scripting.sleep(300);
-            assert(equalIds(ids(), [pinned, id('alpha'), id('beta'), id('delta')]),
-                'focused launcher must defer post-open ranking');
+            assert(equalIds(ids(), expected), 'focused launcher changed the committed projection');
             assert(iconEntries().some(entry => entry.icon === focusedIcon), 'focused launcher was destroyed');
             assert(focusedBefore.every(item => iconEntries().some(entry => entry.icon === item)),
                 'focused interaction changed native launcher actors');
+            assert(usageReads === focusedReads, 'focused launcher queried ranking after opening reconciliation');
             global.stage.set_key_focus(null);
             await Scripting.sleep(300);
             assert(equalIds(ids(), expected), 'focused pending ranking changed after focus left');
