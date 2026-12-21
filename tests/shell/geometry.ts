@@ -148,6 +148,7 @@ async function waitForArtworkGeometry(idsToCheck: string[], label: string): Prom
 }
 
 export async function run() {
+    print('DASH_TEST_STAGE geometry-shell-started');
     const ext = extension();
     await until(() => Number(ext.state) === ACTIVE, 'extension not active');
     const monitor = required(Main.layoutManager.primaryMonitor, 'no primary monitor');
