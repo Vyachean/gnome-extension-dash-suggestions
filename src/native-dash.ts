@@ -277,31 +277,43 @@ class SuggestionMarkers {
     mark.destroySignal = 0;
     mark.menuSignal = 0;
     if (!iconDestroyed) {
-      if (icon !== null && destroySignal !== 0 && GObject.signal_handler_is_connected(icon, destroySignal)) icon.disconnect(destroySignal);
-      if (icon !== null && menuSignal !== 0 && GObject.signal_handler_is_connected(icon, menuSignal)) icon.disconnect(menuSignal);
+      if (icon !== null && destroySignal !== 0) cleanupStep(() => {
+        if (GObject.signal_handler_is_connected(icon, destroySignal)) icon.disconnect(destroySignal);
+      });
+      if (icon !== null && menuSignal !== 0) cleanupStep(() => {
+        if (GObject.signal_handler_is_connected(icon, menuSignal)) icon.disconnect(menuSignal);
+      });
     }
     for (const pair of allocationSignals) {
       if (iconDestroyed && pair.actor === icon) continue;
       if (!pair.alive) continue;
-      if (GObject.signal_handler_is_connected(pair.actor, pair.signal)) pair.actor.disconnect(pair.signal);
-      if (pair.destroySignal !== null && GObject.signal_handler_is_connected(pair.actor, pair.destroySignal))
-        pair.actor.disconnect(pair.destroySignal);
+      cleanupStep(() => {
+        if (GObject.signal_handler_is_connected(pair.actor, pair.signal)) pair.actor.disconnect(pair.signal);
+      });
+      const pairDestroySignal = pair.destroySignal;
+      if (pairDestroySignal !== null) cleanupStep(() => {
+        if (GObject.signal_handler_is_connected(pair.actor, pairDestroySignal))
+          pair.actor.disconnect(pairDestroySignal);
+      });
     }
     if (!iconDestroyed && iconBinAlive && iconBin !== null) {
-      if (iconBinSignal !== 0 && GObject.signal_handler_is_connected(iconBin, iconBinSignal))
-        iconBin.disconnect(iconBinSignal);
-      if (iconBinDestroySignal !== 0 && GObject.signal_handler_is_connected(iconBin, iconBinDestroySignal))
-        iconBin.disconnect(iconBinDestroySignal);
+      if (iconBinSignal !== 0) cleanupStep(() => {
+        if (GObject.signal_handler_is_connected(iconBin, iconBinSignal)) iconBin.disconnect(iconBinSignal);
+      });
+      if (iconBinDestroySignal !== 0) cleanupStep(() => {
+        if (GObject.signal_handler_is_connected(iconBin, iconBinDestroySignal)) iconBin.disconnect(iconBinDestroySignal);
+      });
     }
-    if (replacementIdle !== 0) GLib.source_remove(replacementIdle);
-    if (geometryIdle !== 0) GLib.source_remove(geometryIdle);
-    mark.section?.destroy();
-    mark.marker.destroy();
-    if (!iconDestroyed) item.setLabelText(mark.name);
+    if (replacementIdle !== 0) cleanupStep(() => { GLib.source_remove(replacementIdle); });
+    if (geometryIdle !== 0) cleanupStep(() => { GLib.source_remove(geometryIdle); });
+    if (mark.section !== null) cleanupStep(() => { mark.section?.destroy(); });
+    cleanupStep(() => { mark.marker.destroy(); });
+    if (!iconDestroyed) cleanupStep(() => { item.setLabelText(mark.name); });
   }
 
   clear(): void {
-    for (const item of this.marks.keys()) this.remove(item);
+    const items = Array.from(this.marks.keys());
+    for (const item of items) cleanupStep(() => this.remove(item));
   }
 }
 

@@ -110,12 +110,23 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
     },
     markerAssetUri,
     subscribeMarker: (refresh) => {
-      const ids = [
-        settings.connect("changed::show-marker", refresh),
-        settings.connect("changed::marker-size", refresh),
-        settings.connect("changed::marker-position", refresh),
-      ];
-      return () => { for (const id of ids) settings.disconnect(id); };
+      const ids: number[] = [];
+      let active = true;
+      const guardedRefresh = (): void => { if (active) refresh(); };
+      const disconnect = (): void => {
+        if (!active) return;
+        active = false;
+        for (const id of ids.splice(0)) cleanup(() => settings.disconnect(id));
+      };
+      try {
+        ids.push(settings.connect("changed::show-marker", guardedRefresh));
+        ids.push(settings.connect("changed::marker-size", guardedRefresh));
+        ids.push(settings.connect("changed::marker-position", guardedRefresh));
+      } catch (error) {
+        disconnect();
+        throw error;
+      }
+      return disconnect;
     },
     getDisplayed: () => new Set([
       ...Object.keys(favorites.getFavoriteMap()),

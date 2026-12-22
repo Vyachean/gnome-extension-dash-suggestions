@@ -967,6 +967,54 @@ export async function run() {
     }
 
     const exclusionSource = shellContextModule.createShellSource(settings);
+    // A late marker subscription failure must roll back prior connections and
+    // leave callbacks inert even when a disconnect itself fails.
+    const markerConnectDescriptor = Object.getOwnPropertyDescriptor(settings, 'connect');
+    const markerDisconnectDescriptor = Object.getOwnPropertyDescriptor(settings, 'disconnect');
+    const nativeMarkerConnect = settings.connect.bind(settings);
+    const nativeMarkerDisconnect = settings.disconnect.bind(settings);
+    const markerCallbacks: unknown[] = [];
+    const markerIds: number[] = [];
+    let markerConnects = 0;
+    let failedMarkerSignalId = 0;
+    let failedMarkerDisconnect = false;
+    let markerRefreshes = 0;
+    settings.connect = (signal, callback) => {
+        if (signal.startsWith('changed::show-marker') || signal.startsWith('changed::marker-size') || signal.startsWith('changed::marker-position')) {
+            markerConnects++;
+            if (markerConnects === 3) throw new Error('injected late marker connection failure');
+        }
+        const handlerId = nativeMarkerConnect(signal, callback);
+        if (signal.startsWith('changed::show-marker') || signal.startsWith('changed::marker-size')) {
+            markerCallbacks.push(callback);
+            markerIds.push(handlerId);
+        }
+        return handlerId;
+    };
+    settings.disconnect = handlerId => {
+        if (!failedMarkerDisconnect && markerIds.includes(handlerId)) {
+            failedMarkerDisconnect = true;
+            failedMarkerSignalId = handlerId;
+            throw new Error('injected marker disconnect failure');
+        }
+        nativeMarkerDisconnect(handlerId);
+    };
+    try {
+        let markerSetupFailed = false;
+        try { exclusionSource.subscribeMarker(() => markerRefreshes++); } catch { markerSetupFailed = true; }
+        assert(markerSetupFailed && markerConnects === 3 && failedMarkerDisconnect,
+            'late marker connection failure triggers partial rollback');
+        const beforeRetained = markerRefreshes;
+        const retainedMarkerCallback = required(markerCallbacks[0], 'retained marker callback unavailable');
+        if (!isCallback(retainedMarkerCallback)) throw new Error('retained marker callback is not callable');
+        retainedMarkerCallback();
+        assert(markerRefreshes === beforeRetained, 'failed marker subscription callback is inactive after rollback');
+        nativeMarkerDisconnect(failedMarkerSignalId);
+        for (const handlerId of markerIds) nativeMarkerDisconnect(handlerId);
+    } finally {
+        restoreMethod(settings, 'connect', markerConnectDescriptor);
+        restoreMethod(settings, 'disconnect', markerDisconnectDescriptor);
+    }
     const originalSetStrv = settings.set_strv.bind(settings);
     try {
         settings.set_strv = () => false;
