@@ -187,6 +187,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
       const disconnects: (() => void)[] = [];
       let alive = true;
       let disconnected = false;
+      let titleObserverOwnership = 0;
       let saveTimer = 0;
       const cancelSave = (): void => {
         const timer = saveTimer;
@@ -198,6 +199,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
         disconnected = true;
         alive = false;
         titleLifetime += 1;
+        titleObserverOwnership += 1;
         const ordinary = notifications;
         notifications = null;
         const observer = titleObserver;
@@ -273,19 +275,20 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
               try {
                 const store = titleKeyStore ?? new NotificationTitleKeyStore();
                 titleKeyStore = store;
+                const ownership = ++titleObserverOwnership;
                 type QueuedTitleContext = import("./notification-context.js").NotificationTitleContext & { readonly timeline: number };
                 let pending: readonly QueuedTitleContext[] | null = null;
                 let running = false;
                 const epoch = titleLifetime;
                 titleObserver = startTitleObserver(titleAffinityAllowed, (contexts: readonly NotificationTitleContext[]) => {
-                  if (!alive || epoch !== titleLifetime || titleKeyStore !== store) return;
+                  if (!alive || epoch !== titleLifetime || ownership !== titleObserverOwnership || titleKeyStore !== store) return;
                   notificationAffinity.reconcile(Date.now());
                   const timeline = notificationAffinity.timelineIdentity();
                   pending = contexts.map((context) => ({ ...context, timeline }));
                   titleObservation += 1;
                   if (running) return;
                   running = true;
-                  const authorized = (revision: number): boolean => alive && epoch === titleLifetime && revision === titleObservation && titleAffinityAllowed() && titleKeyStore === store;
+                  const authorized = (revision: number): boolean => alive && epoch === titleLifetime && ownership === titleObserverOwnership && revision === titleObservation && titleAffinityAllowed() && titleKeyStore === store;
                   void (async () => {
                     try {
                       while (pending !== null) {
@@ -323,6 +326,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
             const titleWasActive = titleObserver !== null || titleKeyStore !== null || titleContexts.length > 0;
             const observer = titleObserver;
             titleObserver = null;
+            titleObserverOwnership += 1;
             const store = titleKeyStore;
             titleKeyStore = null;
             titleLifetime += 1;
@@ -340,6 +344,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
             // Temporary session restriction: invalidate queued reads and live
             // contexts while preserving the key and durable learned rows.
             titleObservation += 1;
+            titleObserverOwnership += 1;
             titleContexts = [];
             notificationAffinity.clearPending();
             const observer = titleObserver;
@@ -381,6 +386,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
         };
         const clear = (): void => {
           titleLifetime += 1;
+          titleObserverOwnership += 1;
           cleanup(cancelSave);
           cleanup(collector.reset);
           session.reset(generation(), learningAllowed()).catch(report);
@@ -403,7 +409,8 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
           if (!settings.set_uint("history-reset-generation", next)) clear();
         };
         const changedPolicy = (): void => {
-          invalidate();
+          if (!learningAllowed()) invalidate();
+          else restore();
         };
         const count = settings.connect("changed::recommendation-count", () => {
           if (!alive) return;
@@ -482,7 +489,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
             return app !== null && permitted(app);
           });
           titleObservation += 1;
-          changedPolicy();
+          invalidate();
           reconcileNotifications();
           refresh();
         });

@@ -797,6 +797,9 @@ export async function run() {
             await until(() => callbacks.length === 2, 'title observer resumes after session restriction');
             const resumed = callbacks[1];
             if (resumed === undefined) throw new Error('resumed title callback unavailable');
+            oldCallback([{senderAppId: appAt(1).get_id(), getTitle: () => { getters++; return 'stale after resume'; }, time: Date.now(), arrival: true}]);
+            await Scripting.sleep(50);
+            assert(getters === 0, 'former observer read a title after session resume');
             resumed([{senderAppId: appAt(1).get_id(), getTitle: () => { getters++; return 'fresh'; }, time: Date.now(), arrival: true}]);
             await until(() => getters === 1, 'fresh allowed title read');
             stopLifecycle();
