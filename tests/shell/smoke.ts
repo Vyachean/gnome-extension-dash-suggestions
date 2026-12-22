@@ -1411,32 +1411,62 @@ export async function run() {
             }
 
             let markerCleanupFailureFired = false;
-            let restoreFailedMarkerDestroy: (() => void) | null = null;
+            let failedMarkerSignalId = 0;
+            const markerDestroyEvents: string[] = [];
+            let watchedMarkerIds: string[] = [];
+            let retryFailedMarkerHandler: (() => void) | null = null;
+            let restoreFailedMarkerDisconnect: (() => void) | null = null;
+            let restoreMarkerDestroyObservers: (() => void) | null = null;
             if (cycle === 0) {
                 const populatedMarkers = markerEntries().filter(entry => entry.marker !== undefined);
                 assert(populatedMarkers.length >= 2, 'failure fixture requires two real markers');
-                const failedMarker = required(populatedMarkers[0]?.marker, 'first real marker unavailable');
-                const originalDestroy = failedMarker.destroy.bind(failedMarker);
-                failedMarker.destroy = () => {
+                const watched = populatedMarkers.slice(0, 2).map(entry => ({
+                    id: entry.id,
+                    marker: required(entry.marker, 'real marker unavailable'),
+                }));
+                watchedMarkerIds = watched.map(entry => entry.id);
+                const destroyRestores = watched.map(({id: appId, marker}) => {
+                    const original = marker.destroy.bind(marker);
+                    marker.destroy = () => { markerDestroyEvents.push(appId); original(); };
+                    return () => { marker.destroy = original; };
+                });
+                restoreMarkerDestroyObservers = () => destroyRestores.forEach(restore => restore());
+                const firstItem = required(populatedMarkers[0]?.item, 'first marked item unavailable');
+                const disconnectDescriptor = Object.getOwnPropertyDescriptor(firstItem, 'disconnect');
+                const nativeDisconnect = firstItem.disconnect.bind(firstItem);
+                firstItem.disconnect = handlerId => {
                     if (!markerCleanupFailureFired) {
                         markerCleanupFailureFired = true;
-                        throw new Error('injected marker cleanup failure');
+                        failedMarkerSignalId = handlerId;
+                        throw new Error('injected item handler disconnect failure');
                     }
-                    originalDestroy();
+                    nativeDisconnect(handlerId);
                 };
-                restoreFailedMarkerDestroy = () => { failedMarker.destroy = originalDestroy; };
+                restoreFailedMarkerDisconnect = () => restoreMethod(firstItem, 'disconnect', disconnectDescriptor);
+                retryFailedMarkerHandler = () => {
+                    assert(GObject.signal_handler_is_connected(firstItem, failedMarkerSignalId),
+                        'failed item handler was not retained');
+                    nativeDisconnect(failedMarkerSignalId);
+                };
             }
-            await toggle(false);
-            restoreFailedMarkerDestroy?.();
-            if (cycle === 0) {
-                assert(markerCleanupFailureFired, 'injected marker cleanup failure did not fire');
-                for (const entry of markerEntries()) {
-                    if (entry.marker !== undefined && entry.marker.get_parent() !== null) entry.marker.destroy();
+            try {
+                await toggle(false);
+                if (cycle === 0) {
+                    assert(markerCleanupFailureFired && failedMarkerSignalId !== 0,
+                        'injected item handler disconnect failure did not fire');
+                    assert(equalIds(markerDestroyEvents, watchedMarkerIds),
+                        'production teardown did not destroy both marked widgets');
+                    assert(queueRedisplay() === originalQueue && method(dash, '_redisplay') !== replacementRedisplay,
+                        'native methods were not restored after marker cleanup failure');
                 }
+            } finally {
+                restoreFailedMarkerDisconnect?.();
+                restoreMarkerDestroyObservers?.();
             }
+            if (cycle === 0) required(retryFailedMarkerHandler, 'failed handler retry unavailable')();
             await until(() => equalIds(ids(), [pinned]), 'recommendation cleanup');
-            if (cycle === 0) print('DASH_SUGGESTIONS_MARKER_CLEANUP_FAILURE_OK');
             assertMarkers([]);
+            if (cycle === 0) print('DASH_SUGGESTIONS_MARKER_CLEANUP_FAILURE_OK');
             const disabledMenu = openMenu(iconFor(pinned));
             assert(neverRecommendActions(disabledMenu).length === 0,
                 'ordinary pinned app got exclusion action after disable');
