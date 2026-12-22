@@ -6,8 +6,8 @@
     "51"
   ],
   "url": "https://github.com/Vyachean/gnome-extension-dash-suggestions",
-  "version": 6,
-  "version-name": "0.1.5",
+  "version": 7,
+  "version-name": "0.1.6",
   "settings-schema": "org.gnome.shell.extensions.dash-suggestions",
   "gettext-domain": "dash-suggestions"
 }
