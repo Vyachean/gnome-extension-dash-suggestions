@@ -1343,6 +1343,7 @@ export async function run() {
             // This exercises the actual index calculation and scheduled favorite
             // mutation without depending on a physical pointer device.
             const dash = nativeDash();
+            const baselineRedisplay = method(dash, '_redisplay');
             const dragIcon = iconFor(id('beta'));
             Main.overview.emit('item-drag-begin', dragIcon);
             try {
@@ -1411,11 +1412,10 @@ export async function run() {
             }
 
             let markerCleanupFailureFired = false;
+            let failedMarkerHandlerRetried = false;
             let failedItemHandlerId = 0;
             const markerDestroyEvents: string[] = [];
             let watchedMarkerIds: string[] = [];
-            let retryFailedMarkerHandler: (() => void) | null = null;
-            let restoreFailedMarkerDisconnect: (() => void) | null = null;
             let restoreMarkerDestroyObservers: (() => void) | null = null;
             if (cycle === 0) {
                 const populatedMarkers = markerEntries().filter(entry => entry.marker !== undefined);
@@ -1427,7 +1427,17 @@ export async function run() {
                 watchedMarkerIds = watched.map(entry => entry.id);
                 const destroyRestores = watched.map(({id: appId, marker}) => {
                     const original = marker.destroy.bind(marker);
-                    marker.destroy = () => { markerDestroyEvents.push(appId); original(); };
+                    marker.destroy = () => {
+                        markerDestroyEvents.push(appId);
+                        if (appId === watched[0]?.id && markerCleanupFailureFired && !failedMarkerHandlerRetried) {
+                            assert(GObject.signal_handler_is_connected(firstItem, failedItemHandlerId),
+                                'failed item handler was not retained');
+                            nativeDisconnect(failedItemHandlerId);
+                            failedMarkerHandlerRetried = true;
+                            restoreMethod(firstItem, 'disconnect', disconnectDescriptor);
+                        }
+                        original();
+                    };
                     return () => { marker.destroy = original; };
                 });
                 restoreMarkerDestroyObservers = () => destroyRestores.forEach(restore => restore());
@@ -1442,28 +1452,21 @@ export async function run() {
                     }
                     nativeDisconnect(handlerId);
                 };
-                restoreFailedMarkerDisconnect = () => restoreMethod(firstItem, 'disconnect', disconnectDescriptor);
-                retryFailedMarkerHandler = () => {
-                    assert(GObject.signal_handler_is_connected(firstItem, failedItemHandlerId),
-                        'failed item handler was not retained');
-                    nativeDisconnect(failedItemHandlerId);
-                };
             }
             try {
                 await toggle(false);
                 if (cycle === 0) {
                     assert(markerCleanupFailureFired && failedItemHandlerId !== 0,
                         'injected item handler disconnect failure did not fire');
+                    assert(failedMarkerHandlerRetried, 'failed handler was not retried during marker teardown');
                     assert(equalIds(markerDestroyEvents, watchedMarkerIds),
                         'production teardown did not destroy both marked widgets');
-                    assert(queueRedisplay() === originalQueue && method(dash, '_redisplay') !== replacementRedisplay,
+                    assert(queueRedisplay() === originalQueue && method(dash, '_redisplay') === baselineRedisplay,
                         'native methods were not restored after marker cleanup failure');
                 }
             } finally {
-                restoreFailedMarkerDisconnect?.();
                 restoreMarkerDestroyObservers?.();
             }
-            if (cycle === 0) required(retryFailedMarkerHandler, 'failed handler retry unavailable')();
             await until(() => equalIds(ids(), [pinned]), 'recommendation cleanup');
             assertMarkers([]);
             if (cycle === 0) print('DASH_SUGGESTIONS_MARKER_CLEANUP_FAILURE_OK');
