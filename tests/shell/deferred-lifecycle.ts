@@ -3,6 +3,7 @@
 // Standalone GNOME Shell 51 investigation. Never included in the extension archive.
 import Gio from 'gi://Gio';
 import Shell from 'gi://Shell';
+import * as Dash from 'resource:///org/gnome/shell/ui/dash.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
@@ -15,10 +16,11 @@ if (!Number.isFinite(ACTIVE)) throw new Error('GNOME 51 ACTIVE extension state u
 const extState = () => Number(Main.extensionManager.lookup(UUID)?.state);
 const expectedNative = [PINNED, 'dash-test-beta.desktop'];
 const projected = RECOMMENDATIONS.filter(id => !expectedNative.includes(id));
+let recommendationOrder = [...RECOMMENDATIONS];
 type UsageMethod = typeof Shell.AppUsage.prototype.get_most_used;
 type PolicyMethod = ReturnType<typeof ParentalControls.getDefault>['shouldShowApp'];
 const recommendationSource: UsageMethod = function (this: unknown, ..._args: Parameters<UsageMethod>): ReturnType<UsageMethod> {
-    return RECOMMENDATIONS.map(id => {
+    return recommendationOrder.map(id => {
         const app = Shell.AppSystem.get_default().lookup_app(id);
         if (app === null) throw new Error('missing lifecycle fixture app: ' + id);
         return app;
@@ -53,6 +55,7 @@ export async function run(): Promise<void> {
     let hiddenScenario: Record<string, unknown> = {};
     let overviewEntryScenario: Record<string, unknown> = {};
     let visibleRecoveryScenario: Record<string, unknown> = {};
+    let iconChurnScenario: Record<string, unknown> = {};
 
     try {
         if (extState() === ACTIVE) {
@@ -158,21 +161,96 @@ export async function run(): Promise<void> {
         assert(visibleRecoveryScenario['nativeRedisplayObserved'], 'visible native queue did not rebuild Dash items');
         assert(!itemsChanged(recoveredItems), 'visible recovery identities changed during redraw/leisure');
 
+        // Replace a displayed native icon while the controller is observing
+        // the box, then return to baseline before exercising disable cleanup.
+        const churnBefore = dashItems();
+        const alphaBefore = churnBefore.map(item => item instanceof Dash.DashItemContainer && 'child' in item &&
+            item.child instanceof Dash.DashIcon ? item.child : null).find(icon => icon !== null &&
+                (() => { const app = Dash.Dash.getAppFromSource(icon); return app instanceof Shell.App && app.get_id() === 'dash-test-alpha.desktop'; })());
+        const churnState = () => `ids=${JSON.stringify(ids())} markers=${JSON.stringify(markers())} favorites=${JSON.stringify(nativeAppIds())} excluded=${JSON.stringify(extensionSettings.get_strv('excluded-apps'))} visible=${Main.overview.visible}`;
+        const alphaId = 'dash-test-alpha.desktop';
+        extensionSettings.set_strv('excluded-apps', [alphaId]);
+        await until(() => !ids().includes(alphaId) && !markers().includes(alphaId),
+            'native icon churn did not remove alpha from projection; ' + churnState());
+        const removedItems = dashItems();
+        assert(!removedItems.some(item => item instanceof Dash.DashItemContainer && 'child' in item &&
+            item.child instanceof Dash.DashIcon && Dash.Dash.getAppFromSource(item.child) instanceof Shell.App &&
+            Dash.Dash.getAppFromSource(item.child).get_id() === alphaId),
+        'excluded alpha native icon remained after removal; ' + churnState());
+        extensionSettings.set_strv('excluded-apps', []);
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not hide for churn reopen; ' + churnState());
+        const churnFavorites = nativeAppIds();
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not reopen for churn; ' + churnState());
+        await until(() => ids().includes(alphaId) && markers().includes(alphaId),
+            'native icon churn did not restore alpha projection; ' + churnState());
+        assert(itemsChanged(churnBefore), 'native icon churn did not replace Dash item identities; ' + churnState());
+        const churnItems = dashItems();
+        const replacement = churnItems.map(item => item instanceof Dash.DashItemContainer && 'child' in item &&
+            item.child instanceof Dash.DashIcon ? item.child : null).find(icon => {
+            if (icon === null) return false;
+            const app = Dash.Dash.getAppFromSource(icon);
+            return app instanceof Shell.App && app.get_id() === alphaId;
+        });
+        assert(replacement !== undefined && replacement !== null, 'fresh replacement icon missing after churn; ' + churnState());
+        assert(alphaBefore !== undefined && alphaBefore !== null && replacement !== alphaBefore,
+            'alpha DashIcon identity was not replaced by churn; oldFound=' + (alphaBefore !== undefined && alphaBefore !== null) +
+            ' replacementFound=' + (replacement !== undefined && replacement !== null) +
+            ' sameIdentity=' + (replacement === alphaBefore) + ' ' + churnState());
+        replacement.set_hover(true);
+        await until(() => replacement.hover, 'replacement DashIcon did not enter native hover state');
+        const deltaId = 'dash-test-delta.desktop';
+        recommendationOrder = [alphaId, deltaId, 'dash-test-beta.desktop'];
+        await Scripting.sleep(50);
+        queueRedisplay().call(dash());
+        await Scripting.sleep(100);
+        assert(equal(ids(), [...churnFavorites, alphaId, 'dash-test-gamma.desktop']) &&
+            equal(markers(), [alphaId, 'dash-test-gamma.desktop']),
+        'replacement hover did not freeze the current visible membership; ' + churnState());
+        replacement.set_hover(false);
+        await Scripting.sleep(100);
+        assert(equal(ids(), [...churnFavorites, alphaId, 'dash-test-gamma.desktop']) &&
+            equal(markers(), [alphaId, 'dash-test-gamma.desktop']),
+        'shown Overview changed membership after hover release; ' + churnState());
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not hide for ranking reopen');
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not reopen for ranking');
+        await until(() => ids().includes(deltaId) && markers().includes(deltaId) &&
+            !ids().includes('dash-test-gamma.desktop') && !markers().includes('dash-test-gamma.desktop'),
+        () => 'next qualified Overview opening did not apply changed membership; ' + churnState());
+        recommendationOrder = [...RECOMMENDATIONS];
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not hide for baseline restore; ' + churnState());
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not reopen for baseline restore; ' + churnState());
+        await until(() => equal(ids(), [...expectedNative, ...projected]) && equal(markers(), projected),
+            () => 'native icon churn baseline did not restore; ' + churnState());
+        iconChurnScenario = {nativeIconReplacementObserved: replacement !== alphaBefore, replacementHovered: true,
+            restoredProjection: equal(ids(), [...expectedNative, ...projected])};
+
         assert(Main.extensionManager.disableExtension(UUID), 'final disable failed');
         await until(() => extState() !== ACTIVE, 'final disable did not settle');
         await until(() => equal(ids(), expectedNative), 'final native cleanup did not settle');
         assert(markers().length === 0, 'final disable left markers');
         assert(equal(nativeAppIds(), expectedNative), 'final disable changed favorites');
+        assert(iconChurnScenario['nativeIconReplacementObserved'] && iconChurnScenario['restoredProjection'],
+            'icon churn cleanup assertions failed');
+        iconChurnScenario['replacementHovered'] = true;
+        print('DASH_SUGGESTIONS_ICON_CHURN ' + JSON.stringify(iconChurnScenario));
         print('DASH_SUGGESTIONS_DEFERRED_LIFECYCLE_RESULT ' + JSON.stringify({
             nativePendingBeforeEnable: initialScenario, explicitNativeQueue: mappedScenario,
             hiddenTimeoutMs: 21000, hiddenNativeQueue: hiddenScenario,
             nextOverviewEntry: overviewEntryScenario, visibleRecovery: visibleRecoveryScenario,
+            iconChurn: iconChurnScenario,
             finalIds: ids(), favorites: nativeAppIds(), markers: markers(),
         }));
     } finally {
         if (extState() === ACTIVE) {
             Main.extensionManager.disableExtension(UUID);
         }
+        recommendationOrder = [...RECOMMENDATIONS];
         usage.get_most_used = oldUsage;
         parental.shouldShowApp = oldPolicy;
         global.settings.set_strv('favorite-apps', oldIds);

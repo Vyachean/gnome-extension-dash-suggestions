@@ -434,7 +434,8 @@ export class NativeDashController<App extends Application> {
     let pendingNativeRedisplay = false;
     let pendingRanking = false;
     const overviewSignals: number[] = [];
-    const interactionSignals: Array<{ actor: GObject.Object; id: number }> = [];
+    const stageSignals: Array<{ actor: GObject.Object; id: number }> = [];
+    const interactionSignals: Array<{ actor: NativeIcon | null; hoverId: number; menuId: number; destroyId: number }> = [];
     const overviewGroup = Main.layoutManager.overviewGroup;
     // GNOME 51 owns the swipe tracker; observe its existing begin signal,
     // without replacing gesture methods or creating another gesture handler.
@@ -597,17 +598,50 @@ export class NativeDashController<App extends Application> {
       try { reconcile(trulyHidden); } finally { committing = false; }
     };
 
-    const interactionChanged = (): void => { if (!interactionActive()) schedule(); };
+    const interactionChanged = (): void => { if (active && !destroyed && !interactionActive()) schedule(); };
     const watchHover = (): void => {
       const currentBox = boxOf(actor);
-      if (currentBox === null) return;
-      for (const item of currentBox.get_children()) {
+      const live = new Set<NativeIcon>();
+      if (currentBox !== null) for (const item of currentBox.get_children()) {
         const icon = iconOf(item);
-        if (icon !== null && !interactionSignals.some(({ actor: watched }) => watched === icon)) {
-          const signal = connectSignal(icon, "notify::hover", interactionChanged);
-          if (signal !== null) interactionSignals.push({ actor: icon, id: signal });
-          const menuSignal = connectSignal(icon, "menu-state-changed", interactionChanged);
-          if (menuSignal !== null) interactionSignals.push({ actor: icon, id: menuSignal });
+        if (icon !== null) live.add(icon);
+      }
+      for (let index = interactionSignals.length - 1; index >= 0; index--) {
+        const owner = interactionSignals[index];
+        if (owner === undefined || owner.actor === null || live.has(owner.actor)) continue;
+        interactionSignals.splice(index, 1);
+        const oldActor = owner.actor;
+        owner.actor = null;
+        cleanupStep(() => { if (owner.hoverId !== 0) oldActor.disconnect(owner.hoverId); });
+        cleanupStep(() => { if (owner.menuId !== 0) oldActor.disconnect(owner.menuId); });
+        cleanupStep(() => { if (owner.destroyId !== 0) oldActor.disconnect(owner.destroyId); });
+      }
+      for (const icon of live) {
+        if (interactionSignals.some((owner) => owner.actor === icon)) continue;
+        const owner = { actor: icon as NativeIcon | null, hoverId: 0, menuId: 0, destroyId: 0 };
+        const retire = (): void => {
+          const index = interactionSignals.indexOf(owner);
+          if (index >= 0) interactionSignals.splice(index, 1);
+          owner.actor = null;
+        };
+        interactionSignals.push(owner);
+        try {
+          owner.destroyId = connectSignal(icon, "destroy", retire) ?? 0;
+          if (owner.destroyId === 0) { retire(); continue; }
+          if (owner.actor !== icon) continue;
+          const changed = (): void => {
+            if (owner.actor !== icon || !active || destroyed || Main.overview.dash !== actor) return;
+            if (!interactionActive()) schedule();
+          };
+          owner.hoverId = connectSignal(icon, "notify::hover", changed) ?? 0;
+          owner.menuId = connectSignal(icon, "menu-state-changed", changed) ?? 0;
+          if (owner.hoverId === 0 || owner.menuId === 0) throw new Error("unable to observe DashIcon interaction");
+        } catch (error) {
+          const stillOwned = owner.actor === icon;
+          retire();
+          if (stillOwned) for (const id of [owner.hoverId, owner.menuId, owner.destroyId])
+            if (id !== 0) cleanupStep(() => icon.disconnect(id));
+          throw error;
         }
       }
     };
@@ -689,7 +723,14 @@ export class NativeDashController<App extends Application> {
       retireSource(() => idle, () => { idle = 0; });
       retireSource(() => shownIdle, () => { shownIdle = 0; });
       for (const signal of overviewSignals) cleanupStep(() => Main.overview.disconnect(signal));
-      for (const { actor: signalActor, id } of interactionSignals) cleanupStep(() => {
+      for (const owner of interactionSignals.splice(0)) {
+        const signalActor = owner.actor;
+        if (signalActor === null) continue;
+        owner.actor = null;
+        for (const id of [owner.hoverId, owner.menuId, owner.destroyId])
+          if (id !== 0) cleanupStep(() => signalActor.disconnect(id));
+      }
+      for (const { actor: signalActor, id } of stageSignals) cleanupStep(() => {
         if (GObject.signal_handler_is_connected(signalActor, id)) signalActor.disconnect(id);
       });
       if (observedBox !== null) for (const signal of boxSignals) {
@@ -766,7 +807,7 @@ export class NativeDashController<App extends Application> {
       overviewSignals.push(Main.overview.connect("window-drag-cancelled", dragEnd));
       watchHover();
       const keyFocusSignal = connectSignal(global.stage, "notify::key-focus", interactionChanged);
-      if (keyFocusSignal !== null) interactionSignals.push({ actor: global.stage, id: keyFocusSignal });
+      if (keyFocusSignal !== null) stageSignals.push({ actor: global.stage, id: keyFocusSignal });
       unsubscribe = this.source.subscribe(refresh);
       unsubscribeMarker = this.source.subscribeMarker(visualRefresh);
       destroySignal = actor.connect("destroy", () => {

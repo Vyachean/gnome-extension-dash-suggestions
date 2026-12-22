@@ -51,6 +51,7 @@ jobs:
             --entrypoint bash dash-suggestions-shell-test:deferred \
             /test-source/deferred-entrypoint.sh 2>&1 | tee deferred-lifecycle.log
           grep -F 'DASH_SUGGESTIONS_DEFERRED_LIFECYCLE_RESULT ' deferred-lifecycle.log
+          grep -F 'DASH_SUGGESTIONS_ICON_CHURN {"nativeIconReplacementObserved":true' deferred-lifecycle.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
