@@ -88,6 +88,7 @@ function iconOf(item: Clutter.Actor): NativeIcon | null {
 class SuggestionMarkers {
   private readonly marks = new Map<NativeItem, {
     marker: St.Widget;
+    lifetime: object;
     name: string;
     icon: NativeIcon | null;
     destroySignal: number;
@@ -133,13 +134,15 @@ class SuggestionMarkers {
         x_align: Clutter.ActorAlign.END,
         y_align: Clutter.ActorAlign.START,
       });
+      const lifetime = {};
+      const isCurrent = (): boolean => this.marks.get(item)?.lifetime === lifetime;
       const destroySignal = icon.connect("destroy", () => {
-        this.remove(item, true);
+        if (isCurrent()) this.remove(item, true);
       });
       const allocationSignals: SignalOwner[] = [];
       for (const signal of ["notify::x", "notify::y", "notify::width", "notify::height", "allocation-changed"]) {
-        trackSignal(allocationSignals, icon, signal, () => this.queueItem(item));
-        trackSignal(allocationSignals, item, signal, () => this.queueItem(item));
+        trackSignal(allocationSignals, icon, signal, () => { if (isCurrent()) this.queueItem(item); });
+        trackSignal(allocationSignals, item, signal, () => { if (isCurrent()) this.queueItem(item); });
       }
       let iconBin: St.Widget | null = null;
       let iconBinSignal = 0;
@@ -151,8 +154,9 @@ class SuggestionMarkers {
         const bin: unknown = ICON_BIN in baseActor ? Reflect.get(baseActor, ICON_BIN) : null;
         if (bin instanceof St.Widget) {
           iconBin = bin;
-          iconBinDestroySignal = connectSignal(bin, "destroy", () => { iconBinState.alive = false; }) ?? 0;
+          iconBinDestroySignal = connectSignal(bin, "destroy", () => { if (isCurrent()) iconBinState.alive = false; }) ?? 0;
           iconBinSignal = connectSignal(bin, "notify::child", () => {
+            if (!isCurrent()) return;
             this.queueItem(item);
             const mark = this.marks.get(item);
             if (mark === undefined || mark.replacementIdle !== 0) return;
@@ -163,10 +167,11 @@ class SuggestionMarkers {
             });
           }) ?? 0;
           for (const signal of ["notify::width", "notify::height", "notify::mapped", "allocation-changed"])
-            trackSignal(allocationSignals, bin, signal, () => this.queueItem(item));
+            trackSignal(allocationSignals, bin, signal, () => { if (isCurrent()) this.queueItem(item); });
         }
       }
       const menuSignal = icon.connect("menu-state-changed", () => {
+        if (!isCurrent()) return;
         if (!this.isRecommended(id)) return;
         const rawMenu: unknown = Reflect.get(icon, "_menu");
         if (!isNativeAppMenu(rawMenu)) return;
@@ -180,7 +185,7 @@ class SuggestionMarkers {
         menu.addMenuItem(section);
         mark.section = section;
       });
-      this.marks.set(item, { marker, name, icon, destroySignal, allocationSignals,
+      this.marks.set(item, { marker, lifetime, name, icon, destroySignal, allocationSignals,
         iconBin, iconBinSignal, iconBinDestroySignal, iconBinState, replacementIdle, geometryIdle: 0,
         menuSignal, section: null });
       item.add_child(marker);

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 // Runs inside the real GNOME Shell process, never shipped with the extension.
 import Gio from 'gi://Gio';
+import GObject from 'gi://GObject';
 import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
@@ -1009,9 +1010,21 @@ export async function run() {
         if (!isCallback(retainedMarkerCallback)) throw new Error('retained marker callback is not callable');
         retainedMarkerCallback();
         assert(markerRefreshes === beforeRetained, 'failed marker subscription callback is inactive after rollback');
+        const normallyDisconnectedId = markerIds.find(handlerId => handlerId !== failedMarkerSignalId);
+        assert(normallyDisconnectedId !== undefined, 'normally disconnected marker handler unavailable');
+        assert(GObject.signal_handler_is_connected(settings, failedMarkerSignalId),
+            'failed marker disconnect retained its handler');
+        assert(!GObject.signal_handler_is_connected(settings, required(normallyDisconnectedId, 'normally disconnected marker handler unavailable')),
+            'successful marker disconnect retired its handler');
         nativeMarkerDisconnect(failedMarkerSignalId);
-        for (const handlerId of markerIds) nativeMarkerDisconnect(handlerId);
+        assert(!GObject.signal_handler_is_connected(settings, failedMarkerSignalId),
+            'native retry retired failed marker handler');
+        assert(settings.get_boolean('show-marker') === originalShowMarker,
+            'marker setting behavior changed after subscription rollback');
     } finally {
+        for (const handlerId of markerIds) {
+            if (GObject.signal_handler_is_connected(settings, handlerId)) nativeMarkerDisconnect(handlerId);
+        }
         restoreMethod(settings, 'connect', markerConnectDescriptor);
         restoreMethod(settings, 'disconnect', markerDisconnectDescriptor);
     }
@@ -1397,8 +1410,32 @@ export async function run() {
                     'running-only Dash icon removed');
             }
 
+            let markerCleanupFailureFired = false;
+            let restoreFailedMarkerDestroy: (() => void) | null = null;
+            if (cycle === 0) {
+                const populatedMarkers = markerEntries().filter(entry => entry.marker !== undefined);
+                assert(populatedMarkers.length >= 2, 'failure fixture requires two real markers');
+                const failedMarker = required(populatedMarkers[0]?.marker, 'first real marker unavailable');
+                const originalDestroy = failedMarker.destroy.bind(failedMarker);
+                failedMarker.destroy = () => {
+                    if (!markerCleanupFailureFired) {
+                        markerCleanupFailureFired = true;
+                        throw new Error('injected marker cleanup failure');
+                    }
+                    originalDestroy();
+                };
+                restoreFailedMarkerDestroy = () => { failedMarker.destroy = originalDestroy; };
+            }
             await toggle(false);
+            restoreFailedMarkerDestroy?.();
+            if (cycle === 0) {
+                assert(markerCleanupFailureFired, 'injected marker cleanup failure did not fire');
+                for (const entry of markerEntries()) {
+                    if (entry.marker !== undefined && entry.marker.get_parent() !== null) entry.marker.destroy();
+                }
+            }
             await until(() => equalIds(ids(), [pinned]), 'recommendation cleanup');
+            if (cycle === 0) print('DASH_SUGGESTIONS_MARKER_CLEANUP_FAILURE_OK');
             assertMarkers([]);
             const disabledMenu = openMenu(iconFor(pinned));
             assert(neverRecommendActions(disabledMenu).length === 0,
