@@ -95,6 +95,29 @@ assert(settings.get_uint('recommendation-count') === 0 && secondCount.value === 
 count.value = 32;
 settle();
 assert(settings.get_uint('recommendation-count') === 32 && secondCount.value === 32, 'editor accepts its upper bound');
+settings.set_uint('recommendation-count', 100);
+settle();
+try {
+    countWindow.close();
+} finally {
+    countWindow.close();
+}
+settle();
+assert(settings.get_uint('recommendation-count') === 100, 'closing a capped count editor does not rewrite storage');
+const deniedCountWindow = new Adw.PreferencesWindow();
+try {
+    fillPreferences(deniedCountWindow, settings, t, {
+        setUint: (key, _value, write) => key === 'recommendation-count' ? false : write(),
+    });
+    deniedCountWindow.present();
+    settle();
+    const deniedCount = required([...walk(deniedCountWindow)].find((widget): widget is Adw.SpinRow => widget instanceof Adw.SpinRow && widget.title === t('Number of recommendations')), 'denied-write count row');
+    deniedCount.value = 9;
+    settle();
+    assert(settings.get_uint('recommendation-count') === 100 && deniedCount.value === 32, 'denied count write resynchronizes without overwriting external storage');
+} finally {
+    deniedCountWindow.close();
+}
 const learn = row('Learn from app usage', Adw.SwitchRow);
 assert(!learn.active, 'learning default false');
 learn.active = true;
@@ -284,15 +307,19 @@ let markerDisconnectAttempts = 0;
 let revertCalls = 0;
 let settingsDisconnectAttempts = 0;
 const registeredSettingsSignals: string[] = [];
+let markerPositionSignalId = 0;
 const strandedMarker = { disconnect: null as (() => void) | null };
 let retainedMarkerPosition: Adw.ComboRow | null = null;
 const markerPositionBeforeClose = settings.get_string('marker-position');
 try {
 fillPreferences(closeWindow, settings, t, {
-    onSettingsSignal: signal => { registeredSettingsSignals.push(signal); },
+    onSettingsSignal: (signal, id) => {
+        registeredSettingsSignals.push(signal);
+        if (signal === 'changed::marker-position') markerPositionSignalId = id;
+    },
     disconnectSettings: (_signal, disconnect) => {
         settingsDisconnectAttempts++;
-        if (!markerDisconnectFailed) {
+        if (!markerDisconnectFailed && _signal === markerPositionSignalId) {
             markerDisconnectFailed = true;
             markerDisconnectAttempts++;
             strandedMarker.disconnect = disconnect;
@@ -321,7 +348,7 @@ settle();
 try {
     assert(closeFilled && markerDisconnectFailed && settingsDisconnectReached && revertReached && closeRequestCount > 0,
         `close continues through disconnect failure to later cleanup (marker disconnects: ${markerDisconnectAttempts}, settings disconnects: ${settingsDisconnectAttempts}, reverts: ${revertCalls}, close requests: ${closeRequestCount})`);
-    assert(registeredSettingsSignals[0] === 'changed::marker-position', 'injected failed disconnect belongs to marker position');
+    assert(registeredSettingsSignals.includes('changed::marker-position') && markerPositionSignalId > 0, 'injected failed disconnect belongs to marker position');
     assert(markerDisconnectAttempts === 1 && settingsDisconnectAttempts > 1 && revertCalls === 1, 'close and destroy retire callbacks exactly once');
     const retainedMarker = required(retainedMarkerPosition, 'retained marker position row');
     const markerIndexAfterClose = retainedMarker.selected;

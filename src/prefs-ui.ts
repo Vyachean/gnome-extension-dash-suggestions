@@ -10,7 +10,7 @@ export interface PreferencesSettingsOperations {
   setBoolean?: (key: string, value: boolean, write: () => boolean) => boolean;
   setUint?: (key: string, value: number, write: () => boolean) => boolean;
   createDelayedSettings?: (settings: Gio.Settings) => DelayedPreferencesSettings;
-  onSettingsSignal?: (signal: string) => void;
+  onSettingsSignal?: (signal: string, id: number) => void;
   disconnectSettings?: (signal: number, disconnect: () => void) => void;
 }
 
@@ -42,7 +42,7 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
       if (operations.disconnectSettings) operations.disconnectSettings(id, () => settings.disconnect(id));
       else settings.disconnect(id);
     });
-    operations.onSettingsSignal?.(signal);
+    operations.onSettingsSignal?.(signal, id);
   };
   try {
   const closeSignal = window.connect("close-request", () => { retire(); return false; });
