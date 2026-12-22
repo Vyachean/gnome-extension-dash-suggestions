@@ -39,12 +39,22 @@ export interface ShellSourceDependencies {
   purgeTitleKey: () => Promise<void>;
   observeNotifications: typeof observeNotifications;
   observeNotificationArrivals: typeof observeNotificationArrivals;
+  sessionMode: {
+    allowsOptionalContext(): boolean;
+    connect(callback: () => void): number;
+    disconnect(id: number): void;
+  };
 }
 
 export function createShellSource(settings: Gio.Settings, markerAssetUri = "", dependencies: Partial<ShellSourceDependencies> = {}): DashSource<Shell.App> {
   const purgeTitleKey = dependencies.purgeTitleKey ?? purgeNotificationTitleKey;
   const startNotifications = dependencies.observeNotifications ?? observeNotifications;
   const startTitleObserver = dependencies.observeNotificationArrivals ?? observeNotificationArrivals;
+  const sessionMode = dependencies.sessionMode ?? {
+    allowsOptionalContext: () => sessionAllowsOptionalContext(Main.sessionMode),
+    connect: (callback: () => void) => Main.sessionMode.connect("updated", callback),
+    disconnect: (id: number) => Main.sessionMode.disconnect(id),
+  };
   // Generated declarations do not represent these verified GNOME 51 methods.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const favorites = AppFavorites.getAppFavorites() as unknown as FavoriteReaders<Shell.App>;
@@ -65,7 +75,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
   const titlePreferenceAllowed = (): boolean => settings.get_boolean("use-notification-affinity") &&
     learningAllowed() && settings.get_uint("title-key-revoke-generation") === settings.get_uint("title-key-revoke-acknowledged") &&
     settings.get_uint("history-reset-generation") === settings.get_uint("history-reset-ack-generation");
-  const titleAffinityAllowed = (): boolean => titlePreferenceAllowed() && sessionAllowsOptionalContext(Main.sessionMode);
+  const titleAffinityAllowed = (): boolean => titlePreferenceAllowed() && sessionMode.allowsOptionalContext();
   const notificationAffinity = new NotificationAffinityModel();
   const session = new HistorySession(stateHistory, Date.now, (id) => {
     const app = appSystem.lookup_app(id);
@@ -225,13 +235,13 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
         const tracker = Shell.WindowTracker.get_default();
         const permittedFocus = (): string | null => {
           const app = tracker.focus_app;
-          return sessionAllowsOptionalContext(Main.sessionMode) && app !== null && permitted(app) ? app.get_id() : null;
+          return sessionMode.allowsOptionalContext() && app !== null && permitted(app) ? app.get_id() : null;
         };
         let previousFocus = permittedFocus();
         const focusSignal = tracker.connect("notify::focus-app", () => {
           if (!alive) return;
           const app = tracker.focus_app;
-          const id = sessionAllowsOptionalContext(Main.sessionMode) && app !== null && permitted(app) ? app.get_id() : null;
+          const id = sessionMode.allowsOptionalContext() && app !== null && permitted(app) ? app.get_id() : null;
           if (id !== null && previousFocus !== null && id !== previousFocus && titleAffinityAllowed() &&
               notificationAffinity.activate({ appId: id, time: Date.now() })) {
             session.markDirty();
@@ -393,9 +403,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
           if (!settings.set_uint("history-reset-generation", next)) clear();
         };
         const changedPolicy = (): void => {
-          if (!alive) return;
-          if (!learningAllowed()) invalidate();
-          else restore();
+          invalidate();
         };
         const count = settings.connect("changed::recommendation-count", () => {
           if (!alive) return;
@@ -479,9 +487,9 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
           refresh();
         });
         disconnects.push(() => parentalSignals.disconnect(filter));
-        const shellSession = Main.sessionMode.connect("updated", () => {
+        const shellSession = sessionMode.connect(() => {
           if (!alive) return;
-          if (!sessionAllowsOptionalContext(Main.sessionMode)) {
+          if (!sessionMode.allowsOptionalContext()) {
             previousFocus = null;
             titleObservation += 1;
             titleContexts = [];
@@ -491,7 +499,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
           reconcileNotifications();
           refresh();
         });
-        disconnects.push(() => Main.sessionMode.disconnect(shellSession));
+        disconnects.push(() => sessionMode.disconnect(shellSession));
         reconcileNotifications();
         if (learningAllowed()) restore();
         else clear();
