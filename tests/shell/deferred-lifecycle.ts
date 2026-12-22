@@ -166,39 +166,57 @@ export async function run(): Promise<void> {
         const churnBefore = dashItems();
         const alphaBefore = churnBefore.map(item => item instanceof Dash.DashItemContainer && 'child' in item &&
             item.child instanceof Dash.DashIcon ? item.child : null).find(icon => icon !== null &&
-                Dash.Dash.getAppFromSource(icon) instanceof Shell.App &&
-                (Dash.Dash.getAppFromSource(icon) as Shell.App).get_id() === 'dash-test-alpha.desktop');
-        const churnFavorites = [PINNED, 'dash-test-gamma.desktop'];
-        global.settings.set_strv('favorite-apps', churnFavorites);
-        favorites().reload();
-        await until(() => equal(ids(), [...churnFavorites, 'dash-test-alpha.desktop', 'dash-test-beta.desktop']) &&
-            equal(markers(), ['dash-test-alpha.desktop', 'dash-test-beta.desktop']),
-        'native icon churn did not reconcile replacement projection');
-        assert(itemsChanged(churnBefore), 'native icon churn did not replace Dash item identities');
+                (() => { const app = Dash.Dash.getAppFromSource(icon); return app instanceof Shell.App && app.get_id() === 'dash-test-alpha.desktop'; })());
+        const churnState = () => `ids=${JSON.stringify(ids())} markers=${JSON.stringify(markers())} favorites=${JSON.stringify(nativeAppIds())} excluded=${JSON.stringify(extensionSettings.get_strv('excluded-apps'))} visible=${Main.overview.visible}`;
+        const alphaId = 'dash-test-alpha.desktop';
+        extensionSettings.set_strv('excluded-apps', [alphaId]);
+        await until(() => !ids().includes(alphaId) && !markers().includes(alphaId),
+            'native icon churn did not remove alpha from projection; ' + churnState());
+        const removedItems = dashItems();
+        assert(!removedItems.some(item => item instanceof Dash.DashItemContainer && 'child' in item &&
+            item.child instanceof Dash.DashIcon && Dash.Dash.getAppFromSource(item.child) instanceof Shell.App &&
+            Dash.Dash.getAppFromSource(item.child).get_id() === alphaId),
+        'excluded alpha native icon remained after removal; ' + churnState());
+        extensionSettings.set_strv('excluded-apps', []);
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not hide for churn reopen; ' + churnState());
+        const churnFavorites = nativeAppIds();
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not reopen for churn; ' + churnState());
+        await until(() => ids().includes(alphaId) && markers().includes(alphaId),
+            'native icon churn did not restore alpha projection; ' + churnState());
+        assert(itemsChanged(churnBefore), 'native icon churn did not replace Dash item identities; ' + churnState());
         const churnItems = dashItems();
         const replacement = churnItems.map(item => item instanceof Dash.DashItemContainer && 'child' in item &&
             item.child instanceof Dash.DashIcon ? item.child : null).find(icon => {
             if (icon === null) return false;
             const app = Dash.Dash.getAppFromSource(icon);
-            return app instanceof Shell.App && app.get_id() === 'dash-test-alpha.desktop';
+            return app instanceof Shell.App && app.get_id() === alphaId;
         });
-        assert(replacement !== undefined && replacement !== null, 'fresh replacement icon missing after churn');
+        assert(replacement !== undefined && replacement !== null, 'fresh replacement icon missing after churn; ' + churnState());
         assert(alphaBefore !== undefined && alphaBefore !== null && replacement !== alphaBefore,
-            'alpha DashIcon identity was not replaced by churn');
+            'alpha DashIcon identity was not replaced by churn; oldFound=' + (alphaBefore !== undefined && alphaBefore !== null) +
+            ' replacementFound=' + (replacement !== undefined && replacement !== null) +
+            ' sameIdentity=' + (replacement === alphaBefore) + ' ' + churnState());
         replacement.set_hover(true);
         await until(() => replacement.hover, 'replacement DashIcon did not enter native hover state');
-        recommendationOrder = ['dash-test-beta.desktop', 'dash-test-alpha.desktop', 'dash-test-gamma.desktop'];
+        recommendationOrder = ['dash-test-gamma.desktop', 'dash-test-alpha.desktop', 'dash-test-beta.desktop'];
         await Scripting.sleep(50);
         queueRedisplay().call(dash());
         await Scripting.sleep(100);
-        assert(equal(ids(), [...churnFavorites, 'dash-test-alpha.desktop', 'dash-test-beta.desktop']),
+        assert(equal(ids(), [...churnFavorites, 'dash-test-alpha.desktop', 'dash-test-gamma.desktop']),
             'replacement hover did not freeze the current projection');
         replacement.set_hover(false);
-        queueRedisplay().call(dash());
-        await until(() => equal(ids(), [...churnFavorites, 'dash-test-beta.desktop', 'dash-test-alpha.desktop']),
-            'replacement hover release did not reconcile the pending projection');
+        await Scripting.sleep(100);
+        assert(equal(ids(), [...churnFavorites, 'dash-test-alpha.desktop', 'dash-test-gamma.desktop']),
+            'shown Overview changed ranking after hover release');
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not hide for ranking reopen');
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not reopen for ranking');
+        await until(() => equal(ids(), [...churnFavorites, 'dash-test-gamma.desktop', 'dash-test-alpha.desktop']),
+            'next qualified Overview opening did not apply changed ranking; ' + churnState());
         recommendationOrder = [...RECOMMENDATIONS];
-        queueRedisplay().call(dash());
         global.settings.set_strv('favorite-apps', expectedNative);
         favorites().reload();
         await until(() => equal(ids(), [...expectedNative, ...projected]) && equal(markers(), projected),
@@ -226,6 +244,7 @@ export async function run(): Promise<void> {
         if (extState() === ACTIVE) {
             Main.extensionManager.disableExtension(UUID);
         }
+        recommendationOrder = [...RECOMMENDATIONS];
         usage.get_most_used = oldUsage;
         parental.shouldShowApp = oldPolicy;
         global.settings.set_strv('favorite-apps', oldIds);
