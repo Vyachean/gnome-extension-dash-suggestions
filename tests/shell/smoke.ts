@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 // Runs inside the real GNOME Shell process, never shipped with the extension.
 import Gio from 'gi://Gio';
+import GObject from 'gi://GObject';
 import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
@@ -733,6 +734,7 @@ export async function run() {
     const originalMap = method(favorites, 'getFavoriteMap');
     const originalList = method(favorites, 'getFavorites');
     const originalQueue = queueRedisplay();
+    const originalRedisplay = method(nativeDash(), '_redisplay');
     const originalPinned = global.settings.get_strv('favorite-apps');
     const originalPrivacy = privacy.get_boolean('remember-app-usage');
     const settings = extensionSettings();
@@ -967,6 +969,66 @@ export async function run() {
     }
 
     const exclusionSource = shellContextModule.createShellSource(settings);
+    // A late marker subscription failure must roll back prior connections and
+    // leave callbacks inert even when a disconnect itself fails.
+    const markerConnectDescriptor = Object.getOwnPropertyDescriptor(settings, 'connect');
+    const markerDisconnectDescriptor = Object.getOwnPropertyDescriptor(settings, 'disconnect');
+    const nativeMarkerConnect = settings.connect.bind(settings);
+    const nativeMarkerDisconnect = settings.disconnect.bind(settings);
+    const markerCallbacks: unknown[] = [];
+    const markerIds: number[] = [];
+    let markerConnects = 0;
+    let failedMarkerSignalId = 0;
+    let failedMarkerDisconnect = false;
+    let markerRefreshes = 0;
+    settings.connect = (signal, callback) => {
+        if (signal.startsWith('changed::show-marker') || signal.startsWith('changed::marker-size') || signal.startsWith('changed::marker-position')) {
+            markerConnects++;
+            if (markerConnects === 3) throw new Error('injected late marker connection failure');
+        }
+        const handlerId = nativeMarkerConnect(signal, callback);
+        if (signal.startsWith('changed::show-marker') || signal.startsWith('changed::marker-size')) {
+            markerCallbacks.push(callback);
+            markerIds.push(handlerId);
+        }
+        return handlerId;
+    };
+    settings.disconnect = handlerId => {
+        if (!failedMarkerDisconnect && markerIds.includes(handlerId)) {
+            failedMarkerDisconnect = true;
+            failedMarkerSignalId = handlerId;
+            throw new Error('injected marker disconnect failure');
+        }
+        nativeMarkerDisconnect(handlerId);
+    };
+    try {
+        let markerSetupFailed = false;
+        try { exclusionSource.subscribeMarker(() => markerRefreshes++); } catch { markerSetupFailed = true; }
+        assert(markerSetupFailed && markerConnects === 3 && failedMarkerDisconnect,
+            'late marker connection failure triggers partial rollback');
+        const beforeRetained = markerRefreshes;
+        const retainedMarkerCallback = required(markerCallbacks[0], 'retained marker callback unavailable');
+        if (!isCallback(retainedMarkerCallback)) throw new Error('retained marker callback is not callable');
+        retainedMarkerCallback();
+        assert(markerRefreshes === beforeRetained, 'failed marker subscription callback is inactive after rollback');
+        const normallyDisconnectedId = markerIds.find(handlerId => handlerId !== failedMarkerSignalId);
+        assert(normallyDisconnectedId !== undefined, 'normally disconnected marker handler unavailable');
+        assert(GObject.signal_handler_is_connected(settings, failedMarkerSignalId),
+            'failed marker disconnect retained its handler');
+        assert(!GObject.signal_handler_is_connected(settings, required(normallyDisconnectedId, 'normally disconnected marker handler unavailable')),
+            'successful marker disconnect retired its handler');
+        nativeMarkerDisconnect(failedMarkerSignalId);
+        assert(!GObject.signal_handler_is_connected(settings, failedMarkerSignalId),
+            'native retry retired failed marker handler');
+        assert(settings.get_boolean('show-marker') === originalShowMarker,
+            'marker setting behavior changed after subscription rollback');
+    } finally {
+        for (const handlerId of markerIds) {
+            if (GObject.signal_handler_is_connected(settings, handlerId)) nativeMarkerDisconnect(handlerId);
+        }
+        restoreMethod(settings, 'connect', markerConnectDescriptor);
+        restoreMethod(settings, 'disconnect', markerDisconnectDescriptor);
+    }
     const originalSetStrv = settings.set_strv.bind(settings);
     try {
         settings.set_strv = () => false;
@@ -1349,9 +1411,60 @@ export async function run() {
                     'running-only Dash icon removed');
             }
 
+            let markerCleanupFailureFired = false;
+            let failedMarkerHandlerRetried = false;
+            let failedItemHandlerId = 0;
+            const markerDestroyEvents: string[] = [];
+            let watchedMarkerIds: string[] = [];
+            if (cycle === 0) {
+                const populatedMarkers = markerEntries().filter(entry => entry.marker !== undefined);
+                assert(populatedMarkers.length >= 2, 'failure fixture requires two real markers');
+                const watched = populatedMarkers.slice(0, 2).map(entry => ({
+                    id: entry.id,
+                    marker: required(entry.marker, 'real marker unavailable'),
+                }));
+                watchedMarkerIds = watched.map(entry => entry.id);
+                watched.forEach(({id: appId, marker}) => {
+                    const original = marker.destroy.bind(marker);
+                    marker.destroy = () => {
+                        markerDestroyEvents.push(appId);
+                        if (appId === watched[0]?.id && markerCleanupFailureFired && !failedMarkerHandlerRetried) {
+                            assert(GObject.signal_handler_is_connected(firstItem, failedItemHandlerId),
+                                'failed item handler was not retained');
+                            nativeDisconnect(failedItemHandlerId);
+                            failedMarkerHandlerRetried = true;
+                        }
+                        if (appId === watched[0]?.id)
+                            restoreMethod(firstItem, 'disconnect', disconnectDescriptor);
+                        marker.destroy = original;
+                        original();
+                    };
+                });
+                const firstItem = required(populatedMarkers[0]?.item, 'first marked item unavailable');
+                const disconnectDescriptor = Object.getOwnPropertyDescriptor(firstItem, 'disconnect');
+                const nativeDisconnect = firstItem.disconnect.bind(firstItem);
+                firstItem.disconnect = handlerId => {
+                    if (!markerCleanupFailureFired) {
+                        markerCleanupFailureFired = true;
+                        failedItemHandlerId = handlerId;
+                        throw new Error('injected item handler disconnect failure');
+                    }
+                    nativeDisconnect(handlerId);
+                };
+            }
             await toggle(false);
+            if (cycle === 0) {
+                assert(markerCleanupFailureFired && failedItemHandlerId !== 0,
+                    'injected item handler disconnect failure did not fire');
+                assert(failedMarkerHandlerRetried, 'failed handler was not retried during marker teardown');
+                assert(equalIds(markerDestroyEvents, watchedMarkerIds),
+                    'production teardown did not destroy both marked widgets');
+                assert(queueRedisplay() === originalQueue && method(dash, '_redisplay') === originalRedisplay,
+                    'native methods were not restored after marker cleanup failure');
+            }
             await until(() => equalIds(ids(), [pinned]), 'recommendation cleanup');
             assertMarkers([]);
+            if (cycle === 0) print('DASH_SUGGESTIONS_MARKER_CLEANUP_FAILURE_OK');
             const disabledMenu = openMenu(iconFor(pinned));
             assert(neverRecommendActions(disabledMenu).length === 0,
                 'ordinary pinned app got exclusion action after disable');

@@ -168,6 +168,7 @@ jobs:
           grep -F "DASH_SUGGESTIONS_NOTIFICATION_DBUS {" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_INTERACTION_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_LAUNCH_OK" test-results/shell.log
+          grep -Fx "DASH_SUGGESTIONS_MARKER_CLEANUP_FAILURE_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_PERFORMANCE_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_SMOKE_OK" test-results/shell.log
           sed -n 's/^DASH_SUGGESTIONS_PERF //p' test-results/shell.log > test-results/performance.jsonl
