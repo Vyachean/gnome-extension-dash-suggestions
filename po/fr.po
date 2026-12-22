@@ -28,7 +28,7 @@ msgstr "Dash"
 msgid "Number of recommendations"
 msgstr "Nombre de recommandations"
 
-msgid "Zero hides recommendations. The number shown adapts to available space."
+msgid "Zero hides recommendations. The Dash adapts the number shown to available space."
 msgstr "Zéro masque les recommandations. Le nombre affiché s’adapte à l’espace disponible."
 
 msgid "Learning and privacy"
@@ -55,7 +55,7 @@ msgstr "Tenir compte des transitions apprises et des applications en cours d’e
 msgid "Consider notifications"
 msgstr "Tenir compte des notifications"
 
-msgid "Use recent unacknowledged notifications, never their contents."
+msgid "Use recent unacknowledged notifications for context. Titles and message bodies are not read."
 msgstr "Utiliser les notifications récentes non acquittées, jamais leur contenu."
 
 msgid "Clear learned history"
@@ -110,5 +110,5 @@ msgstr "En bas à droite"
 msgid "Learn notification title associations"
 msgstr "Learn notification title associations"
 
-msgid "Use keyed title digests to learn which apps you open after notifications. No raw titles or message bodies are stored."
-msgstr "Use keyed title digests to learn which apps you open after notifications. No raw titles or message bodies are stored."
+msgid "Use notification titles locally to learn which apps you open next. Raw titles and message bodies are not stored."
+msgstr "Use notification titles locally to learn which apps you open next. Raw titles and message bodies are not stored."

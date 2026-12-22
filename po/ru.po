@@ -28,8 +28,8 @@ msgstr "Панель Dash"
 msgid "Number of recommendations"
 msgstr "Количество рекомендаций"
 
-msgid "Zero hides recommendations. The number shown adapts to available space."
-msgstr "Ноль скрывает рекомендации. Количество значков зависит от доступного места."
+msgid "Zero hides recommendations. The Dash adapts the number shown to available space."
+msgstr "Ноль скрывает рекомендации. Dash подбирает количество значков с учётом доступного места."
 
 msgid "Learning and privacy"
 msgstr "Обучение и конфиденциальность"
@@ -55,14 +55,14 @@ msgstr "Учитывать изученные переходы между при
 msgid "Consider notifications"
 msgstr "Учитывать уведомления"
 
-msgid "Use recent unacknowledged notifications, never their contents."
-msgstr "Использовать недавние неподтверждённые уведомления, но не их содержимое."
+msgid "Use recent unacknowledged notifications for context. Titles and message bodies are not read."
+msgstr "Использовать недавние неподтверждённые уведомления для контекста. Заголовки и тексты сообщений не читаются."
 
 msgid "Learn notification title associations"
 msgstr "Учитывать связь заголовков уведомлений с приложениями"
 
-msgid "Use keyed title digests to learn which apps you open after notifications. No raw titles or message bodies are stored."
-msgstr "Использовать ключевые дайджесты заголовков, чтобы узнавать, какие приложения открываются после уведомлений. Исходные заголовки и тексты сообщений не сохраняются."
+msgid "Use notification titles locally to learn which apps you open next. Raw titles and message bodies are not stored."
+msgstr "Локально использовать заголовки уведомлений, чтобы узнавать, какие приложения открываются после них. Исходные заголовки и тексты сообщений не сохраняются."
 
 msgid "Clear learned history"
 msgstr "Очистить историю обучения"

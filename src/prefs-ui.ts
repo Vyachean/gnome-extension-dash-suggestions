@@ -10,7 +10,7 @@ export interface PreferencesSettingsOperations {
   setBoolean?: (key: string, value: boolean, write: () => boolean) => boolean;
   setUint?: (key: string, value: number, write: () => boolean) => boolean;
   createDelayedSettings?: (settings: Gio.Settings) => DelayedPreferencesSettings;
-  onSettingsSignal?: (signal: string) => void;
+  onSettingsSignal?: (signal: string, id: number) => void;
   disconnectSettings?: (signal: number, disconnect: () => void) => void;
 }
 
@@ -42,7 +42,7 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
       if (operations.disconnectSettings) operations.disconnectSettings(id, () => settings.disconnect(id));
       else settings.disconnect(id);
     });
-    operations.onSettingsSignal?.(signal);
+    operations.onSettingsSignal?.(signal, id);
   };
   try {
   const closeSignal = window.connect("close-request", () => { retire(); return false; });
@@ -64,12 +64,32 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
   const group = new Adw.PreferencesGroup({ title: _("Dash") });
   const row = new Adw.SpinRow({
     title: _("Number of recommendations"),
-    subtitle: _("Zero hides recommendations. The number shown adapts to available space."),
-    adjustment: new Gtk.Adjustment({ lower: 0, upper: 4294967295, step_increment: 1, page_increment: 5 }),
+    subtitle: _("Zero hides recommendations. The Dash adapts the number shown to available space."),
+    adjustment: new Gtk.Adjustment({ lower: 0, upper: 32, step_increment: 1, page_increment: 5 }),
     digits: 0,
   });
-  settings.bind("recommendation-count", row, "value", Gio.SettingsBindFlags.DEFAULT);
-  cleanup.push(() => Gio.Settings.unbind(row, "value"));
+  let syncingRecommendationCount = false;
+  const syncRecommendationCount = (): void => {
+    if (!alive) return;
+    syncingRecommendationCount = true;
+    row.value = Math.min(settings.get_uint("recommendation-count"), 32);
+    syncingRecommendationCount = false;
+  };
+  syncRecommendationCount();
+  const recommendationCountChanged = settings.connect("changed::recommendation-count", syncRecommendationCount);
+  ownSettingsSignal(recommendationCountChanged, "changed::recommendation-count");
+  const recommendationCountWritable = settings.connect("writable-changed::recommendation-count", () => {
+    if (alive) row.sensitive = settings.is_writable("recommendation-count");
+  });
+  ownSettingsSignal(recommendationCountWritable, "writable-changed::recommendation-count");
+  row.sensitive = settings.is_writable("recommendation-count");
+  const recommendationCountEdited = row.connect("notify::value", () => {
+    if (!alive || syncingRecommendationCount) return;
+    const value = Math.max(0, Math.min(32, Math.round(row.value)));
+    if (!settings.is_writable("recommendation-count") || !setUint("recommendation-count", value, () => settings.set_uint("recommendation-count", value)))
+      syncRecommendationCount();
+  });
+  ownSignal(row, recommendationCountEdited);
   group.add(row);
   const markerGroup = new Adw.PreferencesGroup({ title: _("Recommendation marker") });
   const markerVisible = new Adw.SwitchRow({ title: _("Show recommendation marker") });
@@ -181,14 +201,14 @@ export function fillPreferences(window: Adw.PreferencesWindow, settings: Gio.Set
   privacy.add(app);
   const notifications = new Adw.SwitchRow({
     title: _("Consider notifications"),
-    subtitle: _("Use recent unacknowledged notifications, never their contents."),
+    subtitle: _("Use recent unacknowledged notifications for context. Titles and message bodies are not read."),
   });
   settings.bind("use-notifications", notifications, "active", Gio.SettingsBindFlags.DEFAULT);
   cleanup.push(() => Gio.Settings.unbind(notifications, "active"));
   privacy.add(notifications);
   const notificationAffinity = new Adw.SwitchRow({
     title: _("Learn notification title associations"),
-    subtitle: _("Use keyed title digests to learn which apps you open after notifications. No raw titles or message bodies are stored."),
+    subtitle: _("Use notification titles locally to learn which apps you open next. Raw titles and message bodies are not stored."),
   });
   settings.bind("use-notification-affinity", notificationAffinity, "active", Gio.SettingsBindFlags.DEFAULT);
   cleanup.push(() => Gio.Settings.unbind(notificationAffinity, "active"));
