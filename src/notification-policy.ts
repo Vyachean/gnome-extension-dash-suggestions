@@ -33,3 +33,10 @@ export function notificationEvidence(observations: Iterable<NotificationObservat
   }
   return { scores, nextExpiry };
 }
+/** Fail closed when a Shell session mode omits any required capability. */
+export function sessionAllowsOptionalContext(mode: object): boolean {
+  return "isLocked" in mode && mode.isLocked === false &&
+    "isGreeter" in mode && mode.isGreeter === false &&
+    "hasWindows" in mode && mode.hasWindows === true;
+}
+

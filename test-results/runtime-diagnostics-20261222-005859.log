@@ -1,0 +1,68 @@
+Runtime diagnostics (no environment dump)
+UTC: 2026-12-22T00:58:59Z
+Effective identity: uid=1000(node) gid=1000(node) groups=1000(node)
+OS: Linux 6.18.58.1-microsoft-standard-WSL2 x86_64
+
+$ node --version
+v22.23.4
+exit=0
+
+$ npm --version
+10.9.9
+exit=0
+
+gnome-shell: unavailable
+
+gjs: available
+
+$ gjs --version
+gjs 1.74.2
+exit=0
+
+dbus-run-session: available
+
+$ dbus-run-session --version
+dbus-run-session 1.14.10
+Copyright (C) 2003-2006 Red Hat, Inc.
+Copyright (C) 2006 Thiago Macieira
+Copyright © 2011-2012 Nokia Corporation
+Copyright © 2018, 2021 Ralf Habacker
+
+This is free software; see the source for copying conditions.
+There is NO warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+exit=0
+
+dbus-send: available
+
+dbus-daemon: available
+
+$ dbus-daemon --version
+D-Bus Message Bus Daemon 1.14.10
+Copyright (C) 2002, 2003 Red Hat, Inc., CodeFactory AB, and others
+This is free software; see the source for copying conditions.
+There is NO warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+exit=0
+
+journalctl: unavailable
+
+docker: unavailable
+
+podman: unavailable
+
+glib-compile-schemas: available
+
+msgfmt: available
+
+zip: available
+
+unzip: available
+
+$ gjs --version
+gjs 1.74.2
+exit=0
+
+$ dbus-send --system --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames
+Failed to open connection to "system" message bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+exit=1
+
+Docker socket: unavailable at /var/run/docker.sock

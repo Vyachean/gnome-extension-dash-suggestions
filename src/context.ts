@@ -5,6 +5,7 @@ import GLib from "gi://GLib";
 import Shell from "gi://Shell";
 import * as AppFavorites from "resource:///org/gnome/shell/ui/appFavorites.js";
 import * as ParentalControls from "resource:///org/gnome/shell/misc/parentalControlsManager.js";
+import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import type { DashSource } from "./native-dash.js";
 import type { FavoriteReaders } from "./projection.js";
 import { type UsageHistory, rankRecommendations } from "./recommendations.js";
@@ -15,6 +16,7 @@ import { localTime, observeFocus } from "./focus-collector.js";
 import { observeNotifications, observeNotificationArrivals } from "./notification-context.js";
 import { NotificationAffinityModel } from "./notification-affinity.js";
 import { workspaceRunningApps } from "./workspace-context.js";
+import { sessionAllowsOptionalContext } from "./notification-policy.js";
 import type { NotificationTitleContext } from "./notification-context.js";
 
 declare function logError(error: unknown, message: string): void;
@@ -60,9 +62,10 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
     privacy.get_boolean("remember-app-usage");
   let titleLifetime = 0;
   let historyRestore: Promise<void> | null = null;
-  const titleAffinityAllowed = (): boolean => settings.get_boolean("use-notification-affinity") &&
+  const titlePreferenceAllowed = (): boolean => settings.get_boolean("use-notification-affinity") &&
     learningAllowed() && settings.get_uint("title-key-revoke-generation") === settings.get_uint("title-key-revoke-acknowledged") &&
     settings.get_uint("history-reset-generation") === settings.get_uint("history-reset-ack-generation");
+  const titleAffinityAllowed = (): boolean => titlePreferenceAllowed() && sessionAllowsOptionalContext(Main.sessionMode);
   const notificationAffinity = new NotificationAffinityModel();
   const session = new HistorySession(stateHistory, Date.now, (id) => {
     const app = appSystem.lookup_app(id);
@@ -214,11 +217,11 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
         }, canLearn, permitted, () => session.forgetPrevious());
         disconnects.push(collector.dispose);
         const tracker = Shell.WindowTracker.get_default();
-        let previousFocus = tracker.focus_app?.get_id() ?? null;
+        let previousFocus = sessionAllowsOptionalContext(Main.sessionMode) ? tracker.focus_app?.get_id() ?? null : null;
         const focusSignal = tracker.connect("notify::focus-app", () => {
           if (!alive) return;
           const app = tracker.focus_app;
-          const id = app !== null && permitted(app) ? app.get_id() : null;
+          const id = sessionAllowsOptionalContext(Main.sessionMode) && app !== null && permitted(app) ? app.get_id() : null;
           if (id !== null && previousFocus !== null && id !== previousFocus && titleAffinityAllowed() &&
               notificationAffinity.activate({ appId: id, time: Date.now() })) {
             session.markDirty();
@@ -272,6 +275,8 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
                         const next: { senderAppId: string; titleKey: string }[] = [];
                         for (const context of current) {
                           if (!authorized(revision)) break;
+                          const sender = appSystem.lookup_app(context.senderAppId);
+                          if (sender === null || !permitted(sender)) continue;
                           // Keep title reads bounded to one authorized current observation.
                           // oxlint-disable-next-line no-await-in-loop
                           const titleKey = await store.digest(context.getTitle, () => authorized(revision), () => notificationAffinity.clear());
@@ -294,7 +299,7 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
                 logError(error, "Dash Suggestions notification title affinity unavailable");
               }
             }
-          } else {
+          } else if (!titlePreferenceAllowed()) {
             const titleWasActive = titleObserver !== null || titleKeyStore !== null || titleContexts.length > 0;
             const observer = titleObserver;
             titleObserver = null;
@@ -311,6 +316,15 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
               session.markDirty();
               if (learningAllowed()) session.flush().catch(report);
             }
+          } else {
+            // Temporary session restriction: invalidate queued reads and live
+            // contexts while preserving the key and durable learned rows.
+            titleObservation += 1;
+            titleContexts = [];
+            notificationAffinity.clearPending();
+            const observer = titleObserver;
+            titleObserver = null;
+            if (observer !== null) cleanup(() => observer.dispose());
           }
         };
         const reconcile = (): void => {
@@ -442,8 +456,31 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
           }, report);
         });
         disconnects.push(() => settings.disconnect(reset));
-        const filter = parentalSignals.connect("app-filter-changed", invalidate);
+        const filter = parentalSignals.connect("app-filter-changed", () => {
+          if (!alive) return;
+          notificationAffinity.clearPending();
+          titleContexts = titleContexts.filter((context) => {
+            const app = appSystem.lookup_app(context.senderAppId);
+            return app !== null && permitted(app);
+          });
+          titleObservation += 1;
+          reconcileNotifications();
+          refresh();
+        });
         disconnects.push(() => parentalSignals.disconnect(filter));
+        const shellSession = Main.sessionMode.connect("updated", () => {
+          if (!alive) return;
+          if (!sessionAllowsOptionalContext(Main.sessionMode)) {
+            previousFocus = null;
+            titleObservation += 1;
+            titleContexts = [];
+            notificationAffinity.clearPending();
+            session.forgetPrevious();
+          } else previousFocus = tracker.focus_app?.get_id() ?? null;
+          reconcileNotifications();
+          refresh();
+        });
+        disconnects.push(() => Main.sessionMode.disconnect(shellSession));
         reconcileNotifications();
         if (learningAllowed()) restore();
         else clear();
