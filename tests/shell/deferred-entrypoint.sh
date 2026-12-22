@@ -8,7 +8,7 @@ install -d -m 0755 /opt/dash-test
 install -m 0644 /test-build/deferred-lifecycle.js /opt/dash-test/
 install -m 0644 /test-build/deferred-fixture.js /opt/dash-test/
 mkdir -p /usr/share/applications
-for name in pinned alpha beta gamma; do
+for name in pinned alpha beta gamma delta; do
   printf '[Desktop Entry]\nType=Application\nName=Dash Test %s\nExec=/usr/bin/true\nIcon=application-x-executable\nTerminal=false\n' "$name" > "/usr/share/applications/dash-test-$name.desktop"
 done
 printf '%s\n' 'DASH_TEST_STAGE deferred-fixtures-ready'

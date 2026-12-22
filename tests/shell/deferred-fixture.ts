@@ -138,14 +138,14 @@ export function favorites(): Favorites {
     return callable;
 }
 
-export async function until(predicate: () => boolean, message: string): Promise<void> {
+export async function until(predicate: () => boolean, message: string | (() => string)): Promise<void> {
     for (let i = 0; i < 100; i++) {
         if (predicate()) return;
         // Poll sequentially so the next predicate sees updated Shell state.
         // oxlint-disable-next-line eslint/no-await-in-loop
         await Scripting.sleep(100);
     }
-    throw new Error(message);
+    throw new Error(typeof message === 'string' ? message : message());
 }
 
 export function nativeAppIds(): string[] {

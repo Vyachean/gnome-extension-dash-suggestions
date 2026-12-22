@@ -200,27 +200,33 @@ export async function run(): Promise<void> {
             ' sameIdentity=' + (replacement === alphaBefore) + ' ' + churnState());
         replacement.set_hover(true);
         await until(() => replacement.hover, 'replacement DashIcon did not enter native hover state');
-        recommendationOrder = ['dash-test-gamma.desktop', 'dash-test-alpha.desktop', 'dash-test-beta.desktop'];
+        const deltaId = 'dash-test-delta.desktop';
+        recommendationOrder = [alphaId, deltaId, 'dash-test-beta.desktop'];
         await Scripting.sleep(50);
         queueRedisplay().call(dash());
         await Scripting.sleep(100);
-        assert(equal(ids(), [...churnFavorites, 'dash-test-alpha.desktop', 'dash-test-gamma.desktop']),
-            'replacement hover did not freeze the current projection');
+        assert(equal(ids(), [...churnFavorites, alphaId, 'dash-test-gamma.desktop']) &&
+            equal(markers(), [alphaId, 'dash-test-gamma.desktop']),
+        'replacement hover did not freeze the current visible membership; ' + churnState());
         replacement.set_hover(false);
         await Scripting.sleep(100);
-        assert(equal(ids(), [...churnFavorites, 'dash-test-alpha.desktop', 'dash-test-gamma.desktop']),
-            'shown Overview changed ranking after hover release');
+        assert(equal(ids(), [...churnFavorites, alphaId, 'dash-test-gamma.desktop']) &&
+            equal(markers(), [alphaId, 'dash-test-gamma.desktop']),
+        'shown Overview changed membership after hover release; ' + churnState());
         Main.overview.hide();
         await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not hide for ranking reopen');
         Main.overview.show();
         await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not reopen for ranking');
-        await until(() => equal(ids(), [...churnFavorites, 'dash-test-gamma.desktop', 'dash-test-alpha.desktop']),
-            'next qualified Overview opening did not apply changed ranking; ' + churnState());
+        await until(() => ids().includes(deltaId) && markers().includes(deltaId) &&
+            !ids().includes('dash-test-gamma.desktop') && !markers().includes('dash-test-gamma.desktop'),
+        () => 'next qualified Overview opening did not apply changed membership; ' + churnState());
         recommendationOrder = [...RECOMMENDATIONS];
-        global.settings.set_strv('favorite-apps', expectedNative);
-        favorites().reload();
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not hide for baseline restore; ' + churnState());
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'Overview did not reopen for baseline restore; ' + churnState());
         await until(() => equal(ids(), [...expectedNative, ...projected]) && equal(markers(), projected),
-            'native icon churn baseline did not restore');
+            () => 'native icon churn baseline did not restore; ' + churnState());
         iconChurnScenario = {nativeIconReplacementObserved: replacement !== alphaBefore, replacementHovered: true,
             restoredProjection: equal(ids(), [...expectedNative, ...projected])};
 
