@@ -28,7 +28,7 @@ msgstr "Панель Dash"
 msgid "Number of recommendations"
 msgstr "Кількість рекомендацій"
 
-msgid "Zero hides recommendations. The number shown adapts to available space."
+msgid "Zero hides recommendations. The Dash adapts the number shown to available space."
 msgstr "Нуль приховує рекомендації. Кількість показаних значків залежить від доступного місця."
 
 msgid "Learning and privacy"
@@ -55,7 +55,7 @@ msgstr "Враховувати вивчені переходи між прогр
 msgid "Consider notifications"
 msgstr "Враховувати сповіщення"
 
-msgid "Use recent unacknowledged notifications, never their contents."
+msgid "Use recent unacknowledged notifications for context. Titles and message bodies are not read."
 msgstr "Використовувати нещодавні непідтверджені сповіщення, але не їхній вміст."
 
 msgid "Clear learned history"
@@ -110,5 +110,5 @@ msgstr "Знизу праворуч"
 msgid "Learn notification title associations"
 msgstr "Learn notification title associations"
 
-msgid "Use keyed title digests to learn which apps you open after notifications. No raw titles or message bodies are stored."
-msgstr "Use keyed title digests to learn which apps you open after notifications. No raw titles or message bodies are stored."
+msgid "Use notification titles locally to learn which apps you open next. Raw titles and message bodies are not stored."
+msgstr "Use notification titles locally to learn which apps you open next. Raw titles and message bodies are not stored."
