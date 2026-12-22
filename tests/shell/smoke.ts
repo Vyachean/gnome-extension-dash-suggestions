@@ -1411,7 +1411,7 @@ export async function run() {
             }
 
             let markerCleanupFailureFired = false;
-            let failedMarkerSignalId = 0;
+            let failedItemHandlerId = 0;
             const markerDestroyEvents: string[] = [];
             let watchedMarkerIds: string[] = [];
             let retryFailedMarkerHandler: (() => void) | null = null;
@@ -1437,22 +1437,22 @@ export async function run() {
                 firstItem.disconnect = handlerId => {
                     if (!markerCleanupFailureFired) {
                         markerCleanupFailureFired = true;
-                        failedMarkerSignalId = handlerId;
+                        failedItemHandlerId = handlerId;
                         throw new Error('injected item handler disconnect failure');
                     }
                     nativeDisconnect(handlerId);
                 };
                 restoreFailedMarkerDisconnect = () => restoreMethod(firstItem, 'disconnect', disconnectDescriptor);
                 retryFailedMarkerHandler = () => {
-                    assert(GObject.signal_handler_is_connected(firstItem, failedMarkerSignalId),
+                    assert(GObject.signal_handler_is_connected(firstItem, failedItemHandlerId),
                         'failed item handler was not retained');
-                    nativeDisconnect(failedMarkerSignalId);
+                    nativeDisconnect(failedItemHandlerId);
                 };
             }
             try {
                 await toggle(false);
                 if (cycle === 0) {
-                    assert(markerCleanupFailureFired && failedMarkerSignalId !== 0,
+                    assert(markerCleanupFailureFired && failedItemHandlerId !== 0,
                         'injected item handler disconnect failure did not fire');
                     assert(equalIds(markerDestroyEvents, watchedMarkerIds),
                         'production teardown did not destroy both marked widgets');
