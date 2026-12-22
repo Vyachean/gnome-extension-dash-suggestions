@@ -7,7 +7,7 @@ import type { HistoryStorage } from "./history-storage.js";
 
 export interface NotificationAffinityPersistence {
   export(now: number): readonly (readonly [string, string, string, number, number])[];
-  restore(raw: unknown, now: number): void;
+  restore(raw: unknown, now: number, eligible?: (id: string) => boolean): void;
   clear(): void;
 }
 
@@ -60,7 +60,7 @@ export class HistorySession {
         const restored = decodeHistory(bytes, generation, this.clock(), this.eligible,
           (raw) => {
             hasPersistedNotificationAffinity = Array.isArray(raw) && raw.length > 0;
-            if (affinityStillAuthorized) this.notificationAffinity?.restore(raw, this.clock());
+            if (affinityStillAuthorized) this.notificationAffinity?.restore(raw, this.clock(), this.eligible);
           });
         if (restored === HISTORY_TIMELINE_UNAVAILABLE) {
           // The timestamped document may become readable when wall time

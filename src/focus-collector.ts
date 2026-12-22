@@ -5,6 +5,7 @@ import Shell from "gi://Shell";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import { ActivationGate, MIN_DWELL_MS } from "./activation.js";
 import type { TimeContext } from "./history.js";
+import { sessionAllowsOptionalContext } from "./notification-policy.js";
 
 declare function logError(error: unknown, message: string): void;
 
@@ -15,12 +16,7 @@ export function localTime(now: number): TimeContext {
 
 const monotonic = (): number => GLib.get_monotonic_time() / 1000;
 
-function sessionAllowsFocus(mode: object): boolean {
-  // SessionMode dynamically copies these properties; unknown modes fail closed.
-  return "isLocked" in mode && mode.isLocked === false &&
-    "isGreeter" in mode && mode.isGreeter === false &&
-    "hasWindows" in mode && mode.hasWindows === true;
-}
+export const sessionAllowsFocus = sessionAllowsOptionalContext;
 
 // One cancellable, one-shot dwell timer. No polling or raw activity log.
 export function observeFocus(

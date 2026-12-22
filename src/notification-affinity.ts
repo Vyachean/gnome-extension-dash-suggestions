@@ -129,6 +129,14 @@ export class NotificationAffinityModel {
     this.timeline++;
   }
 
+  /** Drop evidence awaiting an activation while retaining learned associations. */
+  clearPending(): void {
+    this.pending = [];
+    this.recentArrivals = [];
+    this.latestQualifiedActivationTime = null;
+    this.timeline++;
+  }
+
   export(now: number): readonly (readonly [string, string, string, number, number])[] {
     if (!this.liveSample(now)) return [];
     this.prune(now);
@@ -136,7 +144,7 @@ export class NotificationAffinityModel {
       [item.senderAppId, item.titleKey, item.targetAppId, item.count, item.lastUsedAt] as const);
   }
 
-  restore(raw: unknown, now: number): void {
+  restore(raw: unknown, now: number, eligible: (id: string) => boolean = () => true): void {
     this.clear();
     if (!Array.isArray(raw) || raw.length > CONTEXT_LIMIT * AFFINITY_LIMIT || !validTime(now)) return;
     for (const entry of raw as unknown[]) {
@@ -145,7 +153,7 @@ export class NotificationAffinityModel {
       if (typeof senderAppId !== "string" || !validId(senderAppId) || typeof titleKey !== "string" || !validId(titleKey) ||
           typeof targetAppId !== "string" || !validId(targetAppId) || typeof count !== "number" || !Number.isFinite(count) ||
           count <= 0 || count > 1_000_000_000 || typeof lastUsedAt !== "number" || !validTime(lastUsedAt) ||
-          now < lastUsedAt || now - lastUsedAt > HISTORY_TTL_MS) continue;
+          now < lastUsedAt || now - lastUsedAt > HISTORY_TTL_MS || !eligible(senderAppId) || !eligible(targetAppId)) continue;
       const key = contextKey(senderAppId, titleKey);
       const values = this.associations.get(key) ?? [];
       if (values.length >= AFFINITY_LIMIT || values.some((item) => item.targetAppId === targetAppId)) continue;

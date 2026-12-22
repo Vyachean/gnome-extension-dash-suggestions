@@ -2,9 +2,18 @@
 // Copyright (C) 2026 Vyachean. Original author attribution: see NOTICE (GPLv3 section 7(b)).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { notificationEvidence, NOTIFICATION_TTL_MS } from "../build/notification-policy.js";
+import { notificationEvidence, NOTIFICATION_TTL_MS, sessionAllowsOptionalContext } from "../build/notification-policy.js";
 import { rankRecommendations } from "../build/recommendations.js";
 const now = 10000000;
+void test("optional context requires a known unlocked non-greeter session with windows", () => {
+  assert.equal(sessionAllowsOptionalContext({ isLocked: false, isGreeter: false, hasWindows: true }), true);
+  for (const mode of [
+    { isLocked: true, isGreeter: false, hasWindows: true },
+    { isLocked: false, isGreeter: true, hasWindows: true },
+    { isLocked: false, isGreeter: false, hasWindows: false },
+    { isLocked: false, isGreeter: false }, {},
+  ]) assert.equal(sessionAllowsOptionalContext(mode), false);
+});
 const row = (overrides: Partial<import("../build/notification-policy.js").NotificationObservation> = {}) => ({ appId: "mail", acknowledged: false, timestamp: now, urgency: 1, ...overrides });
 void test("ignore expired, future, acknowledged and unattributed notifications", () => {
   const evidence = notificationEvidence([

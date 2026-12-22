@@ -752,6 +752,73 @@ export async function run() {
     const shellContextModule: unknown = await import(extension().dir.get_child('context.js').get_uri());
     if (!is_shell_context(shellContextModule)) throw new Error('missing shell context source factory');
 
+    // Drive the production session callback and observer lifecycle with a
+    // controlled Shell mode signal, while retaining real settings/storage.
+    {
+        let allowed = true;
+        let modeCallback: (() => void) | undefined;
+        const callbacks: ((contexts: readonly import('../../build/notification-context.js').NotificationTitleContext[]) => void)[] = [];
+        let getters = 0;
+        const resetBefore = settings.get_uint('history-reset-generation');
+        const revokeBefore = settings.get_uint('title-key-revoke-generation');
+        settings.set_boolean('learn-usage', true);
+        privacy.set_boolean('remember-app-usage', true);
+        settings.set_boolean('use-notifications', true);
+        settings.set_boolean('use-notification-affinity', true);
+        settings.set_uint('history-reset-ack-generation', resetBefore);
+        settings.set_uint('title-key-revoke-generation', settings.get_uint('title-key-revoke-acknowledged'));
+        const lifecycleSource = shellContextModule.createShellSource(settings, '', {
+            sessionMode: {
+                allowsOptionalContext: () => allowed,
+                connect: callback => { modeCallback = callback; return 1; },
+                disconnect: () => { modeCallback = undefined; },
+            },
+            observeNotifications: () => ({snapshot: () => new Map<string, number>(), dispose: () => {}}),
+            observeNotificationArrivals: (_allowed, update) => {
+                callbacks.push(update);
+                return {dispose: () => {}};
+            },
+        });
+        const stopLifecycle = lifecycleSource.subscribe(() => {});
+        try {
+            await until(() => callbacks.length === 1 && modeCallback !== undefined, 'title lifecycle observer starts');
+            const oldCallback = callbacks[0];
+            if (oldCallback === undefined) throw new Error('initial title callback unavailable');
+            allowed = false;
+            modeCallback?.();
+            oldCallback([{senderAppId: appAt(1).get_id(), getTitle: () => { getters++; return 'stale'; }, time: Date.now(), arrival: true}]);
+            await Scripting.sleep(50);
+            assert(getters === 0, 'restricted session read a retained title');
+            assert(settings.get_uint('history-reset-generation') === resetBefore &&
+                settings.get_uint('title-key-revoke-generation') === revokeBefore,
+                'temporary session transition changed durable reset generations');
+            allowed = true;
+            modeCallback?.();
+            await until(() => callbacks.length === 2, 'title observer resumes after session restriction');
+            const resumed = callbacks[1];
+            if (resumed === undefined) throw new Error('resumed title callback unavailable');
+            oldCallback([{senderAppId: appAt(1).get_id(), getTitle: () => { getters++; return 'stale after resume'; }, time: Date.now(), arrival: true}]);
+            await Scripting.sleep(50);
+            assert(getters === 0, 'former observer read a title after session resume');
+            resumed([{senderAppId: appAt(1).get_id(), getTitle: () => { getters++; return 'fresh'; }, time: Date.now(), arrival: true}]);
+            await until(() => getters === 1, 'fresh allowed title read');
+            stopLifecycle();
+            resumed([{senderAppId: appAt(1).get_id(), getTitle: () => { getters++; return 'after dispose'; }, time: Date.now(), arrival: true}]);
+            await Scripting.sleep(50);
+            assert(getters === 1, 'post-dispose title callback remained authorized');
+            print('DASH_SUGGESTIONS_SESSION_TITLE_LIFECYCLE_OK');
+        } finally {
+            stopLifecycle();
+            settings.set_boolean('use-notification-affinity', originalTitleAffinity);
+            settings.set_boolean('use-notifications', originalNotifications);
+            settings.set_boolean('learn-usage', originalLearn);
+            privacy.set_boolean('remember-app-usage', originalPrivacy);
+            settings.set_uint('title-key-revoke-generation', originalTitleRevoke);
+            settings.set_uint('title-key-revoke-acknowledged', originalTitleRevokeAck);
+            settings.set_uint('history-reset-ack-generation', originalResetAck);
+        }
+    }
+
     // Exercise the production source subscription with real GSettings while
     // controlling only the asynchronous purge and observer entry points.
     const titleGateFixture = async (rejectPurge: boolean): Promise<void> => {
@@ -813,6 +880,28 @@ export async function run() {
     };
     await titleGateFixture(false);
     await titleGateFixture(true);
+
+    // An ordinary parental-policy change must take the durable invalidation
+    // path even while learning remains enabled; it must not call restore().
+    {
+        settings.set_boolean('learn-usage', true);
+        privacy.set_boolean('remember-app-usage', true);
+        const before = settings.get_uint('history-reset-generation');
+        const source = shellContextModule.createShellSource(settings, '', {
+            observeNotifications: () => ({snapshot: () => new Map<string, number>(), dispose: () => {}}),
+            observeNotificationArrivals: () => ({dispose: () => {}}),
+        });
+        const stop = source.subscribe(() => {});
+        try {
+            await until(() => settings.get_uint('history-reset-ack-generation') === settings.get_uint('history-reset-generation'), 'policy fixture restore');
+            Reflect.apply(method(parental, 'emit'), parental, ['app-filter-changed']);
+            await until(() => settings.get_uint('history-reset-generation') === (before + 1) % 4294967296,
+                'ordinary policy invalidates history generation');
+            print('DASH_SUGGESTIONS_POLICY_INVALIDATION_OK');
+        } finally {
+            stop();
+        }
+    }
 
     // A failing earlier observer teardown must not skip title observer teardown
     // or leave a retained callback authorized after stop.

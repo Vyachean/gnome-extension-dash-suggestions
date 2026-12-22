@@ -225,3 +225,15 @@ void test("notification associations persist with history and old history remain
   assert.ok(decodeHistory(old, 9, now, () => true, (raw) => compatible.restore(raw, now)) instanceof UsageModel);
   assert.equal(compatible.scores("mail", context.titleKey, now).size, 0);
 });
+
+void test("restoring title associations skips denied senders and targets independently", () => {
+  const model = new NotificationAffinityModel();
+  const rows = [
+    ["mail", context.titleKey, "target", 2, now - 1000],
+    ["denied-sender", context.titleKey, "other", 2, now - 1000],
+    ["mail", context.titleKey, "denied-target", 2, now - 1000],
+  ] as const;
+  model.restore(rows, now, (id) => !id.startsWith("denied-"));
+  assert.deepEqual([...model.scores("mail", context.titleKey, now).keys()], ["target"]);
+  assert.equal(model.export(now).length, 1);
+});

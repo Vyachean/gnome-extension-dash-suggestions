@@ -60,7 +60,8 @@ else
   fi
   cat "$smoke_log"
   if ! grep -Fxq 'DASH_TEST_OBSERVER_PARTIAL_SETUP_OK' "$smoke_log" ||
-     ! grep -Fxq 'DASH_TEST_CONTEXT_TEARDOWN_FIXTURE_OK' "$smoke_log"; then
+     ! grep -Fxq 'DASH_TEST_CONTEXT_TEARDOWN_FIXTURE_OK' "$smoke_log" ||
+     ! grep -Fxq 'DASH_SUGGESTIONS_SESSION_TITLE_LIFECYCLE_OK' "$smoke_log"; then
     printf '%s\n' 'DASH_SUGGESTIONS_SMOKE_FAIL: lifecycle fixture completion markers missing'
     rm -f "$smoke_log"
     exit 1

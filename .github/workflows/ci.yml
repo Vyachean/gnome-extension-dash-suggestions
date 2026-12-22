@@ -160,6 +160,8 @@ jobs:
           grep -Fx "DASH_SUGGESTIONS_GEOMETRY_OK" test-results/shell.log
           grep -F "DASH_SUGGESTIONS_MEMBERSHIP {" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_FOCUS_OK" test-results/shell.log
+          grep -Fx "DASH_SUGGESTIONS_SESSION_TITLE_LIFECYCLE_OK" test-results/shell.log
+          grep -Fx "DASH_SUGGESTIONS_POLICY_INVALIDATION_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_LEARNING_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_GESTURE_OK" test-results/shell.log
           grep -Fx "DASH_SUGGESTIONS_NOTIFICATIONS_OK" test-results/shell.log
