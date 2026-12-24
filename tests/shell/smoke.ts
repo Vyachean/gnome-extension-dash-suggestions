@@ -708,6 +708,7 @@ async function checkLearningToDash(settings: Gio.Settings, usageReads: () => num
     }
 }
 
+
 export async function run() {
     await until(() => state() === ACTIVE, 'initial extension activation');
     await toggle(false);

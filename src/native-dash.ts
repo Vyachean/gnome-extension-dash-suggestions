@@ -472,6 +472,9 @@ export class NativeDashController<App extends Application> {
     let initialized = false;
     let reconciledThisOpening = false;
     let recommendationIds = new Set<string>();
+    let previousSuggestionIds = new Set<string>();
+    let lastDisplayedMembership: string | null = null;
+    let lastFavoriteOrder: string | null = null;
     const ownsRecommendation = (id: string): boolean => recommendationIds.has(id) &&
       !this.source.getDisplayed().has(id) &&
       !Object.hasOwn(favorites.getFavoriteMap(), id) &&
@@ -495,9 +498,9 @@ export class NativeDashController<App extends Application> {
       return false;
     };
 
-    const redisplay = (applyPendingRanking: boolean, shownPass = false): void => {
+    const redisplay = (applyPendingRanking: boolean, shownPass = false, nativeInvalidation = false): void => {
       if (!active || destroyed || Main.overview.dash !== actor) return;
-      if (!committing && interactionActive()) { schedule(); return; }
+      if (!committing && interactionActive()) { schedule(nativeInvalidation, applyPendingRanking); return; }
       const hidden = !Main.overview.visible && !Main.overview.animationInProgress;
       const trulyHidden = hidden && !overviewGroup.visible;
       const requested = this.source.getRequestedCount();
@@ -542,19 +545,54 @@ export class NativeDashController<App extends Application> {
       });
       const projectedIds = [...realIds, ...suggestions.map((app) => app.get_id())];
       const projectedSet = new Set(projectedIds);
-      const expected = [...projectedIds, ...[...displayed].filter((id) => !projectedSet.has(id))];
-
-      redisplaying = true;
-      try {
-        if (suggestions.length === 0) originalRedisplay.call(dash);
-        else withProjectedFavorites(favorites, suggestions, suggestions.length,
-          () => originalRedisplay.call(dash));
-      } finally {
-        redisplaying = false;
+      const beforeActors = boxOf(actor)?.get_children().flatMap((child) => {
+        const icon = iconOf(child);
+        return icon === null ? [] : [Dash.Dash.getAppFromSource(icon)?.get_id() ?? ""];
+      }).filter((id) => id.length > 0) ?? [];
+      const projectionChanged = projectedIds.some((id, index) => beforeActors[index] !== id) ||
+        beforeActors.slice(0, projectedIds.length).length !== projectedIds.length ||
+        beforeActors.some((id, index) => (recommendationIds.has(id) || previousSuggestionIds.has(id)) &&
+          projectedIds[index] !== id) ||
+        [...previousSuggestionIds].some((id) => !suggestions.some((app) => app.get_id() === id));
+      const stableRunning = beforeActors.filter((id) => displayed.has(id) && !realSet.has(id) && !projectedSet.has(id));
+      const nativeMembership = [...displayed].toSorted().join("\0");
+      const membershipChanged = lastDisplayedMembership !== null && lastDisplayedMembership !== nativeMembership;
+      const favoriteOrder = realIds.join("\0");
+      const favoriteOrderChanged = lastFavoriteOrder !== null && lastFavoriteOrder !== favoriteOrder;
+      // Native Dash owns ordinary native ordering. Only let our computed
+      // projection drive a redisplay while recommendations are present or
+      // while this pass is clearing the last recommendation.
+      const recommendationProjectionActive = suggestions.length > 0 || previousSuggestionIds.size > 0;
+      const shouldRedisplay = nativeInvalidation || membershipChanged || favoriteOrderChanged ||
+        (recommendationProjectionActive && projectionChanged);
+      if (shouldRedisplay) {
+        redisplaying = true;
+        try {
+          if (suggestions.length === 0) originalRedisplay.call(dash);
+          else withProjectedFavorites(favorites, suggestions, suggestions.length,
+            () => originalRedisplay.call(dash));
+        } finally {
+          redisplaying = false;
+        }
       }
       // Only correct the native multi-item diff when the recommendation
       // projection is active and invisible. Never manually move visible icons.
-      if (hidden && suggestions.length > 0) restoreOrder(actor, expected, projectedIds.length);
+      const afterDisplayed = this.source.getDisplayed();
+      const afterActors = boxOf(actor)?.get_children().flatMap((child) => {
+        const icon = iconOf(child);
+        return icon === null ? [] : [Dash.Dash.getAppFromSource(icon)?.get_id() ?? ""];
+      }).filter((id) => id.length > 0) ?? [];
+      lastDisplayedMembership = [...afterDisplayed].toSorted().join("\0");
+      lastFavoriteOrder = realIds.join("\0");
+      if (shouldRedisplay && recommendationProjectionActive && hidden &&
+          [...afterDisplayed].toSorted().join("\0") === nativeMembership) {
+        const runningSuffix = nativeInvalidation
+          ? afterActors.filter((id) => afterDisplayed.has(id) && !projectedSet.has(id))
+          : stableRunning;
+        const expectedOrder = [...projectedIds, ...runningSuffix,
+          ...[...afterDisplayed].filter((id) => !projectedSet.has(id) && !runningSuffix.includes(id))];
+        restoreOrder(actor, expectedOrder, projectedIds.length);
+      }
       // Running apps may remain in their committed native slots until the
       // hidden ranking pass, but they are not recommendation-owned icons.
       // Redisplay may have changed native running membership after `displayed`
@@ -565,21 +603,22 @@ export class NativeDashController<App extends Application> {
       recommendationIds = new Set(suggestions.filter((app) =>
         !nativeDisplayed.has(app.get_id()) && !Object.hasOwn(nativeFavorites, app.get_id()))
         .map((app) => app.get_id()));
+      previousSuggestionIds = new Set(suggestions.map((app) => app.get_id()));
       markers.sync(actor, recommendationIds);
     };
 
-    const reconcile = (applyPendingRanking: boolean, shownPass = false): void => {
+    const reconcile = (applyPendingRanking: boolean, shownPass = false, nativeInvalidation = false): void => {
       try {
-        redisplay(applyPendingRanking, shownPass);
+        redisplay(applyPendingRanking, shownPass, nativeInvalidation);
       } catch (error) {
         logError(error, "Dash Suggestions redisplay failed");
         this.disable();
       }
     };
 
-    const schedule = (ranking = false): void => {
+    const schedule = (native = false, ranking = false): void => {
       if (!active || destroyed) return;
-      pendingNativeRedisplay = true;
+      pendingNativeRedisplay ||= native;
       pendingRanking ||= ranking;
       if (idle !== 0) return;
       idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
@@ -594,11 +633,12 @@ export class NativeDashController<App extends Application> {
         pendingNativeRedisplay = false;
         pendingRanking = false;
         committing = true;
-        if (applyNative || applyRanking) reconcile(applyRanking);
+        if (applyNative || applyRanking) reconcile(applyRanking, false, applyNative);
         committing = false;
         return GLib.SOURCE_REMOVE;
       });
     };
+    const queueRedisplay = (): void => schedule(true);
 
     const wrappedRedisplay = (): void => {
       // Shell may redisplay while overview.js is entering or exiting. Keep its
@@ -606,13 +646,14 @@ export class NativeDashController<App extends Application> {
       // callbacks reconcile the projection after the transition settles.
       if (Main.overview.animationInProgress ||
           (overviewGroup.visible && !Main.overview.visible)) {
+        pendingNativeRedisplay = true;
         originalRedisplay.call(dash);
         return;
       }
-      if (!committing && interactionActive()) { schedule(); return; }
+      if (!committing && interactionActive()) { schedule(true); return; }
       const trulyHidden = !Main.overview.visible && !Main.overview.animationInProgress && !overviewGroup.visible;
       committing = true;
-      try { reconcile(trulyHidden); } finally { committing = false; }
+      try { reconcile(trulyHidden, false, true); } finally { committing = false; }
     };
 
     const interactionChanged = (): void => { if (active && !destroyed && !interactionActive()) schedule(); };
@@ -671,8 +712,11 @@ export class NativeDashController<App extends Application> {
     const onNativeBoxMutation = (): void => {
       if (!active || destroyed || Main.overview.dash !== actor) return;
       watchHover();
-      if (redisplaying || dragging || !Main.overview.visible || recommendationIds.size === 0) return;
-      schedule(true);
+      if (redisplaying || dragging || !Main.overview.visible) return;
+      // The observed actor mutation may be one of our own deferred removals.
+      // Reconcile the live actor projection and native membership instead of
+      // treating every child notification as a foreign native invalidation.
+      schedule(false, true);
     };
 
     // GNOME can emit hidden and immediately begin a queued reopening in
@@ -683,7 +727,7 @@ export class NativeDashController<App extends Application> {
         shownIdle = 0;
       }
       reconciledThisOpening = false;
-      schedule(true);
+      schedule(false, true);
     };
 
     const onShown = (): void => {
@@ -693,14 +737,17 @@ export class NativeDashController<App extends Application> {
       if (!shouldRank) return;
       // Preserve any native queue request received just before `shown`.
       // Its idle may have deferred during the transition and must be re-armed.
-      if (pendingNativeRedisplay || pendingRanking) schedule(pendingRanking);
+      if (pendingNativeRedisplay || pendingRanking) schedule(pendingNativeRedisplay, pendingRanking);
       if (shownIdle !== 0) GLib.Source.remove(shownIdle);
       shownIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
         shownIdle = 0;
         if (!active || destroyed || !Main.overview.visible || Main.overview.animationInProgress ||
             interactionActive()) return GLib.SOURCE_REMOVE;
+        const applyNative = pendingNativeRedisplay;
+        pendingNativeRedisplay = false;
+        pendingRanking = false;
         committing = true;
-        try { reconcile(true, true); } finally { committing = false; }
+        try { reconcile(true, true, applyNative); } finally { committing = false; }
         return GLib.SOURCE_REMOVE;
       });
     };
@@ -714,11 +761,11 @@ export class NativeDashController<App extends Application> {
     const refresh = (): void => {
       if (!active || destroyed) return;
       if (!Main.overview.visible && !Main.overview.animationInProgress) {
-        schedule(true);
+        schedule(false, true);
       } else if (committed.length > 0 &&
           (this.source.getRequestedCount() === 0 ||
            this.source.filterAllowed(committed).length !== committed.length)) {
-        schedule(true);
+        schedule(false, true);
       }
     };
     const visualRefresh = (): void => markers.update();
@@ -726,7 +773,7 @@ export class NativeDashController<App extends Application> {
     const dragBegin = (): void => { dragging = true; };
     const dragEnd = (): void => {
       dragging = false;
-      schedule();
+      schedule(true);
     };
 
     this.cleanup = () => {
@@ -763,7 +810,7 @@ export class NativeDashController<App extends Application> {
       if (!destroyed) {
         cleanupStep(() => markers.clear());
         if (destroySignal !== 0) cleanupStep(() => actor.disconnect(destroySignal));
-        const ownsQueue = dash[QUEUE_REDISPLAY] === schedule;
+        const ownsQueue = dash[QUEUE_REDISPLAY] === queueRedisplay;
         const ownsRedisplay = dash[REDISPLAY] === wrappedRedisplay;
         let queueRestored = !ownsQueue;
         let redisplayRestored = !ownsRedisplay;
@@ -789,7 +836,7 @@ export class NativeDashController<App extends Application> {
       }
     };
     try {
-      dash[QUEUE_REDISPLAY] = schedule;
+      dash[QUEUE_REDISPLAY] = queueRedisplay;
       dash[REDISPLAY] = wrappedRedisplay;
       const box = boxOf(actor);
       if (box !== null) {
@@ -833,7 +880,7 @@ export class NativeDashController<App extends Application> {
       });
       // Enable is a ranking-relevant event even when the Overview is hidden.
       // Seed the committed projection before a later opening replays it.
-      schedule(true);
+      schedule(false, true);
     } catch (error) {
       this.disable();
       throw error;
