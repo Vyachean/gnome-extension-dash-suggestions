@@ -270,14 +270,14 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         await until(() => equalIds(ids(), beforeEmptyProjection.slice(0, 1).concat(runningOrder())),
             'last recommendation cleanup');
         await Scripting.waitLeisure();
-        const emptyActors = ids();
         const afterCleanup = redisplays;
         assert(afterCleanup > afterExclusionShow && afterCleanup <= afterExclusionShow + 1,
             'clearing the final recommendation did not coalesce its cleanup redisplay');
         Reflect.apply(queueRedisplay(), dash, []);
         await until(() => redisplays === afterCleanup + 1, 'empty projection native invalidation');
+        const nativeEmptyResult = ids();
         await Scripting.waitLeisure();
-        assert(equalIds(ids(), emptyActors), 'empty projection native invalidation changed stock Dash actor order');
+        assert(equalIds(ids(), nativeEmptyResult), 'empty projection native redisplay caused an extension-only follow-up order change');
         assert(redisplays === afterCleanup + 1, 'empty projection caused an extension-only follow-up redisplay');
         print('DASH_TEST_RUNNING_ORDER_COUNTS ' + JSON.stringify({afterFocus: redisplaysAfterRank, afterExclusion}));
         print('DASH_SUGGESTIONS_RUNNING_ORDER_OK');

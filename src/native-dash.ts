@@ -472,6 +472,7 @@ export class NativeDashController<App extends Application> {
     let initialized = false;
     let reconciledThisOpening = false;
     let recommendationIds = new Set<string>();
+    let previousSuggestionIds = new Set<string>();
     let lastDisplayedMembership: string | null = null;
     let lastFavoriteOrder: string | null = null;
     const ownsRecommendation = (id: string): boolean => recommendationIds.has(id) &&
@@ -550,7 +551,9 @@ export class NativeDashController<App extends Application> {
       }).filter((id) => id.length > 0) ?? [];
       const projectionChanged = projectedIds.some((id, index) => beforeActors[index] !== id) ||
         beforeActors.slice(0, projectedIds.length).length !== projectedIds.length ||
-        beforeActors.some((id, index) => recommendationIds.has(id) && projectedIds[index] !== id);
+        beforeActors.some((id, index) => (recommendationIds.has(id) || previousSuggestionIds.has(id)) &&
+          projectedIds[index] !== id) ||
+        [...previousSuggestionIds].some((id) => !suggestions.some((app) => app.get_id() === id));
       const stableRunning = beforeActors.filter((id) => displayed.has(id) && !realSet.has(id) && !projectedSet.has(id));
       const nativeMembership = [...displayed].toSorted().join("\0");
       const membershipChanged = lastDisplayedMembership !== null && lastDisplayedMembership !== nativeMembership;
@@ -559,7 +562,7 @@ export class NativeDashController<App extends Application> {
       // Native Dash owns ordinary native ordering. Only let our computed
       // projection drive a redisplay while recommendations are present or
       // while this pass is clearing the last recommendation.
-      const recommendationProjectionActive = suggestions.length > 0 || recommendationIds.size > 0;
+      const recommendationProjectionActive = suggestions.length > 0 || previousSuggestionIds.size > 0;
       const shouldRedisplay = nativeInvalidation || membershipChanged || favoriteOrderChanged ||
         (recommendationProjectionActive && projectionChanged);
       if (shouldRedisplay) {
@@ -600,6 +603,7 @@ export class NativeDashController<App extends Application> {
       recommendationIds = new Set(suggestions.filter((app) =>
         !nativeDisplayed.has(app.get_id()) && !Object.hasOwn(nativeFavorites, app.get_id()))
         .map((app) => app.get_id()));
+      previousSuggestionIds = new Set(suggestions.map((app) => app.get_id()));
       markers.sync(actor, recommendationIds);
     };
 
