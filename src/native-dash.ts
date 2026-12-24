@@ -414,7 +414,6 @@ function availableCount(actor: InstanceType<typeof Dash.Dash>, displayed: number
 export interface DashSource<App extends Application> {
   readonly favorites: FavoriteReaders<App>;
   readonly getDisplayed: () => ReadonlySet<string>;
-  readonly getNativeRunningOrder: () => readonly string[];
   readonly getRequestedCount: () => number;
   readonly filterAllowed: (apps: readonly App[]) => readonly App[];
   readonly select: (count: number, displayed: ReadonlySet<string>, previousIds: readonly string[]) => readonly App[];
@@ -571,12 +570,16 @@ export class NativeDashController<App extends Application> {
       // Only correct the native multi-item diff when the recommendation
       // projection is active and invisible. Never manually move visible icons.
       const afterDisplayed = this.source.getDisplayed();
+      const afterActors = boxOf(actor)?.get_children().flatMap((child) => {
+        const icon = iconOf(child);
+        return icon === null ? [] : [Dash.Dash.getAppFromSource(icon)?.get_id() ?? ""];
+      }).filter((id) => id.length > 0) ?? [];
       lastDisplayedMembership = [...afterDisplayed].toSorted().join("\0");
       lastFavoriteOrder = realIds.join("\0");
       if (shouldRedisplay && hidden &&
           [...afterDisplayed].toSorted().join("\0") === nativeMembership) {
         const runningSuffix = nativeInvalidation
-          ? this.source.getNativeRunningOrder().filter((id) => afterDisplayed.has(id) && !projectedSet.has(id))
+          ? afterActors.filter((id) => afterDisplayed.has(id) && !projectedSet.has(id))
           : stableRunning;
         const expectedOrder = [...projectedIds, ...runningSuffix,
           ...[...afterDisplayed].filter((id) => !projectedSet.has(id) && !runningSuffix.includes(id))];

@@ -103,6 +103,13 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         Main.overview.hide();
         await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'disabled baseline overview hidden');
         const disabledLeastRecent = required(disabledMru[disabledMru.length - 1], 'missing disabled least-recently-used app');
+        const stockQueue = queueRedisplay();
+        tracedQueue = function(this: object, ...args: unknown[]) {
+            record('stock queue request');
+            Reflect.apply(stockQueue, this, args);
+        };
+        trace.length = 0;
+        Reflect.set(dash, '_queueRedisplay', tracedQueue);
         await activateRunningWindow(disabledLeastRecent, 'disabled baseline');
         await until(() => nativeOrder()[0] === disabledLeastRecent, 'disabled baseline MRU changed');
         assert(nativeOrder()[0] !== disabledMru[0], 'stock Shell MRU did not reverse after focusing the other running window');
@@ -117,6 +124,9 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         Main.overview.hide();
         await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'disabled MRU overview hidden');
         const disabledHiddenActors = runningOrder();
+        print('DASH_TEST_RUNNING_ORDER_STOCK_QUEUE ' + JSON.stringify({trace}));
+        if (queueRedisplay() === tracedQueue) Reflect.set(dash, '_queueRedisplay', stockQueue);
+        tracedQueue = null;
         print('DASH_TEST_RUNNING_ORDER_DISABLED_BASELINE ' + JSON.stringify({
             actors: disabledActors, mru: disabledMru, focused: disabledLeastRecent,
             actualFocusedWindow: global.display.focus_window?.get_id() ?? null,
@@ -131,7 +141,7 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         // restores its own method.
         queueToRestore = queueRedisplay();
         tracedQueue = function(this: object, ...args: unknown[]) {
-            record('controller queue request');
+            record('enabled queue request');
             Reflect.apply(required(queueToRestore, 'missing enabled queue'), this, args);
         };
         Main.overview.show();
@@ -169,19 +179,45 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         trace.length = 0;
         Reflect.set(dash, '_queueRedisplay', tracedQueue);
         const enabledLeastRecent = required(enabledMru[enabledMru.length - 1], 'missing enabled least-recently-used app');
-        const beforeDwell = usageReads();
-        await activateRunningWindow(enabledLeastRecent, 'enabled focus regression');
-        await until(() => nativeOrder()[0] === enabledLeastRecent && enabledMru[0] !== enabledLeastRecent,
-            'Shell running-app MRU changed to selected least-recently-used app');
-        await until(() => usageReads() > beforeDwell, 'already-running focus qualified and rank refreshed');
-        await until(() => JSON.stringify(runningOrder()) === JSON.stringify(baseline), 'running order stable after MRU refresh');
-        await Scripting.waitLeisure();
-        await Scripting.sleep(300);
-        assert(equalIds(ids(), unchangedRecommendations), 'focus refresh changed recommendation projection');
+        const runFocusTrial = async (target: string, label: string) => {
+            const beforeDwell = usageReads();
+            const beforeRedisplays = redisplays;
+            const beforeTrace = trace.length;
+            await activateRunningWindow(target, label);
+            await until(() => nativeOrder()[0] === target, label + ' Shell MRU changed');
+            await until(() => usageReads() > beforeDwell, label + ' qualified focus dwell');
+            await until(() => JSON.stringify(runningOrder()) === JSON.stringify(baseline), label + ' native actors settled');
+            await Scripting.waitLeisure();
+            await Scripting.sleep(300);
+            assert(equalIds(ids(), unchangedRecommendations), label + ' changed recommendation projection');
+            const newTrace = trace.slice(beforeTrace);
+            const nativeQueues = newTrace.filter(item => item.kind === 'enabled queue request' &&
+                /dash\.js:383\b/.test(item.caller));
+            const delta = redisplays - beforeRedisplays;
+            if (nativeQueues.length > 0) {
+                print('DASH_TEST_RUNNING_ORDER_CONTAMINATED ' + JSON.stringify({label,
+                    nativeQueues: nativeQueues.length, originalRedisplays: delta, trace: newTrace}));
+                assert(delta === nativeQueues.length,
+                    label + ' original redisplay count was not attributable exactly to installed-changed queue');
+                return {contaminated: true, count: redisplays};
+            }
+            assert(delta === 0, label + ' caused an extra redisplay without a native installed-changed queue');
+            print('DASH_TEST_RUNNING_ORDER_CLEAN_TRIAL ' + JSON.stringify({label, redisplays: delta, trace: newTrace}));
+            return {contaminated: false, count: redisplays};
+        };
+        const firstTrial = await runFocusTrial(enabledLeastRecent, 'enabled focus regression');
+        let cleanTrial = !firstTrial.contaminated;
+        if (firstTrial.contaminated) {
+            await Scripting.waitLeisure();
+            await Scripting.sleep(1200);
+            await until(() => JSON.stringify(runningOrder()) === JSON.stringify(baseline), 'settled before bounded second focus trial');
+            const secondTarget = enabledLeastRecent === firstId ? secondId : firstId;
+            const secondTrial = await runFocusTrial(secondTarget, 'bounded second enabled focus regression');
+            cleanTrial = !secondTrial.contaminated;
+        }
+        assert(cleanTrial, 'no uncontaminated actual focus/dwell trial had zero extra redisplays');
         const redisplaysAfterRank = redisplays;
-        print('DASH_TEST_RUNNING_ORDER_TRACE ' + JSON.stringify({redisplays: redisplaysAfterRank, trace}));
         if (queueRedisplay() === tracedQueue) Reflect.set(dash, '_queueRedisplay', queueToRestore);
-        assert(redisplaysAfterRank === 0, 'unchanged projection caused native redisplay after MRU refresh');
         Main.overview.hide();
         await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'enabled running-order overview hidden');
         await Scripting.waitLeisure();

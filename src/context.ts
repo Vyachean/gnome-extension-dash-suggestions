@@ -132,7 +132,6 @@ export function createShellSource(settings: Gio.Settings, markerAssetUri = "", d
       ...Object.keys(favorites.getFavoriteMap()),
       ...appSystem.get_running().map((app) => app.get_id()),
     ]),
-    getNativeRunningOrder: () => appSystem.get_running().map((app) => app.get_id()),
     getRequestedCount: () => privacy.get_boolean("remember-app-usage")
       ? settings.get_uint("recommendation-count") : 0,
     filterAllowed: (apps) => {

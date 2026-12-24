@@ -99,7 +99,6 @@ async function checkNativeControllerTeardown(): Promise<void> {
     const source = {
         favorites: nativeFavorites(),
         getDisplayed: () => new Set<string>(),
-        getNativeRunningOrder: () => [],
         getRequestedCount: () => 0,
         filterAllowed: (apps: readonly Shell.App[]) => apps,
         select: () => [],
