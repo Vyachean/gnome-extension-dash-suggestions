@@ -739,29 +739,37 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         }
         await until(() => system.get_running().some(app => app.get_id() === firstId) &&
             system.get_running().some(app => app.get_id() === secondId), 'both regression apps running');
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'disabled baseline overview shown');
         await until(() => runningOrder().length === 2, 'both regression actors displayed');
         await Scripting.waitLeisure();
         const disabledActors = runningOrder();
         const disabledMru = nativeOrder();
         assert(disabledActors.length === 2 && new Set(disabledActors).size === 2 &&
             disabledMru.length === 2 && new Set(disabledMru).size === 2, 'invalid disabled running order baseline');
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'disabled baseline overview hidden');
         const disabledLeastRecent = required(disabledMru[disabledMru.length - 1], 'missing disabled least-recently-used app');
         const disabledTarget = required(system.lookup_app(disabledLeastRecent), 'missing disabled running app');
         disabledTarget.activate();
         await until(() => tracker.focus_app?.get_id() === disabledLeastRecent, 'disabled baseline already-running app focused');
         await until(() => nativeOrder()[0] === disabledLeastRecent, 'disabled baseline MRU changed');
         Main.overview.show();
-        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'disabled baseline overview shown');
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'disabled MRU overview shown');
+        await until(() => runningOrder().length === 2, 'disabled MRU actors settled');
+        await Scripting.waitLeisure();
         const disabledShownActors = runningOrder();
         Main.overview.hide();
-        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'disabled baseline overview hidden');
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'disabled MRU overview hidden');
         const disabledHiddenActors = runningOrder();
         print('DASH_TEST_RUNNING_ORDER_DISABLED_BASELINE ' + JSON.stringify({
             actors: disabledActors, mru: disabledMru, focused: disabledLeastRecent,
-            shownActors: disabledShownActors, hiddenActors: disabledHiddenActors, redisplays,
+            shownActors: disabledShownActors, hiddenActors: disabledHiddenActors,
         }));
 
         await toggle(true);
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'enabled running-order overview shown');
         await until(() => runningOrder().length === 2, 'enabled running actors settled');
         await Scripting.waitLeisure();
         await Scripting.sleep(1200);
@@ -778,6 +786,8 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
             enabledMru.length === 2 && new Set(enabledMru).size === 2, 'invalid enabled running order baseline');
         assert(ids().includes(id('gamma')), 'gamma was not actually recommended before exclusion');
         const unchangedRecommendations = ids();
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'enabled baseline hidden before focus regression');
         // Count only the controlled acceptance window, after both native actors
         // and any qualified usage update from the launch/focus dwell have settled.
         redisplays = 0;
@@ -795,8 +805,13 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         assert(equalIds(ids(), unchangedRecommendations), 'focus refresh changed recommendation projection');
         const redisplaysAfterRank = redisplays;
         assert(redisplaysAfterRank === 0, 'unchanged projection caused native redisplay after MRU refresh');
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'enabled running-order overview hidden');
+        await Scripting.waitLeisure();
+        await Scripting.sleep(300);
+        assert(redisplays === redisplaysAfterRank, 'unchanged projection caused native Dash redisplay on hide');
         Main.overview.show();
-        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'enabled running-order overview shown');
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'enabled running-order overview restored');
         await Scripting.waitLeisure();
         await Scripting.sleep(300);
         assert(redisplays === redisplaysAfterRank, 'unchanged projection caused native Dash redisplay on show');
