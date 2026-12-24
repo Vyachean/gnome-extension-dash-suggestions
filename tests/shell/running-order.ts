@@ -37,7 +37,8 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
     const queueDescriptor = Object.getOwnPropertyDescriptor(dash, '_queueRedisplay');
     let redisplays = 0;
     const originalRedisplay = method(dash, '_redisplay');
-    const originalQueue = queueRedisplay();
+    let tracedQueue: (() => void) | null = null;
+    let queueToRestore: (() => void) | null = null;
     const trace: Array<{kind: string; caller: string; dash: string[]; running: string[]; favorites: string[]}> = [];
     const record = (kind: string) => {
         trace.push({kind, caller: new Error().stack ?? '', dash: ids(),
@@ -76,10 +77,6 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
     };
     try {
         settings.set_boolean('learn-usage', true);
-        Reflect.set(dash, '_queueRedisplay', function(this: object, ...args: unknown[]) {
-            record('native queue request');
-            Reflect.apply(originalQueue, this, args);
-        });
         Reflect.set(dash, '_redisplay', function(this: object, ...args: unknown[]) {
             redisplays++;
             record('original redisplay');
@@ -128,6 +125,15 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         }));
 
         await toggle(true);
+        // Enabling replaces the native queue with the controller's owned
+        // wrapper. Trace that live wrapper only during the controlled focus
+        // window, then restore it before disable so teardown still sees and
+        // restores its own method.
+        queueToRestore = queueRedisplay();
+        tracedQueue = function(this: object, ...args: unknown[]) {
+            record('controller queue request');
+            Reflect.apply(required(queueToRestore, 'missing enabled queue'), this, args);
+        };
         Main.overview.show();
         await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'enabled running-order overview shown');
         await until(() => runningOrder().length === 2, 'enabled running actors settled');
@@ -160,6 +166,8 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         // Count only the controlled acceptance window, after both native actors
         // and any qualified usage update from the launch/focus dwell have settled.
         redisplays = 0;
+        trace.length = 0;
+        Reflect.set(dash, '_queueRedisplay', tracedQueue);
         const enabledLeastRecent = required(enabledMru[enabledMru.length - 1], 'missing enabled least-recently-used app');
         const beforeDwell = usageReads();
         await activateRunningWindow(enabledLeastRecent, 'enabled focus regression');
@@ -171,7 +179,8 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         await Scripting.sleep(300);
         assert(equalIds(ids(), unchangedRecommendations), 'focus refresh changed recommendation projection');
         const redisplaysAfterRank = redisplays;
-        if (redisplaysAfterRank !== 0) print('DASH_TEST_RUNNING_ORDER_TRACE ' + JSON.stringify(trace));
+        print('DASH_TEST_RUNNING_ORDER_TRACE ' + JSON.stringify({redisplays: redisplaysAfterRank, trace}));
+        if (queueRedisplay() === tracedQueue) Reflect.set(dash, '_queueRedisplay', queueToRestore);
         assert(redisplaysAfterRank === 0, 'unchanged projection caused native redisplay after MRU refresh');
         Main.overview.hide();
         await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'enabled running-order overview hidden');
@@ -217,6 +226,8 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         print('DASH_TEST_RUNNING_ORDER_COUNTS ' + JSON.stringify({afterFocus: redisplaysAfterRank, afterExclusion}));
         print('DASH_SUGGESTIONS_RUNNING_ORDER_OK');
     } finally {
+        if (tracedQueue !== null && queueToRestore !== null && queueRedisplay() === tracedQueue)
+            Reflect.set(dash, '_queueRedisplay', queueToRestore);
         for (const process of processes) process.force_exit();
         await until(() => !system.get_running().some(app => [firstId, secondId].includes(app.get_id())), 'running-order fixtures stopped');
         settings.set_uint('recommendation-count', 3);
