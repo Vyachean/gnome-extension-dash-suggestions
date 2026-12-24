@@ -52,6 +52,21 @@ else
     # The disposable test container has no other X11 clients or displays.
     rm -f /tmp/.X*-lock /tmp/.X11-unix/X*
   }
+  printf '%s\n' 'DASH_TEST_STAGE running-order-regression'
+  running_order_log="$(mktemp)"
+  if ! run_shell_stage running-order 60s dbus-run-session -- gnome-shell-test-tool --headless --disable-animations --extension "$archive" /opt/dash-test/running-order.js >"$running_order_log" 2>&1; then
+    cat "$running_order_log"
+    rm -f "$running_order_log"
+    exit 1
+  fi
+  cat "$running_order_log"
+  if ! grep -Fxq 'DASH_SUGGESTIONS_RUNNING_ORDER_OK' "$running_order_log"; then
+    printf '%s\n' 'DASH_SUGGESTIONS_RUNNING_ORDER_FAIL: required success marker missing'
+    rm -f "$running_order_log"
+    exit 1
+  fi
+  rm -f "$running_order_log"
+
   smoke_log="$(mktemp)"
   if ! run_shell_stage smoke 150s dbus-run-session -- gnome-shell-test-tool --headless --disable-animations --extension "$archive" /opt/dash-test/smoke.js >"$smoke_log" 2>&1; then
     cat "$smoke_log"

@@ -6,7 +6,7 @@ set -euo pipefail
 # Keep them outside the reusable system image. Install only inside this
 # disposable container, never modify the checkout or mounted artifact.
 install -d -m 0755 /opt/dash-test
-install -m 0644 /test-build/{prefs-smoke,geometry,performance,native-fixture,smoke,learning-window,capture,prefs-capture}.js /opt/dash-test/
+install -m 0644 /test-build/{prefs-smoke,geometry,performance,native-fixture,smoke,running-order,learning-window,capture,prefs-capture}.js /opt/dash-test/
 install -m 0755 /test-source/{small-monitor,run}.sh /opt/dash-test/
 mkdir -p /usr/share/applications
 if [[ "${DASH_SCREENSHOT_CAPTURE:-0}" == 1 ]]; then
