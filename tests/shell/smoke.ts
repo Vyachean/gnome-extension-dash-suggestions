@@ -99,6 +99,7 @@ async function checkNativeControllerTeardown(): Promise<void> {
     const source = {
         favorites: nativeFavorites(),
         getDisplayed: () => new Set<string>(),
+        getNativeRunningOrder: () => [],
         getRequestedCount: () => 0,
         filterAllowed: (apps: readonly Shell.App[]) => apps,
         select: () => [],
@@ -687,15 +688,28 @@ async function checkLearningToDash(settings: Gio.Settings, usageReads: () => num
         const firstProcess = await qualify(first, firstId);
         const secondProcess = await qualify(second, secondId);
         assert(!file.query_exists(null), 'learning saved before coalescing interval');
-        firstProcess.force_exit();
-        secondProcess.force_exit();
-        await until(() => !system.get_running().some(app => [firstId, secondId].includes(app.get_id())), 'learning fixtures stopped');
-        await until(() => ids().includes(firstId) && ids().includes(secondId), 'learned applications recommended while hidden');
+        const ordinaryRunningOrder = (): string[] => iconEntries()
+            .map(entry => entry.id)
+            .filter(appId => appId === firstId || appId === secondId);
+        await until(() => ordinaryRunningOrder().length === 2, 'both ordinary running actors displayed');
+        const settledRunningOrder = ordinaryRunningOrder();
+        assert(new Set(settledRunningOrder).size === 2, 'duplicate ordinary running actor');
+        assert(equalIds(ordinaryRunningOrder(), settledRunningOrder),
+            'ranking dwell reordered ordinary running actors');
         Main.overview.show();
         await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'learning first reopen');
         assert(ids().includes(firstId) && ids().includes(secondId), 'first reopen missed learned apps');
+        assert(equalIds(ordinaryRunningOrder(), settledRunningOrder),
+            'Overview cycle reordered ordinary running actors');
         settings.set_boolean('learn-usage', false);
+        await until(() => equalIds(ordinaryRunningOrder(), settledRunningOrder),
+            'recommendation change preserves running actor order');
         await nextOverview(() => equalIds(ids(), expected), 'learning opt-out restores cold start');
+        assert(equalIds(ordinaryRunningOrder(), settledRunningOrder),
+            'recommendation change reordered ordinary running actors');
+        firstProcess.force_exit();
+        secondProcess.force_exit();
+        await until(() => !system.get_running().some(app => [firstId, secondId].includes(app.get_id())), 'learning fixtures stopped');
         await until(() => !file.query_exists(null), 'learning history removed');
         print('DASH_SUGGESTIONS_LEARNING_OK');
     } finally {
