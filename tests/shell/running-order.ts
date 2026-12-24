@@ -259,6 +259,26 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         await Scripting.waitLeisure();
         await Scripting.sleep(300);
         assert(redisplays === afterExclusionShow, 'unchanged recommendation projection caused extra native Dash redisplay');
+
+        // Removing the final recommendation needs one cleanup pass. Once the
+        // projection is empty, a genuine native invalidation must preserve
+        // the stock Dash actor sequence without extension-only repair.
+        const beforeEmptyProjection = ids();
+        settings.set_uint('recommendation-count', 0);
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'empty projection hidden');
+        await until(() => equalIds(ids(), beforeEmptyProjection.slice(0, 1).concat(runningOrder())),
+            'last recommendation cleanup');
+        await Scripting.waitLeisure();
+        const emptyActors = ids();
+        const afterCleanup = redisplays;
+        assert(afterCleanup > afterExclusionShow && afterCleanup <= afterExclusionShow + 1,
+            'clearing the final recommendation did not coalesce its cleanup redisplay');
+        Reflect.apply(queueRedisplay(), dash, []);
+        await until(() => redisplays === afterCleanup + 1, 'empty projection native invalidation');
+        await Scripting.waitLeisure();
+        assert(equalIds(ids(), emptyActors), 'empty projection native invalidation changed stock Dash actor order');
+        assert(redisplays === afterCleanup + 1, 'empty projection caused an extension-only follow-up redisplay');
         print('DASH_TEST_RUNNING_ORDER_COUNTS ' + JSON.stringify({afterFocus: redisplaysAfterRank, afterExclusion}));
         print('DASH_SUGGESTIONS_RUNNING_ORDER_OK');
     } finally {

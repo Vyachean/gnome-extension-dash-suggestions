@@ -556,7 +556,12 @@ export class NativeDashController<App extends Application> {
       const membershipChanged = lastDisplayedMembership !== null && lastDisplayedMembership !== nativeMembership;
       const favoriteOrder = realIds.join("\0");
       const favoriteOrderChanged = lastFavoriteOrder !== null && lastFavoriteOrder !== favoriteOrder;
-      const shouldRedisplay = nativeInvalidation || membershipChanged || favoriteOrderChanged || projectionChanged;
+      // Native Dash owns ordinary native ordering. Only let our computed
+      // projection drive a redisplay while recommendations are present or
+      // while this pass is clearing the last recommendation.
+      const recommendationProjectionActive = suggestions.length > 0 || recommendationIds.size > 0;
+      const shouldRedisplay = nativeInvalidation || membershipChanged || favoriteOrderChanged ||
+        (recommendationProjectionActive && projectionChanged);
       if (shouldRedisplay) {
         redisplaying = true;
         try {
@@ -576,7 +581,7 @@ export class NativeDashController<App extends Application> {
       }).filter((id) => id.length > 0) ?? [];
       lastDisplayedMembership = [...afterDisplayed].toSorted().join("\0");
       lastFavoriteOrder = realIds.join("\0");
-      if (shouldRedisplay && hidden &&
+      if (shouldRedisplay && recommendationProjectionActive && hidden &&
           [...afterDisplayed].toSorted().join("\0") === nativeMembership) {
         const runningSuffix = nativeInvalidation
           ? afterActors.filter((id) => afterDisplayed.has(id) && !projectedSet.has(id))
