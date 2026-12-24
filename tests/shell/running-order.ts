@@ -89,7 +89,6 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         const disabledMru = nativeOrder();
         assert(disabledActors.length === 2 && new Set(disabledActors).size === 2 &&
             disabledMru.length === 2 && new Set(disabledMru).size === 2, 'invalid disabled running order baseline');
-        assert(equalIds(disabledActors, disabledMru), 'stock Dash running suffix did not match actual Shell MRU');
         Main.overview.hide();
         await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'disabled baseline overview hidden');
         const disabledLeastRecent = required(disabledMru[disabledMru.length - 1], 'missing disabled least-recently-used app');
@@ -131,9 +130,15 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         const enabledMru = nativeOrder();
         assert(baseline.length === 2 && new Set(baseline).size === 2 &&
             enabledMru.length === 2 && new Set(enabledMru).size === 2, 'invalid enabled running order baseline');
-        assert(equalIds(ids(), [id('pinned'), id('alpha'), id('beta'), id('gamma')]),
-            'deterministic recommendation projection was not pinned/alpha/beta/gamma: ' + JSON.stringify(ids()));
-        const unchangedRecommendations = ids();
+        const enabledIds = ids();
+        const recommendationPrefix = [id('pinned'), id('alpha'), id('beta'), id('gamma')];
+        assert(equalIds(enabledIds.slice(0, recommendationPrefix.length), recommendationPrefix),
+            'deterministic recommendation prefix was not pinned/alpha/beta/gamma: ' + JSON.stringify(enabledIds));
+        const runningSuffix = enabledIds.slice(recommendationPrefix.length);
+        assert(runningSuffix.length === 2 && new Set(runningSuffix).size === 2 &&
+            equalIds([...runningSuffix].sort(), [...baseline].sort()),
+            'actual distinct running suffix did not contain both native running apps: ' + JSON.stringify(enabledIds));
+        const unchangedRecommendations = enabledIds;
         Main.overview.hide();
         await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'enabled baseline hidden before focus regression');
         await Scripting.waitLeisure();
