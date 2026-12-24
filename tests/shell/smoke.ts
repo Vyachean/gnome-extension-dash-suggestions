@@ -723,6 +723,31 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         .filter(appId => appId === firstId || appId === secondId);
     const nativeOrder = () => system.get_running().map(app => app.get_id())
         .filter(appId => appId === firstId || appId === secondId);
+    const activateRunningWindow = async (appId: string, description: string) => {
+        const app = required(system.lookup_app(appId), 'missing running app ' + appId);
+        const workspace = global.workspace_manager.get_active_workspace();
+        const windows = app.get_windows().filter(window => {
+            const actor = window.get_compositor_private<{mapped?: boolean}>();
+            return actor?.mapped === true && window.showing_on_its_workspace() &&
+                (window.get_workspace() === workspace || window.is_on_all_workspaces());
+        });
+        assert(windows.length === 1, description + ': expected one mapped fixture window for ' + appId +
+            ', found ' + windows.length);
+        const window = required(windows[0], 'missing fixture Meta.Window');
+        const identity = () => JSON.stringify({
+            appId, window: window.get_id(), title: window.get_title(),
+            mapped: window.get_compositor_private<{mapped?: boolean}>()?.mapped === true,
+            workspace: window.get_workspace().index(), focusedWindow: global.display.focus_window?.get_id() ?? null,
+            focusedApp: tracker.focus_app?.get_id() ?? null, nativeOrder: nativeOrder(),
+        });
+        Main.activateWindow(window, global.get_current_time());
+        try {
+            await until(() => global.display.focus_window === window && tracker.focus_app?.get_id() === appId,
+                description + ' actual window and app focused');
+        } catch (error) {
+            throw new Error(String(error) + '; activation state: ' + identity(), {cause: error});
+        }
+    };
     try {
         settings.set_boolean('learn-usage', true);
         Reflect.set(dash, '_redisplay', function(this: object, ...args: unknown[]) {
@@ -750,9 +775,7 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         Main.overview.hide();
         await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'disabled baseline overview hidden');
         const disabledLeastRecent = required(disabledMru[disabledMru.length - 1], 'missing disabled least-recently-used app');
-        const disabledTarget = required(system.lookup_app(disabledLeastRecent), 'missing disabled running app');
-        disabledTarget.activate();
-        await until(() => tracker.focus_app?.get_id() === disabledLeastRecent, 'disabled baseline already-running app focused');
+        await activateRunningWindow(disabledLeastRecent, 'disabled baseline');
         await until(() => nativeOrder()[0] === disabledLeastRecent, 'disabled baseline MRU changed');
         Main.overview.show();
         await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'disabled MRU overview shown');
@@ -788,14 +811,14 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         const unchangedRecommendations = ids();
         Main.overview.hide();
         await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'enabled baseline hidden before focus regression');
+        await Scripting.waitLeisure();
+        await Scripting.sleep(300);
         // Count only the controlled acceptance window, after both native actors
         // and any qualified usage update from the launch/focus dwell have settled.
         redisplays = 0;
         const enabledLeastRecent = required(enabledMru[enabledMru.length - 1], 'missing enabled least-recently-used app');
-        const target = required(system.lookup_app(enabledLeastRecent), 'missing enabled running app');
         const beforeDwell = usageReads();
-        target.activate();
-        await until(() => tracker.focus_app?.get_id() === enabledLeastRecent, 'enabled already-running app focused');
+        await activateRunningWindow(enabledLeastRecent, 'enabled focus regression');
         await until(() => nativeOrder()[0] === enabledLeastRecent && enabledMru[0] !== enabledLeastRecent,
             'Shell running-app MRU changed to selected least-recently-used app');
         await until(() => usageReads() > beforeDwell, 'already-running focus qualified and rank refreshed');
