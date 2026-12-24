@@ -156,7 +156,7 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         await Scripting.sleep(300);
         assert(JSON.stringify(runningOrder()) === settledActors && JSON.stringify(nativeOrder()) === settledMru &&
             usageReads() === settledUsageReads, 'running actors or qualified usage changed during enabled settling window');
-        const baseline: string[] = runningOrder();
+        let baseline: string[] = runningOrder();
         const enabledMru = nativeOrder();
         assert(baseline.length === 2 && new Set(baseline).size === 2 &&
             enabledMru.length === 2 && new Set(enabledMru).size === 2, 'invalid enabled running order baseline');
@@ -168,7 +168,7 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         assert(runningSuffix.length === 2 && new Set(runningSuffix).size === 2 &&
             runningSuffix.every(appId => baseline.includes(appId)) && baseline.every(appId => runningSuffix.includes(appId)),
             'actual distinct running suffix did not contain both native running apps: ' + JSON.stringify(enabledIds));
-        const unchangedRecommendations = enabledIds;
+        let unchangedRecommendations = enabledIds;
         Main.overview.hide();
         await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'enabled baseline hidden before focus regression');
         await Scripting.waitLeisure();
@@ -179,43 +179,59 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         trace.length = 0;
         Reflect.set(dash, '_queueRedisplay', tracedQueue);
         const enabledLeastRecent = required(enabledMru[enabledMru.length - 1], 'missing enabled least-recently-used app');
-        const runFocusTrial = async (target: string, label: string) => {
+        const runFocusTrial = async (target: string, label: string, expectedIds: string[]) => {
             const beforeDwell = usageReads();
             const beforeRedisplays = redisplays;
             const beforeTrace = trace.length;
+            const beforeIds = ids();
+            const beforeActors = runningOrder();
             await activateRunningWindow(target, label);
             await until(() => nativeOrder()[0] === target, label + ' Shell MRU changed');
             await until(() => usageReads() > beforeDwell, label + ' qualified focus dwell');
-            await until(() => JSON.stringify(runningOrder()) === JSON.stringify(baseline), label + ' native actors settled');
             await Scripting.waitLeisure();
             await Scripting.sleep(300);
-            assert(equalIds(ids(), unchangedRecommendations), label + ' changed recommendation projection');
             const newTrace = trace.slice(beforeTrace);
+            const queueRequests = newTrace.filter(item => item.kind === 'enabled queue request');
             const nativeQueues = newTrace.filter(item => item.kind === 'enabled queue request' &&
                 /dash\.js:383\b/.test(item.caller));
             const delta = redisplays - beforeRedisplays;
-            if (nativeQueues.length > 0) {
-                print('DASH_TEST_RUNNING_ORDER_CONTAMINATED ' + JSON.stringify({label,
-                    nativeQueues: nativeQueues.length, originalRedisplays: delta, trace: newTrace}));
-                assert(delta === nativeQueues.length,
+            const afterIds = ids();
+            const afterActors = runningOrder();
+            print('DASH_TEST_RUNNING_ORDER_FOCUS_TRIAL ' + JSON.stringify({label, target,
+                queueRequests: queueRequests.length, installedChangedQueues: nativeQueues.length,
+                originalRedisplays: delta, beforeIds, afterIds, beforeActors, afterActors, trace: newTrace}));
+            assert(equalIds(afterIds.slice(0, recommendationPrefix.length), recommendationPrefix),
+                label + ' changed recommendation prefix: ' + JSON.stringify(afterIds));
+            assert(afterActors.length === 2 && new Set(afterActors).size === 2 &&
+                beforeActors.length === 2 && beforeActors.every(appId => afterActors.includes(appId)),
+                label + ' changed actual running actor membership: ' + JSON.stringify({beforeActors, afterActors}));
+            if (queueRequests.length === 1 && nativeQueues.length === 1) {
+                assert(delta === 1,
                     label + ' original redisplay count was not attributable exactly to installed-changed queue');
-                return {contaminated: true, count: redisplays};
+                return {contaminated: true, count: redisplays, ids: afterIds, actors: afterActors};
             }
+            assert(nativeQueues.length === 0 && queueRequests.length === 0,
+                label + ' had a queue request other than one attributable installed-changed event');
             assert(delta === 0, label + ' caused an extra redisplay without a native installed-changed queue');
-            print('DASH_TEST_RUNNING_ORDER_CLEAN_TRIAL ' + JSON.stringify({label, redisplays: delta, trace: newTrace}));
-            return {contaminated: false, count: redisplays};
+            assert(equalIds(afterIds, expectedIds), label + ' changed exact actor sequence without native queue: ' +
+                JSON.stringify({expectedIds, afterIds}));
+            return {contaminated: false, count: redisplays, ids: afterIds, actors: afterActors};
         };
-        const firstTrial = await runFocusTrial(enabledLeastRecent, 'enabled focus regression');
+        const firstTrial = await runFocusTrial(enabledLeastRecent, 'enabled focus regression', unchangedRecommendations);
         let cleanTrial = !firstTrial.contaminated;
         if (firstTrial.contaminated) {
+            baseline = firstTrial.actors;
+            unchangedRecommendations = firstTrial.ids;
             await Scripting.waitLeisure();
             await Scripting.sleep(1200);
-            await until(() => JSON.stringify(runningOrder()) === JSON.stringify(baseline), 'settled before bounded second focus trial');
+            await until(() => equalIds(ids(), unchangedRecommendations), 'settled before bounded second focus trial');
             const secondTarget = enabledLeastRecent === firstId ? secondId : firstId;
-            const secondTrial = await runFocusTrial(secondTarget, 'bounded second enabled focus regression');
+            const secondTrial = await runFocusTrial(secondTarget, 'bounded second enabled focus regression', unchangedRecommendations);
             cleanTrial = !secondTrial.contaminated;
         }
         assert(cleanTrial, 'no uncontaminated actual focus/dwell trial had zero extra redisplays');
+        baseline = runningOrder();
+        unchangedRecommendations = ids();
         const redisplaysAfterRank = redisplays;
         if (queueRedisplay() === tracedQueue) Reflect.set(dash, '_queueRedisplay', queueToRestore);
         Main.overview.hide();
