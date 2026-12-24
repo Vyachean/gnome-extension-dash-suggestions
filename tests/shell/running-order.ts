@@ -136,7 +136,7 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
             'deterministic recommendation prefix was not pinned/alpha/beta/gamma: ' + JSON.stringify(enabledIds));
         const runningSuffix = enabledIds.slice(recommendationPrefix.length);
         assert(runningSuffix.length === 2 && new Set(runningSuffix).size === 2 &&
-            equalIds([...runningSuffix].sort(), [...baseline].sort()),
+            runningSuffix.every(appId => baseline.includes(appId)) && baseline.every(appId => runningSuffix.includes(appId)),
             'actual distinct running suffix did not contain both native running apps: ' + JSON.stringify(enabledIds));
         const unchangedRecommendations = enabledIds;
         Main.overview.hide();
