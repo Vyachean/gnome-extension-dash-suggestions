@@ -777,6 +777,7 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         assert(baseline.length === 2 && new Set(baseline).size === 2 &&
             enabledMru.length === 2 && new Set(enabledMru).size === 2, 'invalid enabled running order baseline');
         assert(ids().includes(id('gamma')), 'gamma was not actually recommended before exclusion');
+        const unchangedRecommendations = ids();
         // Count only the controlled acceptance window, after both native actors
         // and any qualified usage update from the launch/focus dwell have settled.
         redisplays = 0;
@@ -789,13 +790,20 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
             'Shell running-app MRU changed to selected least-recently-used app');
         await until(() => usageReads() > beforeDwell, 'already-running focus qualified and rank refreshed');
         await until(() => JSON.stringify(runningOrder()) === JSON.stringify(baseline), 'running order stable after MRU refresh');
+        await Scripting.waitLeisure();
+        await Scripting.sleep(300);
+        assert(equalIds(ids(), unchangedRecommendations), 'focus refresh changed recommendation projection');
         const redisplaysAfterRank = redisplays;
         assert(redisplaysAfterRank === 0, 'unchanged projection caused native redisplay after MRU refresh');
         Main.overview.show();
         await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'enabled running-order overview shown');
+        await Scripting.waitLeisure();
+        await Scripting.sleep(300);
         assert(redisplays === redisplaysAfterRank, 'unchanged projection caused native Dash redisplay on show');
         Main.overview.hide();
         await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'enabled running-order overview hidden');
+        await Scripting.waitLeisure();
+        await Scripting.sleep(300);
         assert(redisplays === redisplaysAfterRank, 'unchanged projection caused native Dash redisplay on hide');
         Main.overview.show();
         await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'running-order overview restored');
@@ -806,11 +814,24 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         await until(() => !ids().includes(id('gamma')), 'recommendation membership changed with both apps running');
         assert(!equalIds(ids(), beforeRecommendations), 'recommendation exclusion did not change membership');
         assert(JSON.stringify(runningOrder()) === JSON.stringify(baseline), 'recommendation change reordered running suffix');
-        assert(redisplays === redisplaysAfterRank, 'recommendation change caused unnecessary native Dash redisplay');
+        await Scripting.waitLeisure();
+        await Scripting.sleep(300);
+        const afterExclusion = redisplays;
+        assert(afterExclusion > redisplaysAfterRank && afterExclusion <= redisplaysAfterRank + 1,
+            'recommendation exclusion did not coalesce its necessary native Dash redisplay');
         Main.overview.show();
         await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'recommendation change shown');
         await until(() => JSON.stringify(runningOrder()) === JSON.stringify(baseline), 'running order stable after recommendation hide/show');
-        print('DASH_TEST_RUNNING_ORDER_COUNTS ' + JSON.stringify({afterFocus: redisplaysAfterRank, afterExclusion: redisplays}));
+        await Scripting.waitLeisure();
+        await Scripting.sleep(300);
+        const afterExclusionShow = redisplays;
+        assert(afterExclusionShow === afterExclusion, 'settled recommendation projection caused an extra redisplay on show');
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'unchanged recommendation overview hidden');
+        await Scripting.waitLeisure();
+        await Scripting.sleep(300);
+        assert(redisplays === afterExclusionShow, 'unchanged recommendation projection caused extra native Dash redisplay');
+        print('DASH_TEST_RUNNING_ORDER_COUNTS ' + JSON.stringify({afterFocus: redisplaysAfterRank, afterExclusion}));
         print('DASH_SUGGESTIONS_RUNNING_ORDER_OK');
     } finally {
         for (const process of processes) process.force_exit();
