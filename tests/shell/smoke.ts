@@ -721,9 +721,10 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
     const originalRedisplay = method(dash, '_redisplay');
     const runningOrder = () => iconEntries().map(entry => entry.id)
         .filter(appId => appId === firstId || appId === secondId);
+    const nativeOrder = () => system.get_running().map(app => app.get_id())
+        .filter(appId => appId === firstId || appId === secondId);
     try {
         settings.set_boolean('learn-usage', true);
-        await toggle(true);
         Reflect.set(dash, '_redisplay', function(this: object, ...args: unknown[]) {
             redisplays++;
             Reflect.apply(originalRedisplay, this, args);
@@ -740,24 +741,64 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
             system.get_running().some(app => app.get_id() === secondId), 'both regression apps running');
         await until(() => runningOrder().length === 2, 'both regression actors displayed');
         await Scripting.waitLeisure();
+        const disabledActors = runningOrder();
+        const disabledMru = nativeOrder();
+        assert(disabledActors.length === 2 && new Set(disabledActors).size === 2 &&
+            disabledMru.length === 2 && new Set(disabledMru).size === 2, 'invalid disabled running order baseline');
+        const disabledLeastRecent = required(disabledMru[disabledMru.length - 1], 'missing disabled least-recently-used app');
+        const disabledTarget = required(system.lookup_app(disabledLeastRecent), 'missing disabled running app');
+        disabledTarget.activate();
+        await until(() => tracker.focus_app?.get_id() === disabledLeastRecent, 'disabled baseline already-running app focused');
+        await until(() => nativeOrder()[0] === disabledLeastRecent, 'disabled baseline MRU changed');
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'disabled baseline overview shown');
+        const disabledShownActors = runningOrder();
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'disabled baseline overview hidden');
+        const disabledHiddenActors = runningOrder();
+        print('DASH_TEST_RUNNING_ORDER_DISABLED_BASELINE ' + JSON.stringify({
+            actors: disabledActors, mru: disabledMru, focused: disabledLeastRecent,
+            shownActors: disabledShownActors, hiddenActors: disabledHiddenActors, redisplays,
+        }));
+
+        await toggle(true);
+        await until(() => runningOrder().length === 2, 'enabled running actors settled');
+        await Scripting.waitLeisure();
+        await Scripting.sleep(1200);
+        await until(() => !Main.overview.animationInProgress, 'enabled running-order transition settled');
+        const settledActors = JSON.stringify(runningOrder());
+        const settledMru = JSON.stringify(nativeOrder());
+        const settledUsageReads = usageReads();
+        await Scripting.sleep(300);
+        assert(JSON.stringify(runningOrder()) === settledActors && JSON.stringify(nativeOrder()) === settledMru &&
+            usageReads() === settledUsageReads, 'running actors or qualified usage changed during enabled settling window');
         const baseline: string[] = runningOrder();
-        assert(baseline.length === 2 && new Set(baseline).size === 2, 'invalid actual running suffix baseline');
-        const redisplaysBeforeFocus = redisplays;
-        const nativeBefore = system.get_running().flatMap(app => baseline.includes(app.get_id()) ? [app.get_id()] : []);
-        const first = required(system.lookup_app(firstId), 'missing first running app');
+        const enabledMru = nativeOrder();
+        assert(baseline.length === 2 && new Set(baseline).size === 2 &&
+            enabledMru.length === 2 && new Set(enabledMru).size === 2, 'invalid enabled running order baseline');
+        assert(ids().includes(id('gamma')), 'gamma was not actually recommended before exclusion');
+        // Count only the controlled acceptance window, after both native actors
+        // and any qualified usage update from the launch/focus dwell have settled.
+        redisplays = 0;
+        const enabledLeastRecent = required(enabledMru[enabledMru.length - 1], 'missing enabled least-recently-used app');
+        const target = required(system.lookup_app(enabledLeastRecent), 'missing enabled running app');
         const beforeDwell = usageReads();
-        first.activate();
-        await until(() => tracker.focus_app?.get_id() === firstId, 'already-running app focused');
-        await until(() => system.get_running().map(app => app.get_id()).find(appId => baseline.includes(appId)) === firstId &&
-            nativeBefore[0] !== firstId, 'Shell running-app MRU changed to activated app');
+        target.activate();
+        await until(() => tracker.focus_app?.get_id() === enabledLeastRecent, 'enabled already-running app focused');
+        await until(() => nativeOrder()[0] === enabledLeastRecent && enabledMru[0] !== enabledLeastRecent,
+            'Shell running-app MRU changed to selected least-recently-used app');
         await until(() => usageReads() > beforeDwell, 'already-running focus qualified and rank refreshed');
         await until(() => JSON.stringify(runningOrder()) === JSON.stringify(baseline), 'running order stable after MRU refresh');
         const redisplaysAfterRank = redisplays;
-        assert(redisplaysAfterRank === redisplaysBeforeFocus, 'unchanged projection caused native redisplay after MRU refresh');
+        assert(redisplaysAfterRank === 0, 'unchanged projection caused native redisplay after MRU refresh');
         Main.overview.show();
-        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'running-order overview shown');
-        await until(() => JSON.stringify(runningOrder()) === JSON.stringify(baseline), 'running order stable after hide/show');
-        assert(redisplays === redisplaysAfterRank, 'unchanged projection caused native Dash redisplay');
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'enabled running-order overview shown');
+        assert(redisplays === redisplaysAfterRank, 'unchanged projection caused native Dash redisplay on show');
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'enabled running-order overview hidden');
+        assert(redisplays === redisplaysAfterRank, 'unchanged projection caused native Dash redisplay on hide');
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'running-order overview restored');
         const beforeRecommendations = ids();
         settings.set_strv('excluded-apps', [id('gamma')]);
         Main.overview.hide();
@@ -765,19 +806,21 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         await until(() => !ids().includes(id('gamma')), 'recommendation membership changed with both apps running');
         assert(!equalIds(ids(), beforeRecommendations), 'recommendation exclusion did not change membership');
         assert(JSON.stringify(runningOrder()) === JSON.stringify(baseline), 'recommendation change reordered running suffix');
+        assert(redisplays === redisplaysAfterRank, 'recommendation change caused unnecessary native Dash redisplay');
         Main.overview.show();
         await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'recommendation change shown');
         await until(() => JSON.stringify(runningOrder()) === JSON.stringify(baseline), 'running order stable after recommendation hide/show');
+        print('DASH_TEST_RUNNING_ORDER_COUNTS ' + JSON.stringify({afterFocus: redisplaysAfterRank, afterExclusion: redisplays}));
         print('DASH_SUGGESTIONS_RUNNING_ORDER_OK');
     } finally {
         for (const process of processes) process.force_exit();
-        if (redisplayDescriptor === undefined) Reflect.deleteProperty(dash, '_redisplay');
-        else Object.defineProperty(dash, '_redisplay', redisplayDescriptor);
         await until(() => !system.get_running().some(app => [firstId, secondId].includes(app.get_id())), 'running-order fixtures stopped');
         settings.set_uint('recommendation-count', 3);
         settings.set_strv('excluded-apps', []);
         settings.set_boolean('learn-usage', false);
         if (state() === ACTIVE) await toggle(false);
+        if (redisplayDescriptor === undefined) Reflect.deleteProperty(dash, '_redisplay');
+        else Object.defineProperty(dash, '_redisplay', redisplayDescriptor);
         Main.overview.show();
         await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'restore after running-order test');
     }
