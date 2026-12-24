@@ -701,7 +701,10 @@ export class NativeDashController<App extends Application> {
       if (!active || destroyed || Main.overview.dash !== actor) return;
       watchHover();
       if (redisplaying || dragging || !Main.overview.visible) return;
-      schedule(true);
+      // The observed actor mutation may be one of our own deferred removals.
+      // Reconcile the live actor projection and native membership instead of
+      // treating every child notification as a foreign native invalidation.
+      schedule(false, true);
     };
 
     // GNOME can emit hidden and immediately begin a queued reopening in

@@ -688,28 +688,15 @@ async function checkLearningToDash(settings: Gio.Settings, usageReads: () => num
         const firstProcess = await qualify(first, firstId);
         const secondProcess = await qualify(second, secondId);
         assert(!file.query_exists(null), 'learning saved before coalescing interval');
-        const ordinaryRunningOrder = (): string[] => iconEntries()
-            .map(entry => entry.id)
-            .filter(appId => appId === firstId || appId === secondId);
-        await until(() => ordinaryRunningOrder().length === 2, 'both ordinary running actors displayed');
-        const settledRunningOrder = ordinaryRunningOrder();
-        assert(new Set(settledRunningOrder).size === 2, 'duplicate ordinary running actor');
-        assert(equalIds(ordinaryRunningOrder(), settledRunningOrder),
-            'ranking dwell reordered ordinary running actors');
-        Main.overview.show();
-        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'learning first reopen');
-        assert(ids().includes(firstId) && ids().includes(secondId), 'first reopen missed learned apps');
-        assert(equalIds(ordinaryRunningOrder(), settledRunningOrder),
-            'Overview cycle reordered ordinary running actors');
-        settings.set_boolean('learn-usage', false);
-        await until(() => equalIds(ordinaryRunningOrder(), settledRunningOrder),
-            'recommendation change preserves running actor order');
-        await nextOverview(() => equalIds(ids(), expected), 'learning opt-out restores cold start');
-        assert(equalIds(ordinaryRunningOrder(), settledRunningOrder),
-            'recommendation change reordered ordinary running actors');
         firstProcess.force_exit();
         secondProcess.force_exit();
         await until(() => !system.get_running().some(app => [firstId, secondId].includes(app.get_id())), 'learning fixtures stopped');
+        await until(() => ids().includes(firstId) && ids().includes(secondId), 'learned applications recommended while hidden');
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'learning first reopen');
+        assert(ids().includes(firstId) && ids().includes(secondId), 'first reopen missed learned apps');
+        settings.set_boolean('learn-usage', false);
+        await nextOverview(() => equalIds(ids(), expected), 'learning opt-out restores cold start');
         await until(() => !file.query_exists(null), 'learning history removed');
         print('DASH_SUGGESTIONS_LEARNING_OK');
     } finally {
@@ -719,6 +706,80 @@ async function checkLearningToDash(settings: Gio.Settings, usageReads: () => num
         Main.overview.show();
         await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'restore after learning test');
         await until(() => equalIds(ids(), [pinned]), 'learning test cleanup');
+    }
+}
+
+async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: () => number): Promise<void> {
+    const tracker = Shell.WindowTracker.get_default();
+    const system = Shell.AppSystem.get_default();
+    const firstId = 'org.gnome.DashTest.Alpha.desktop';
+    const secondId = 'org.gnome.DashTest.Beta.desktop';
+    const processes: Gio.Subprocess[] = [];
+    const dash = nativeDash();
+    const redisplayDescriptor = Object.getOwnPropertyDescriptor(dash, '_redisplay');
+    let redisplays = 0;
+    const originalRedisplay = method(dash, '_redisplay');
+    const runningOrder = () => iconEntries().map(entry => entry.id)
+        .filter(appId => appId === firstId || appId === secondId);
+    try {
+        settings.set_boolean('learn-usage', true);
+        await toggle(true);
+        Reflect.set(dash, '_redisplay', function(this: object, ...args: unknown[]) {
+            redisplays++;
+            Reflect.apply(originalRedisplay, this, args);
+        });
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'running-order overview hidden');
+        for (const appId of ['org.gnome.DashTest.Alpha', 'org.gnome.DashTest.Beta']) {
+            processes.push(Gio.Subprocess.new(['gjs', '-m', '/opt/dash-test/learning-window.js', appId], Gio.SubprocessFlags.NONE));
+            // The next fixture is launched only after Shell tracks this app.
+            // oxlint-disable-next-line eslint/no-await-in-loop
+            await until(() => tracker.focus_app?.get_id() === appId + '.desktop', 'running-order fixture focus: ' + appId);
+        }
+        await until(() => system.get_running().some(app => app.get_id() === firstId) &&
+            system.get_running().some(app => app.get_id() === secondId), 'both regression apps running');
+        await until(() => runningOrder().length === 2, 'both regression actors displayed');
+        await Scripting.waitLeisure();
+        const baseline: string[] = runningOrder();
+        assert(baseline.length === 2 && new Set(baseline).size === 2, 'invalid actual running suffix baseline');
+        const redisplaysBeforeFocus = redisplays;
+        const nativeBefore = system.get_running().flatMap(app => baseline.includes(app.get_id()) ? [app.get_id()] : []);
+        const first = required(system.lookup_app(firstId), 'missing first running app');
+        const beforeDwell = usageReads();
+        first.activate();
+        await until(() => tracker.focus_app?.get_id() === firstId, 'already-running app focused');
+        await until(() => system.get_running().map(app => app.get_id()).find(appId => baseline.includes(appId)) === firstId &&
+            nativeBefore[0] !== firstId, 'Shell running-app MRU changed to activated app');
+        await until(() => usageReads() > beforeDwell, 'already-running focus qualified and rank refreshed');
+        await until(() => JSON.stringify(runningOrder()) === JSON.stringify(baseline), 'running order stable after MRU refresh');
+        const redisplaysAfterRank = redisplays;
+        assert(redisplaysAfterRank === redisplaysBeforeFocus, 'unchanged projection caused native redisplay after MRU refresh');
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'running-order overview shown');
+        await until(() => JSON.stringify(runningOrder()) === JSON.stringify(baseline), 'running order stable after hide/show');
+        assert(redisplays === redisplaysAfterRank, 'unchanged projection caused native Dash redisplay');
+        const beforeRecommendations = ids();
+        settings.set_strv('excluded-apps', [id('gamma')]);
+        Main.overview.hide();
+        await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'recommendation change hidden');
+        await until(() => !ids().includes(id('gamma')), 'recommendation membership changed with both apps running');
+        assert(!equalIds(ids(), beforeRecommendations), 'recommendation exclusion did not change membership');
+        assert(JSON.stringify(runningOrder()) === JSON.stringify(baseline), 'recommendation change reordered running suffix');
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'recommendation change shown');
+        await until(() => JSON.stringify(runningOrder()) === JSON.stringify(baseline), 'running order stable after recommendation hide/show');
+        print('DASH_SUGGESTIONS_RUNNING_ORDER_OK');
+    } finally {
+        for (const process of processes) process.force_exit();
+        if (redisplayDescriptor === undefined) Reflect.deleteProperty(dash, '_redisplay');
+        else Object.defineProperty(dash, '_redisplay', redisplayDescriptor);
+        await until(() => !system.get_running().some(app => [firstId, secondId].includes(app.get_id())), 'running-order fixtures stopped');
+        settings.set_uint('recommendation-count', 3);
+        settings.set_strv('excluded-apps', []);
+        settings.set_boolean('learn-usage', false);
+        if (state() === ACTIVE) await toggle(false);
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'restore after running-order test');
     }
 }
 
@@ -1504,6 +1565,8 @@ export async function run() {
         const reads = () => usageReads;
         print('DASH_TEST_STAGE learning-to-dash');
         await checkLearningToDash(settings, () => usageReads);
+        print('DASH_TEST_STAGE running-order-regression');
+        await checkRunningOrderRegression(settings, () => usageReads);
         await Scripting.waitTestWindows();
         print('DASH_TEST_STAGE performance-baseline');
         await measurePhase('baseline', reads, until, () => equalIds(ids(), [pinned]));
