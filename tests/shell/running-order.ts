@@ -6,7 +6,7 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
-import {ACTIVE, INACTIVE, assert, required, method, extensionSettings, dash as nativeDash, ids, iconEntries} from './native-fixture.js';
+import {ACTIVE, INACTIVE, assert, required, method, extensionSettings, dash as nativeDash, ids, iconEntries, queueRedisplay} from './native-fixture.js';
 
 export const METRICS = {};
 const UUID = 'dash-suggestions@vyachean.github.io';
@@ -34,8 +34,17 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
     const processes: Gio.Subprocess[] = [];
     const dash = nativeDash();
     const redisplayDescriptor = Object.getOwnPropertyDescriptor(dash, '_redisplay');
+    const queueDescriptor = Object.getOwnPropertyDescriptor(dash, '_queueRedisplay');
     let redisplays = 0;
     const originalRedisplay = method(dash, '_redisplay');
+    const originalQueue = queueRedisplay();
+    const trace: Array<{kind: string; caller: string; dash: string[]; running: string[]; favorites: string[]}> = [];
+    const record = (kind: string) => {
+        trace.push({kind, caller: new Error().stack ?? '', dash: ids(),
+            running: Shell.AppSystem.get_default().get_running().map(app => app.get_id()),
+            favorites: global.settings.get_strv('favorite-apps')});
+        if (trace.length > 40) trace.shift();
+    };
     const runningOrder = () => iconEntries().map(entry => entry.id)
         .filter(appId => appId === firstId || appId === secondId);
     const nativeOrder = () => system.get_running().map(app => app.get_id())
@@ -67,8 +76,13 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
     };
     try {
         settings.set_boolean('learn-usage', true);
+        Reflect.set(dash, '_queueRedisplay', function(this: object, ...args: unknown[]) {
+            record('native queue request');
+            Reflect.apply(originalQueue, this, args);
+        });
         Reflect.set(dash, '_redisplay', function(this: object, ...args: unknown[]) {
             redisplays++;
+            record('original redisplay');
             Reflect.apply(originalRedisplay, this, args);
         });
         Main.overview.hide();
@@ -157,6 +171,7 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         await Scripting.sleep(300);
         assert(equalIds(ids(), unchangedRecommendations), 'focus refresh changed recommendation projection');
         const redisplaysAfterRank = redisplays;
+        if (redisplaysAfterRank !== 0) print('DASH_TEST_RUNNING_ORDER_TRACE ' + JSON.stringify(trace));
         assert(redisplaysAfterRank === 0, 'unchanged projection caused native redisplay after MRU refresh');
         Main.overview.hide();
         await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'enabled running-order overview hidden');
@@ -210,6 +225,8 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         if (state() === ACTIVE) await toggle(false);
         if (redisplayDescriptor === undefined) Reflect.deleteProperty(dash, '_redisplay');
         else Object.defineProperty(dash, '_redisplay', redisplayDescriptor);
+        if (queueDescriptor === undefined) Reflect.deleteProperty(dash, '_queueRedisplay');
+        else Object.defineProperty(dash, '_queueRedisplay', queueDescriptor);
         Main.overview.show();
         await until(() => Main.overview.visible && !Main.overview.animationInProgress, 'restore after running-order test');
     }
