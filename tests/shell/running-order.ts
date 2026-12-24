@@ -5,8 +5,10 @@ import Gio from 'gi://Gio';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
+import * as ParentalControls from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
 import {ACTIVE, INACTIVE, assert, required, method, extensionSettings, dash as nativeDash, ids, iconEntries} from './native-fixture.js';
 
+export const METRICS = {};
 const UUID = 'dash-suggestions@vyachean.github.io';
 const id = (name: string) => 'dash-test-' + name + '.desktop';
 async function until(predicate: () => boolean, description: string) {
@@ -87,6 +89,7 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         const disabledMru = nativeOrder();
         assert(disabledActors.length === 2 && new Set(disabledActors).size === 2 &&
             disabledMru.length === 2 && new Set(disabledMru).size === 2, 'invalid disabled running order baseline');
+        assert(equalIds(disabledActors, disabledMru), 'stock Dash running suffix did not match actual Shell MRU');
         Main.overview.hide();
         await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'disabled baseline overview hidden');
         const disabledLeastRecent = required(disabledMru[disabledMru.length - 1], 'missing disabled least-recently-used app');
@@ -128,7 +131,8 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
         const enabledMru = nativeOrder();
         assert(baseline.length === 2 && new Set(baseline).size === 2 &&
             enabledMru.length === 2 && new Set(enabledMru).size === 2, 'invalid enabled running order baseline');
-        assert(ids().includes(id('gamma')), 'gamma was not actually recommended before exclusion');
+        assert(equalIds(ids(), [id('pinned'), id('alpha'), id('beta'), id('gamma')]),
+            'deterministic recommendation projection was not pinned/alpha/beta/gamma: ' + JSON.stringify(ids()));
         const unchangedRecommendations = ids();
         Main.overview.hide();
         await until(() => !Main.overview.visible && !Main.overview.animationInProgress, 'enabled baseline hidden before focus regression');
@@ -206,25 +210,52 @@ async function checkRunningOrderRegression(settings: Gio.Settings, usageReads: (
     }
 }
 
-async function run() {
+export async function run() {
     print('DASH_TEST_RUNNING_ORDER_ENTRY');
     print('DASH_TEST_RUNNING_ORDER_INITIAL ' + JSON.stringify({state: state(), overviewVisible: Main.overview.visible, dash: ids()}));
     await until(() => state() === ACTIVE, 'initial extension activation');
     const settings = extensionSettings();
     print('DASH_TEST_RUNNING_ORDER_START ' + JSON.stringify({state: state(), overviewVisible: Main.overview.visible, initialDash: ids()}));
-    // The real AppUsage method is counted so the focused, already-running
-    // window must trigger the qualified rank refresh before acceptance.
+    const system = Shell.AppSystem.get_default();
     const usage = Shell.AppUsage.get_default();
+    const parental = ParentalControls.getDefault();
+    const privacy = new Gio.Settings({schema_id: 'org.gnome.desktop.privacy'});
     const originalUsage = method(usage, 'get_most_used');
+    const originalPolicy = method(parental, 'shouldShowApp');
+    const originalPinned = global.settings.get_strv('favorite-apps');
+    const originalPrivacy = privacy.get_boolean('remember-app-usage');
+    const originalCount = settings.get_uint('recommendation-count');
+    const originalExcluded = settings.get_strv('excluded-apps');
+    const originalLearn = settings.get_boolean('learn-usage');
+    const originalNotifications = settings.get_boolean('use-notifications');
+    const app = (name: string) => required(system.lookup_app(id(name)), 'missing recommendation fixture app: ' + name);
+    const pinned = id('pinned');
+    const rankedApps = [app('pinned'), app('hidden'), app('alpha'), app('alpha'), app('beta'), app('gamma'), app('delta')];
     let reads = 0;
     usage.get_most_used = function() {
         reads++;
-        return originalUsage.call(usage);
+        return rankedApps;
     };
-    await toggle(false);
-    print('DASH_TEST_STAGE running-order-regression');
-    try { await checkRunningOrderRegression(settings, () => reads); }
-    finally { usage.get_most_used = originalUsage; }
+    parental.shouldShowApp = info => info.should_show();
+    try {
+        settings.set_boolean('learn-usage', false);
+        settings.set_boolean('use-notifications', false);
+        settings.set_strv('excluded-apps', []);
+        settings.set_uint('recommendation-count', 3);
+        privacy.set_boolean('remember-app-usage', true);
+        global.settings.set_strv('favorite-apps', [pinned]);
+        await toggle(false);
+        print('DASH_TEST_STAGE running-order-regression');
+        await checkRunningOrderRegression(settings, () => reads);
+    } finally {
+        if (state() === ACTIVE) await toggle(false);
+        usage.get_most_used = originalUsage;
+        parental.shouldShowApp = originalPolicy;
+        global.settings.set_strv('favorite-apps', originalPinned);
+        settings.set_uint('recommendation-count', originalCount);
+        settings.set_strv('excluded-apps', originalExcluded);
+        settings.set_boolean('learn-usage', originalLearn);
+        settings.set_boolean('use-notifications', originalNotifications);
+        privacy.set_boolean('remember-app-usage', originalPrivacy);
+    }
 }
-
-void run().catch(error => { print('DASH_SUGGESTIONS_RUNNING_ORDER_FAIL ' + String(error)); throw error; });
